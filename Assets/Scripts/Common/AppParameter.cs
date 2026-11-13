@@ -860,6 +860,10 @@ namespace Parameters
             public int count { get; set; }
             public int wait { get; set; }
             public int pitch { get; set; }
+            /// <summary>補給までの回数（PP。0 なら補給しない。処理開始タグが無い時だけ使う）</summary>
+            public int refillCount { get; set; }
+            /// <summary>補給時間（ms）</summary>
+            public int refillTime { get; set; }
         }
         [Serializable]
         public class SpdInfo

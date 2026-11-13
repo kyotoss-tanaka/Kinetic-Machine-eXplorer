@@ -205,6 +205,8 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
     /// ポイントコンテンツリスト
     /// </summary>
     private GameObject linearScrollPoint;
+    /// <summary>リニア情報の表の幅（プレハブの LinearScrallPoint の幅。列を足した時はプレハブだけ直せばよい）</summary>
+    private float linearListWidth = 920;
 
     /// <summary>
     /// ポイントコンテンツリスト
@@ -291,6 +293,7 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
             linearContentsPoint = uiLinearInfo.GetComponentsInChildren<Transform>(true).ToList().Find(d => d.name == "LinearContentsPoint").gameObject;
             linearContentsPointList = uiLinearInfo.GetComponentsInChildren<Transform>(true).ToList().Find(d => d.name == "LinearScrallContentPoint").gameObject;
             linearScrollPoint = uiLinearInfo.GetComponentsInChildren<Transform>(true).ToList().Find(d => d.name == "LinearScrallPoint").gameObject;
+            linearListWidth = ((RectTransform)linearScrollPoint.transform).sizeDelta.x;
             linearContentsMover.SetActive(false);
             linearContentsPoint.SetActive(false);
             linearScrollRectPoint = linearScrollPoint.GetComponent<ScrollRect>();
@@ -1084,17 +1087,17 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
                     }
                     if (-offset < maxHeight)
                     {
-                        ((RectTransform)linearScrollPoint.transform).sizeDelta = new Vector2(800, -offset);
+                        ((RectTransform)linearScrollPoint.transform).sizeDelta = new Vector2(linearListWidth, -offset);
                         linearContentsMoverTitle.transform.localPosition = new Vector3(0, -60 + offset, 0);
                         linearScrollMover.transform.localPosition = new Vector2(0, -90 + offset);
                     }
                     else
                     {
-                        ((RectTransform)linearScrollPoint.transform).sizeDelta = new Vector2(800, maxHeight);
+                        ((RectTransform)linearScrollPoint.transform).sizeDelta = new Vector2(linearListWidth, maxHeight);
                         linearContentsMoverTitle.transform.localPosition = new Vector3(0, -60 - maxHeight, 0);
                         linearScrollMover.transform.localPosition = new Vector2(0, -90 - maxHeight);
                     }
-                    ((RectTransform)linearContentsPointList.transform).sizeDelta = new Vector2(800, -offset);
+                    ((RectTransform)linearContentsPointList.transform).sizeDelta = new Vector2(linearListWidth, -offset);
                     offset = 0;
                     foreach (var mover in motionLinear.movers)
                     {
@@ -1119,13 +1122,13 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
                     }
                     if (-offset < maxHeight)
                     {
-                        ((RectTransform)linearScrollMover.transform).sizeDelta = new Vector2(800, -offset);
+                        ((RectTransform)linearScrollMover.transform).sizeDelta = new Vector2(linearListWidth, -offset);
                     }
                     else
                     {
-                        ((RectTransform)linearScrollMover.transform).sizeDelta = new Vector2(800, maxHeight);
+                        ((RectTransform)linearScrollMover.transform).sizeDelta = new Vector2(linearListWidth, maxHeight);
                     }
-                    ((RectTransform)linearContentsMoverList.transform).sizeDelta = new Vector2(800, -offset);
+                    ((RectTransform)linearContentsMoverList.transform).sizeDelta = new Vector2(linearListWidth, -offset);
                 }
             }
             uiLinearInfo.SetActive(unitSetting.actionSetting.isLinear);

@@ -473,6 +473,20 @@ public class MotionLinear : AxisMotionBase
             {
                 // 定速移動
                 ret += motion.ve * laps / 1000f;
+                // 定速で進み続ける時も、前のムーバーを越えない（KMXTool の計算シミュレーションと同じ）。
+                // 見ていないと、通過区間の先が埋まっている時にすり抜けて追い越し、行き先の手前を過ぎて 1 周していた
+                var gap = Mathf.Abs(prv.pos - ret + length) % length;
+                if (gap <= size - 0.000001)
+                {
+                    ret = ((prv.pos - size) + length) % length;
+                    // 止められたので、次に動く時は止まった所から加速する
+                    motion.spd = 0;
+                    motion.collision = true;
+                }
+                else
+                {
+                    motion.collision = false;
+                }
             }
             SetStatus();
             prvCycle = cycle;
@@ -719,6 +733,27 @@ public class MotionLinear : AxisMotionBase
         /// サイクルタイム(履歴)
         /// </summary>
         public List<long> cycleTimes = new List<long>();
+        /// <summary>
+        /// 補給までの回数（0 なら補給しない。処理開始タグが無い PP だけ）。
+        /// この回数だけ処理したら、最後の処理が終わった時（完了タグ ON）から補給時間の間、次の処理を始めない（ムーバーの入れ替えとは同時に進む）
+        /// </summary>
+        public int refillCount;
+        /// <summary>
+        /// 補給時間（ms）
+        /// </summary>
+        public int refillTime;
+        /// <summary>
+        /// 補給までの残りの回数
+        /// </summary>
+        public int refillRest;
+        /// <summary>
+        /// 補給が終わる時刻（cycle と同じ ms）
+        /// </summary>
+        public long refillUntil = long.MinValue;
+        /// <summary>
+        /// 補給中か
+        /// </summary>
+        public bool isRefilling => (refillCount > 0) && (cycle < refillUntil);
         /// <summary>
         /// 空か？
         /// </summary>
@@ -1017,6 +1052,8 @@ public class MotionLinear : AxisMotionBase
             if (type == PointType.PP)
             {
                 // プロセスポイントの場合
+                // 補給中は処理を始めない（KMXTool の計算シミュレーションと同じ）
+                processTag &= !isRefilling;
                 if (isEnableProcess)
                 {
                     // 処理可能状態
@@ -1028,6 +1065,10 @@ public class MotionLinear : AxisMotionBase
                             // 処理開始
                             isProcess = true;
                             lapsOffset = cycle;
+                            if (refillCount > 0)
+                            {
+                                refillRest--;
+                            }
                             cycleTime = cycle - cycleLaps;
                             if (cycleTimes.Count >= 10)
                             {
@@ -1057,6 +1098,12 @@ public class MotionLinear : AxisMotionBase
                             sp.mover.processTime = time;
                         }
                         isProcessed = !isProcess;
+                        if (!isProcess && (refillCount > 0) && (refillRest <= 0))
+                        {
+                            // 補給までの回数の最後の処理が終わった（完了タグ ON）：ここから補給
+                            refillUntil = cycle + refillTime;
+                            refillRest = refillCount;
+                        }
                     }
                 }
                 else
@@ -1935,9 +1982,13 @@ public class MotionLinear : AxisMotionBase
                         // 処理時間はポイント単位で一括なので、先頭の停止位置（-1）にだけ出す
                         var pp = point;
                         var total = $"{pp.processTime / 1000f:0.0}s";
-                        labels.Add((marker.transform, () => pp.isProcess
-                            ? $"処理中 {Mathf.Clamp(pp.cycle - pp.lapsOffset, 0, pp.processTime) / 1000f:0.0} / {total}\n{text}"
-                            : $"--- / {total}\n{text}", color));
+                        // 補給のある PP は、残りの回数と補給中の経過も出す（行数は同じ）
+                        string Refill() => pp.refillCount <= 0 ? "" : $"・残り {Math.Max(0, pp.refillRest)}";
+                        labels.Add((marker.transform, () => pp.isRefilling && !pp.isProcess
+                            ? $"補給中 {Mathf.Clamp(pp.cycle - (pp.refillUntil - pp.refillTime), 0, pp.refillTime) / 1000f:0.0} / {pp.refillTime / 1000f:0.0}s\n{text}"
+                            : pp.isProcess
+                            ? $"処理中 {Mathf.Clamp(pp.cycle - pp.lapsOffset, 0, pp.processTime) / 1000f:0.0} / {total}{Refill()}\n{text}"
+                            : $"--- / {total}{Refill()}\n{text}", color));
                     }
                     else
                     {
@@ -2014,6 +2065,10 @@ public class MotionLinear : AxisMotionBase
                        points[i].type == "BUFF" ? PointType.BUFF : 
                        points[i].type == "TP" ? PointType.TP : PointType.MTP,
                 processTime = points[i].wait,
+                // 補給は処理開始タグが無い PP だけ（I/O で動かす時は相手の機器が決める）。始めは補給済み
+                refillCount = (points[i].type == "PP") && string.IsNullOrEmpty(points[i].tagProcess) ? Math.Max(0, points[i].refillCount) : 0,
+                refillTime = Math.Max(0, points[i].refillTime),
+                refillRest = (points[i].type == "PP") && string.IsNullOrEmpty(points[i].tagProcess) ? Math.Max(0, points[i].refillCount) : 0,
                 spdInfo = new SpeedInfo
                 {
                     vm = spd.vm / 1000f,
