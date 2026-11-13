@@ -312,6 +312,92 @@ public class ComMcProtocol : ComProtocolBase
     /// </summary>
     private bool multiBlockDisabled;
 
+    #region 変わったブロックだけ書き込む
+
+    /// <summary>
+    /// 前回 PLC へ書き込んだ値（ブロックごと）。
+    /// 書込は 1 ブロック＝1 往復（約 8ms）で、R8120 では 3 ブロック・毎周 約 25ms かかり、
+    /// 完了IOが PLC へ届くのがその分遅れていた。値が変わっていないブロックは送らない（通信スレッドだけが触る）
+    /// </summary>
+    private readonly Dictionary<KMXDBSetting, ulong[]> lastWritten = new();
+
+    /// <summary>
+    /// 変わっていなくても全ブロックを送り直す間隔(ms)。PLC 側やほかの機器が同じデバイスを書き換えても戻すため
+    /// </summary>
+    private const long WriteRefreshMs = 1000;
+
+    /// <summary>
+    /// 最後に全ブロックを送った時刻（Stopwatch）
+    /// </summary>
+    private long lastFullWriteTs;
+
+    /// <summary>
+    /// 前回の値を捨てて全部送り直す（切断した時。次の接続の最初の送信は全ブロック）
+    /// </summary>
+    private volatile bool writeCacheInvalid = true;
+
+    /// <summary>
+    /// 送信処理：値が変わったブロックだけ書き込む（WriteRefreshMs ごとに全ブロック）
+    /// </summary>
+    protected override bool Send()
+    {
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        var blockCount = dctWriteSortedTags.Values.Sum(d => d.Count);
+        if (writeCacheInvalid || (lastWritten.Count > blockCount))
+        {
+            // 切断した・ブロックを作り直した（古いブロックが残っている）
+            writeCacheInvalid = false;
+            lastWritten.Clear();
+            lastFullWriteTs = 0;
+        }
+        var full = (lastFullWriteTs == 0) || ((now - lastFullWriteTs) * 1000 / System.Diagnostics.Stopwatch.Frequency >= WriteRefreshMs);
+        var ret = true;
+        foreach (var tags in dctWriteSortedTags)
+        {
+            foreach (var block in tags.Value)
+            {
+                var values = GetWriteValues(block);
+                if (!full && lastWritten.TryGetValue(block, out var prv) && prv.SequenceEqual(values))
+                {
+                    continue;
+                }
+                var commandId = 0;
+                var ok = WriteValues(block, values, ref commandId);
+                if (!IsConnected)
+                {
+                    writeCacheInvalid = true;
+                    return false;
+                }
+                if (ok)
+                {
+                    lastWritten[block] = values.ToArray();
+                }
+                else
+                {
+                    // 失敗したブロックは次の周に送り直す
+                    lastWritten.Remove(block);
+                }
+                ret &= ok;
+            }
+        }
+        if (full && ret)
+        {
+            lastFullWriteTs = now;
+        }
+        return ret;
+    }
+
+    /// <summary>
+    /// 切断：次の接続では全ブロックを送り直す
+    /// </summary>
+    protected override void Disconnect()
+    {
+        writeCacheInvalid = true;
+        base.Disconnect();
+    }
+
+    #endregion 変わったブロックだけ書き込む
+
     /// <summary>
     /// 受信処理：ブロックを往復回数が最少になるよう0406にまとめて読む
     /// </summary>

@@ -1054,7 +1054,15 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     /// <param name="data"></param>
     protected virtual bool Write(KMXDBSetting data, ref int commandId)
     {
-        var values = new List<ulong>();
+        return WriteValues(data, GetWriteValues(data), ref commandId);
+    }
+
+    /// <summary>
+    /// 書き込む値（ブロックの点ごと。タグの無い点は 0）
+    /// </summary>
+    protected List<ulong> GetWriteValues(KMXDBSetting data)
+    {
+        var values = new List<ulong>(data.values.Count);
         foreach (var tag in data.values)
         {
             if (tag == null)
@@ -1066,6 +1074,14 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                 values.Add((ulong)tag.Value);
             }
         }
+        return values;
+    }
+
+    /// <summary>
+    /// 決めた値でブロックを書き込む
+    /// </summary>
+    protected bool WriteValues(KMXDBSetting data, List<ulong> values, ref int commandId)
+    {
         var message = CreateMessage(data, ref commandId, values);
         if (message.Count > 0)
         {
