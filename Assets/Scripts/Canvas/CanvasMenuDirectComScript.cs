@@ -5,6 +5,7 @@ using TMPro;
 using Unity.VisualScripting;
 using UnityEngine;
 using UnityEngine.UI;
+using PostgresSettingDirect = Parameters.PostgresSetting.KmxDirectData;
 
 public class CanvasMenuDirectComScript : CanvasMenuBaseScript
 {
@@ -21,9 +22,19 @@ public class CanvasMenuDirectComScript : CanvasMenuBaseScript
     private const float IpWidenWidth = 50f;
 
     /// <summary>
-    /// パネルの幅（Prefab の 500 ＋ IP の欄を広げた分）
+    /// 先頭に足す Emu（実機とエミュレータの切り替え）の欄の幅
     /// </summary>
-    private const float PanelWidth = 500f + IpWidenWidth;
+    private const float EmuWidth = 40f;
+
+    /// <summary>
+    /// パネルの幅（Prefab の 500 ＋ IP の欄を広げた分 ＋ Emu の欄）
+    /// </summary>
+    private const float PanelWidth = 500f + IpWidenWidth + EmuWidth;
+
+    /// <summary>
+    /// 次のロード（F5）で接続先が変わる行の IP の文字の色
+    /// </summary>
+    private static readonly Color PendingColor = new Color(1f, 0.6f, 0.2f, 1f);
 
     /// <summary>
     /// 1行の高さ（Prefab と同じ）
@@ -67,6 +78,8 @@ public class CanvasMenuDirectComScript : CanvasMenuBaseScript
     {
         // IP アドレスの欄を広げて右の列を寄せる（Prefab は変えない。枠の組み立て前に直し、余白や背景を合わせる）
         WidenIpColumn();
+        // 先頭に Emu の欄を足す（Prefab は変えない）
+        AddEmuColumn();
 
         base.Awake();
 
@@ -158,6 +171,138 @@ public class CanvasMenuDirectComScript : CanvasMenuBaseScript
     }
 
     /// <summary>
+    /// 先頭に Emu の欄を足す：見出しに「Emu」、行のひな形にチェックを置き、ほかの列を EmuWidth だけ右へ寄せる
+    /// </summary>
+    private void AddEmuColumn()
+    {
+        RectTransform titleBand = null;
+        RectTransform rowBase = null;
+        var widen = new HashSet<string> { "DirectComContentsTitle", "DirectComContentsBase", "DirectComContents" };
+        foreach (var rt in GetComponentsInChildren<RectTransform>(true))
+        {
+            if (widen.Contains(rt.name))
+            {
+                rt.sizeDelta += new Vector2(EmuWidth, 0f);
+            }
+            if (rt.name == "DirectComContentsTitle")
+            {
+                titleBand = rt;
+            }
+            else if (rt.name == "DirectComContentsBase")
+            {
+                rowBase = rt;
+            }
+        }
+        ((RectTransform)transform).sizeDelta += new Vector2(EmuWidth, 0f);
+        if ((titleBand == null) || (rowBase == null))
+        {
+            return;
+        }
+        // 見出しと行の列（Prefab の文字）を右へ
+        foreach (var parent in new[] { titleBand, rowBase })
+        {
+            foreach (Transform child in parent)
+            {
+                if (child.name.StartsWith("Txt"))
+                {
+                    ((RectTransform)child).anchoredPosition += new Vector2(EmuWidth, 0f);
+                }
+            }
+        }
+        KmxUiStyle.AddText(titleBand, "TxtEmuTitle", Vector2.zero, new Vector2(EmuWidth, RowHeight), "Emu", TextAlignmentOptions.Center);
+        CreateEmuToggle(rowBase);
+    }
+
+    /// <summary>
+    /// 行のひな形に Emu のチェックを作る（行を作る時に一緒に写る。動きは Initialize で行ごとに付ける）
+    /// </summary>
+    private static void CreateEmuToggle(RectTransform rowBase)
+    {
+        var rt = new GameObject("EmuToggle", typeof(RectTransform), typeof(Image)).GetComponent<RectTransform>();
+        rt.SetParent(rowBase, false);
+        rt.anchorMin = new Vector2(0f, 1f);
+        rt.anchorMax = new Vector2(0f, 1f);
+        rt.pivot = new Vector2(0f, 1f);
+        rt.anchoredPosition = Vector2.zero;
+        rt.sizeDelta = new Vector2(EmuWidth, RowHeight);
+        rt.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0f);   // 欄全体をクリック領域に
+
+        var box = new GameObject("Box", typeof(RectTransform), typeof(Image)).GetComponent<RectTransform>();
+        box.SetParent(rt, false);
+        box.anchorMin = new Vector2(0.5f, 0.5f);
+        box.anchorMax = new Vector2(0.5f, 0.5f);
+        box.pivot = new Vector2(0.5f, 0.5f);
+        box.anchoredPosition = Vector2.zero;
+        box.sizeDelta = new Vector2(18f, 18f);
+        var boxImg = box.GetComponent<Image>();
+        boxImg.color = KmxUiStyle.CheckBox;
+
+        var mark = new GameObject("Check", typeof(RectTransform), typeof(Image)).GetComponent<RectTransform>();
+        mark.SetParent(box, false);
+        mark.anchorMin = new Vector2(0.15f, 0.15f);
+        mark.anchorMax = new Vector2(0.85f, 0.85f);
+        mark.offsetMin = Vector2.zero;
+        mark.offsetMax = Vector2.zero;
+        var markImg = mark.GetComponent<Image>();
+        markImg.color = KmxUiStyle.CheckMark;
+
+        var toggle = rt.gameObject.AddComponent<Toggle>();
+        toggle.targetGraphic = boxImg;
+        toggle.graphic = markImg;
+        toggle.isOn = false;
+    }
+
+    /// <summary>
+    /// 行の Emu のチェックを接続先に合わせる。切り替えられない接続先（エミュレータの無いプロトコル・実機の接続先が分からない）は出さない
+    /// </summary>
+    private static void SetupEmuToggle(GameObject row, ComProtocolBase protocol)
+    {
+        var toggle = row.GetComponentsInChildren<Toggle>(true).FirstOrDefault(d => d.name == "EmuToggle");
+        var txtIp = row.GetComponentsInChildren<TextMeshProUGUI>(true).FirstOrDefault(d => d.name == "TxtIpAddress");
+        var data = protocol.DirectData;
+        if (toggle == null)
+        {
+            return;
+        }
+        toggle.onValueChanged.RemoveAllListeners();
+        if ((data == null) || !DirectEmuSwitch.CanSwitch(data))
+        {
+            toggle.gameObject.SetActive(false);
+            return;
+        }
+        toggle.gameObject.SetActive(true);
+        var normalColor = txtIp != null ? txtIp.color : KmxUiStyle.Text;
+        toggle.SetIsOnWithoutNotify(DirectEmuSwitch.Wanted(data));
+        RenewEmuRow(toggle.isOn, data, txtIp, normalColor);
+        toggle.onValueChanged.AddListener(on =>
+        {
+            DirectEmuSwitch.SetWanted(data, on);
+            RenewEmuRow(on, data, txtIp, normalColor);
+        });
+    }
+
+    /// <summary>
+    /// 選んだ接続先が今と違えば、IP の欄に次の接続先を色を変えて出す（F5 で反映）
+    /// </summary>
+    private static void RenewEmuRow(bool wanted, PostgresSettingDirect data, TextMeshProUGUI txtIp, Color normalColor)
+    {
+        if (txtIp == null)
+        {
+            return;
+        }
+        if (wanted != data.isEmulator)
+        {
+            txtIp.text = $"F5: {DirectEmuSwitch.Address(data, wanted)}";
+            txtIp.color = PendingColor;
+        }
+        else
+        {
+            txtIp.text = $"{data.IpAddress}:{data.PortNo}";
+            txtIp.color = normalColor;
+        }
+    }
+
+    /// <summary>
     /// 初期化処理
     /// </summary>
     private void Initialize()
@@ -180,6 +325,7 @@ public class CanvasMenuDirectComScript : CanvasMenuBaseScript
                 directComInfo.transform.localPosition = new Vector3(0, - 30 * index, 0);
                 directComInfo.SetActive(true);
                 protocol.SetDirectCanvas(directComInfo);
+                SetupEmuToggle(directComInfo, protocol);
                 directComInfos.Add(directComInfo);
                 index++;
             }

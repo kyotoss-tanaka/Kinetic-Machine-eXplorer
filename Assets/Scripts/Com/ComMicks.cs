@@ -905,9 +905,29 @@ public class ComMicks : ComProtocolBase
     /// <returns></returns>
     protected override bool AnalysysMessage(KMXDBSetting data, List<byte> datas)
     {
+        if (datas.Count == 0)
+        {
+            return false;
+        }
         var isBinary = (datas[0] == SYN);
         if (isBinary)
         {
+            // バイナリの正常応答（FuncBinCom(1) の後。エラーの応答は ASCII のまま）
+            // SYN・コマンド(2)・サブとID(1)・データ数(2)・データ1個のバイト数(1)・データ・ETX・BCC・CR
+            var bytes = datas.ToArray();
+            if (bytes.Length < COM_DATA_IDX_BIN)
+            {
+                return false;
+            }
+            var rcvData = new ClsComFormat();
+            ReceiveHead(ref rcvData, bytes);
+            if (bytes.Length < COM_DATA_IDX_BIN + rcvData.intDataNum * rcvData.bytDataSize)
+            {
+                return false;
+            }
+            ReceiveData(ref rcvData, bytes);
+            StoreReceived(data, rcvData);
+            return true;
         }
         else
         {
@@ -941,38 +961,59 @@ public class ComMicks : ComProtocolBase
                 if (!rcvData.isError)
                 {
                     ReceiveData(ref rcvData, strRcvData);
-                    dctRcvDatas[(int)rcvData.bytCmdId] = new List<ulong>();
-                    if (regTypeBit.Contains(data.RegisterType))
-                    {
-                        //ビットごとにデータを取得
-                        for (var i = 0; i < (int)rcvData.intDataNum * BIT_COUNT; i++)
-                        {
-                            int shift = i % 32;
-                            int index = i / 32;
-                            var value = (rcvData.lstData[index].ulData >> shift) & 1;
-                            dctRcvDatas[(int)rcvData.bytCmdId].Add(value);
-                            if (i < data.values.Count)
-                            {
-                                data.values[i].Value = (int)value;
-                            }
-                        }
-                    }
-                    else
-                    {
-                        dctRcvDatas[(int)rcvData.bytCmdId].AddRange(rcvData.lstData.Select(d => d.ulData));
-                        for (int i = 0; i < (int)rcvData.intDataNum; i++)
-                        {
-                            if (i < data.values.Count)
-                            {
-                                data.values[i].Value = rcvData.lstData[i].int32Data1;
-                            }
-                        }
-                    }
+                    StoreReceived(data, rcvData);
                     return true;
                 }
             }
         }
         return false;
+    }
+
+    /// <summary>
+    /// 受け取ったデータをコマンドIDごとの受信データとタグに入れる（ASCII・バイナリ共通）
+    /// </summary>
+    private void StoreReceived(KMXDBSetting data, ClsComFormat rcvData)
+    {
+        dctRcvDatas[(int)rcvData.bytCmdId] = new List<ulong>();
+        if (regTypeBit.Contains(data.RegisterType))
+        {
+            //ビットごとにデータを取得
+            for (var i = 0; i < (int)rcvData.intDataNum * BIT_COUNT; i++)
+            {
+                int shift = i % 32;
+                int index = i / 32;
+                var value = (rcvData.lstData[index].ulData >> shift) & 1;
+                dctRcvDatas[(int)rcvData.bytCmdId].Add(value);
+                if (i < data.values.Count)
+                {
+                    data.values[i].Value = (int)value;
+                }
+            }
+        }
+        else
+        {
+            dctRcvDatas[(int)rcvData.bytCmdId].AddRange(rcvData.lstData.Select(d => d.ulData));
+            for (int i = 0; i < (int)rcvData.intDataNum; i++)
+            {
+                if (i < data.values.Count)
+                {
+                    data.values[i].Value = rcvData.lstData[i].int32Data1;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 1 応答の長さ（TCP で分かれて届いた時に、そろうまで読むため）。バイナリの応答だけ分かる
+    /// </summary>
+    protected override int GetFrameLength(byte[] buffer, int size)
+    {
+        if ((size > COM_DATASIZE_IDX_BIN) && (buffer[0] == SYN))
+        {
+            var count = buffer[COM_DATANUM_IDX_BIN] + (buffer[COM_DATANUM_IDX_BIN + 1] << 8);
+            return count * buffer[COM_DATASIZE_IDX_BIN] + 10;
+        }
+        return -1;
     }
 
     /// <summary>

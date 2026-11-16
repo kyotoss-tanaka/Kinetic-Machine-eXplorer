@@ -425,7 +425,7 @@ public class MotionInternal : AxisMotionBase
     /// <summary>
     /// サイクルタグが無い時の時刻
     /// </summary>
-    private Stopwatch loopSw = new Stopwatch();
+    private SimStopwatch loopSw = new SimStopwatch();
 
     /// <summary>
     /// 回り続ける軸の前回の進み(mm・周長で割る前)と時刻（速度表示用）
@@ -932,6 +932,8 @@ public class MotionInternal : AxisMotionBase
     /// <param name="onComThread">通信スレッドからか</param>
     private void Tick(long now, bool onComThread)
     {
+        // 動きの時刻（エミュレータと時間を合わせている間は仮想時間）。now は応答時間の計測（実時間）に使う
+        var simNow = SimClock.Now;
         tickWasMoving = isMoving;
         if (!isMoving)
         {
@@ -948,7 +950,7 @@ public class MotionInternal : AxisMotionBase
                 if (actionIos[i].isTrigger)
                 {
                     // 動作開始トリガ検出中（開始時刻＝この判定の時刻。通信スレッドなら受信の直後）
-                    startTs = now;
+                    startTs = simNow;
                     // 目標座標と現在座標の距離をストロークとして動作曲線を作成する
                     if (!Generate_ST_Curve(i))
                     {
@@ -965,7 +967,7 @@ public class MotionInternal : AxisMotionBase
         else
         {
             // 経過測定
-            nowTime = (GlobalScript.isSystemRecorder ? GlobalScript.sysRecMilliseconds : (cycleTag == null ? (now - startTs) * 1000 / Stopwatch.Frequency : GlobalScript.GetTagData(cycleTag))) - timeOffset;
+            nowTime = (GlobalScript.isSystemRecorder ? GlobalScript.sysRecMilliseconds : (cycleTag == null ? (simNow - startTs) * 1000 / SimClock.Frequency : GlobalScript.GetTagData(cycleTag))) - timeOffset;
             // 通信遅れ時間込みで終了IOをON
             if (nowTime >= actionCurve.actCurve.Count - delayTime)
             {

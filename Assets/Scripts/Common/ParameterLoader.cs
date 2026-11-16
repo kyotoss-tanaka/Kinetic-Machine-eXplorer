@@ -2413,6 +2413,8 @@ namespace Parameters
                 }
             }
 #else
+            // MICKS エミュレータとの時間合わせは、接続先から決め直す（下で MICKS のエミュレータの接続があれば入れる）
+            EmuTimeLink.SetAutoInstance(0);
             foreach (var p in postgresSettings)
             {
                 var ex = dataExSettings.Find(d => d.dbNo == p.No);
@@ -2451,6 +2453,8 @@ namespace Parameters
                     // 直接通信モード
                     foreach (var direct in p.directDatas)
                     {
+                        // KMX の画面（Direct Com Info の Emu）で選んだ実機・エミュレータを当てる
+                        DirectEmuSwitch.Apply(direct);
                         // データ取得
                         ex = dataExSettings.Find(d => (d.dbNo == p.No) && (d.mechId == direct.mechId));
                         if (ex == null)
@@ -2459,11 +2463,21 @@ namespace Parameters
                         }
                         if (direct.isMcProtocol)
                         {
+                            if (direct.isEmulator)
+                            {
+                                // PLC エミュレータ：MICKS エミュレータがいなければ、PLC の時計に合わせる（MICKS がいる時はそちらが優先）
+                                EmuTimeLink.SetAutoInstanceIfNone(EmuTimeLink.InstanceFromMcPort(direct.PortNo));
+                            }
                             var db = (ComMcProtocol)globalSetting.AddComponent<ComMcProtocol>();
                             db.SetParameter(p.No, p.Cycle, p.Server, p.Port, p.Database, p.User, p.Password, p.isClientMode, ex, direct);
                         }
                         else if (direct.isMicks)
                         {
+                            if (direct.isEmulator)
+                            {
+                                // MICKS エミュレータ：同じエミュレータと時間を合わせる（PLC・MICKS・KMX を同じ時間軸で動かす）
+                                EmuTimeLink.SetAutoInstance(EmuTimeLink.InstanceFromMicksPort(direct.PortNo));
+                            }
                             var db = (ComMicks)globalSetting.AddComponent<ComMicks>();
                             db.SetParameter(p.No, p.Cycle, p.Server, p.Port, p.Database, p.User, p.Password, p.isClientMode, ex, direct);
                         }

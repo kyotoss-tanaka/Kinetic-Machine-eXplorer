@@ -74,6 +74,113 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     private static readonly List<ComProtocolBase> instances = new();
 
     /// <summary>
+    /// エミュレータの接続先が持つタグ（タグ名→その通信）。
+    /// エミュレータどうし（PLC エミュレータと MICKS エミュレータ）は共有メモリで CC-Link のデバイスを受け渡すので、
+    /// データ交換設定でその間を写す項目は使わない（同じ値を 2 つの経路で書くとばたつき、仮想時間ともずれるため）
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ComProtocolBase> emulatorTags = new();
+
+    /// <summary>
+    /// エミュレータの接続先のタグのうち、CC-Link のデバイス（MICKS の RX/RY/RWr/RWw）の物。
+    /// エミュレータが共有メモリで受け渡すのはこれだけ（MICKS の X/Y/M と PLC の間をつなぐ配線の写しは今までどおり KMX が行う）
+    /// </summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> emulatorCcLinkTags = new();
+
+    /// <summary>CC-Link のデバイスの種類（MICKS）</summary>
+    private static readonly HashSet<string> ccLinkRegisterTypes = new() { "RX", "RY", "RWr", "RWw", "RWrB", "RWwB" };
+
+    /// <summary>エミュレータどうしの写しを使わないことをログに出したか</summary>
+    private bool emulatorBridgeLogged;
+
+    /// <summary>前の周に止めた配線の中継の件数（変わった時だけログに出す。最初はエミュレータの配線の写しがある時だけ出るよう 0）</summary>
+    private int lastPioSkipped;
+
+    /// <summary>
+    /// データ交換の項目が、エミュレータどうしで CC-Link のデバイスを写す物か（このつなぎ先もエミュレータの時だけ）
+    /// </summary>
+    private bool IsEmulatorBridge(string input, string output)
+    {
+        if ((directData == null) || !directData.isEmulator || string.IsNullOrEmpty(input))
+        {
+            return false;
+        }
+        var inTag = BaseTag(input);
+        if (!emulatorTags.TryGetValue(inTag, out var owner) || ReferenceEquals(owner, this))
+        {
+            return false;
+        }
+        return emulatorCcLinkTags.ContainsKey(inTag) || emulatorCcLinkTags.ContainsKey(BaseTag(output));
+    }
+
+    /// <summary>
+    /// データ交換の項目が、エミュレータどうしの配線（パラレル I/O）の写しかを見分けて印を付ける。
+    /// MICKS の Y → PLC と、PLC → MICKS の X だけが当たる（SIM の読み替えの M50x などへの写しは当たらない＝残す）
+    /// </summary>
+    private void ClassifyPio(DataExchange d)
+    {
+        d.PioKind = 0;
+        if ((directData == null) || !directData.isEmulator || (d.Input == null) || (d.Output == null))
+        {
+            return;
+        }
+        if (!emulatorTags.TryGetValue(BaseTag(d.InputTag), out var owner) || ReferenceEquals(owner, this))
+        {
+            return;
+        }
+        if ((owner is ComMicks) && !(this is ComMicks) && IsBitDevice(d.Input.Device, "Y", out _))
+        {
+            // MICKS の Y（出力）→ PLC
+            d.PioKind = 1;
+        }
+        else if ((this is ComMicks) && !(owner is ComMicks) && IsBitDevice(d.Output.Device, "X", out var bit))
+        {
+            // PLC → MICKS の X（入力）
+            d.PioKind = 2;
+            d.PioBit = bit;
+        }
+    }
+
+    /// <summary>
+    /// 配線の写しのうち、今 PLC エミュレータが受け持っている物か
+    /// （MICKS の Y → PLC は印に何か立っていれば、PLC → MICKS の X n はビット n が立っている時）
+    /// </summary>
+    private static bool IsPioHandled(DataExchange d)
+    {
+        return (d.PioKind == 1) || ((d.PioKind == 2) && EmuTimeLink.IsPioX(d.PioBit));
+    }
+
+    /// <summary>
+    /// デバイス（"X1A" など。MICKS の X・Y は 16 進）が、その種類のビットか
+    /// </summary>
+    private static bool IsBitDevice(string device, string type, out int no)
+    {
+        no = 0;
+        return !string.IsNullOrEmpty(device) && device.StartsWith(type) && (device.Length > type.Length) &&
+               int.TryParse(device.Substring(type.Length), System.Globalization.NumberStyles.HexNumber, null, out no);
+    }
+
+    /// <summary>
+    /// 交換の項目のタグ名（末尾の :ビット番号 を除く）
+    /// </summary>
+    private static string BaseTag(string tag)
+    {
+        var match = Regex.Match(tag ?? "", @"^(.*?):(\d+)$");
+        return match.Success ? match.Groups[1].Value : (tag ?? "");
+    }
+
+    /// <summary>
+    /// この通信が覚えさせたエミュレータのタグを消す
+    /// </summary>
+    private void ForgetEmulatorTags()
+    {
+        foreach (var key in emulatorTags.Where(d => ReferenceEquals(d.Value, this)).Select(d => d.Key).ToList())
+        {
+            emulatorTags.TryRemove(key, out _);
+            emulatorCcLinkTags.TryRemove(key, out _);
+        }
+    }
+
+    /// <summary>
     /// 最後に終わった受信を始めた時刻（Stopwatch.GetTimestamp）。この時点の PLC の値を取り込んでいる
     /// </summary>
     public long lastRecvStartTs { get; private set; }
@@ -125,6 +232,9 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     /// データ
     /// </summary>
     protected KmxDirectData directData;
+
+    /// <summary>直接通信の接続先（直接通信でなければ null）</summary>
+    public KmxDirectData DirectData => directData;
 
     /// <summary>
     /// Ping応答
@@ -405,6 +515,13 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     public static volatile bool isTimeStopped;
 
     /// <summary>
+    /// 履歴（Prev/Next）を表示しているか。
+    /// 表示中は KMX の判定が止まるので、エミュレータへ「ここまで処理した」を出さない（エミュレータも先行分の先で止まる）。
+    /// isTimeStopped で決めないのは、エミュレータが止まった時にも EmuTimeLink が timeScale=0 にするため（それで出さないと互いに待って動かなくなる）
+    /// </summary>
+    private static volatile bool isHistoryViewing;
+
+    /// <summary>
     /// 通信スレッドで、受信の直後・送信の直前に呼ぶ判定（外部通信のシリンダの開始・完了IO）。引数は呼んだ時刻(Stopwatch.GetTimestamp)
     /// </summary>
     private readonly List<Action<long>> tickers = new();
@@ -480,6 +597,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     {
         base.Update();
         isTimeStopped = Time.timeScale == 0f;
+        isHistoryViewing = (HistoryRecorder.Instance != null) && HistoryRecorder.Instance.IsViewing;
     }
 
     // Start is called before the first frame update
@@ -499,6 +617,8 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     protected override void OnDestroy()
     {
         instances.Remove(this);
+        ForgetEmulatorTags();
+        EmuTimeLink.RemoveComClient(this);
         isComThreadRunning = false;
         Disconnect();
     }
@@ -580,6 +700,8 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     {
         if (!IsConnected)
         {
+            // つながっていない間は、エミュレータの時刻合わせに数えない（エミュレータを待たせない）
+            EmuTimeLink.RemoveComClient(this);
             try
             {
                 // 接続処理
@@ -593,6 +715,10 @@ public class ComProtocolBase : ComBaseScript, ITagCom
             RunTickers();
             return;
         }
+        // エミュレータと時間を合わせている時は、この周の始めの仮想時刻まで処理したことを、周の終わりにエミュレータへ書く
+        // （描画のフレームではなく通信の周で決めるので、描画が重くてもエミュレータを待たせない）
+        // 履歴の表示中は出さない（0 は ComCycleDone が無視する）。処理した時刻がそこで止まり、エミュレータも止まる
+        var emuCycleUs = ((directData != null) && directData.isEmulator && !isHistoryViewing) ? EmuTimeLink.ComCycleStart() : 0UL;
         try
         {
             // 受信処理
@@ -632,6 +758,14 @@ public class ComProtocolBase : ComBaseScript, ITagCom
             {
                 CommonFunction.DebugLog($"通信エラー(送信): {e.Message}");
             }
+        }
+        if (IsConnected)
+        {
+            EmuTimeLink.ComCycleDone(this, emuCycleUs);
+        }
+        else
+        {
+            EmuTimeLink.RemoveComClient(this);
         }
     }
 
@@ -694,8 +828,15 @@ public class ComProtocolBase : ComBaseScript, ITagCom
         if ((dataExchange.datas.Count > 0) && dataExchanges.Count == 0)
         {
             // 初回データ作成
+            var skipped = 0;
             foreach (var data in dataExchange.datas)
             {
+                if (!data.isInit && IsEmulatorBridge(data.input, data.output))
+                {
+                    // エミュレータどうしの CC-Link の写し（共有メモリで受け渡す）は使わない
+                    skipped++;
+                    continue;
+                }
                 DataExchange d = new DataExchange
                 {
                     InputTag = data.input,
@@ -715,6 +856,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                         GetTagValue(Name, dataExchange.mechId, d.InputTag, ref d.Input);
                         if (d.Input != null)
                         {
+                            ClassifyPio(d);
                             dataExchanges.Add(d);
                         }
                     }
@@ -751,6 +893,11 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                 }
                 */
             }
+            if ((skipped > 0) && !emulatorBridgeLogged)
+            {
+                emulatorBridgeLogged = true;
+                Debug.Log($"[DataExchange] {GetType().Name} {Server}:{Port} エミュレータどうしの写し {skipped} 件は使いません（エミュレータが共有メモリで受け渡します）");
+            }
         }
         if (isFirst)
         {
@@ -760,10 +907,27 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                 SetTagValue(Name, dataExchange.mechId, data.OutputTag, ref data.Output, data.InitValue);
             }
         }
+        var pioActive = EmuTimeLink.IsPioActive;
+        var pioSkipped = 0;
         foreach (var data in dataExchanges)
         {
+            if (pioActive && IsPioHandled(data))
+            {
+                // 配線（パラレル I/O）は PLC エミュレータと MICKS エミュレータが受け渡している（版 3）
+                pioSkipped++;
+                continue;
+            }
             var input = GetTagValue(Name, dataExchange.mechId, data.InputTag, ref data.Input);
             SetTagValue(Name, dataExchange.mechId, data.OutputTag, ref data.Output, input);
+        }
+        if (pioSkipped != lastPioSkipped)
+        {
+            // 配線の中継を止めた・再開したことを出す（エミュレータどうしの受け渡しに任せているか分かるように）
+            var pioTotal = dataExchanges.Count(d => d.PioKind != 0);
+            Debug.Log(pioSkipped > 0
+                ? $"[DataExchange] {GetType().Name} {Server}:{Port} 配線の中継を止めました（{pioSkipped}/{pioTotal} 件。PLC エミュレータと MICKS エミュレータが直接受け渡しています）"
+                : $"[DataExchange] {GetType().Name} {Server}:{Port} 配線の中継を KMX が行います（{pioTotal} 件）");
+            lastPioSkipped = pioSkipped;
         }
         ExDataNum = dataExchanges.Count;
         // DBのデータ作成完了していないとスルーされる
@@ -1434,6 +1598,11 @@ public class ComProtocolBase : ComBaseScript, ITagCom
         dct.Tag = tag;
         dct.Device = dbSetting.RegisterType;
         dct.Size = size;
+        if ((directData != null) && directData.isEmulator && ccLinkRegisterTypes.Contains(dbSetting.RegisterType))
+        {
+            // エミュレータの CC-Link のデバイス（エミュレータどうしが共有メモリで受け渡す）
+            emulatorCcLinkTags[tag] = 0;
+        }
         dct.Value = 0;
         offset *= (dbSetting.DataType == DBSetting.eDeviceSize.DW) ? 2 : 1;
         if (regTypeBit16.Contains(dbSetting.RegisterType))
@@ -1735,8 +1904,20 @@ public class ComProtocolBase : ComBaseScript, ITagCom
         dataExchanges.Clear();
         lstRegTag.Clear();
 
+        // 前に覚えさせたエミュレータのタグを消す（受信タグソート処理で CC-Link のタグを覚え直すので、その前に）
+        ForgetEmulatorTags();
+
         // 受信タグソート処理
         CreateSortedData();
+
+        // エミュレータの接続先のタグを覚える（エミュレータどうしの写しを使わないため。DataExchangeProcess）
+        if (directData.isEmulator)
+        {
+            foreach (var tag in lstRegTag)
+            {
+                emulatorTags[tag] = this;
+            }
+        }
 
         // 交換タグ
         foreach (var data in dataExchange.datas)

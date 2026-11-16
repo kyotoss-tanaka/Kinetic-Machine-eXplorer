@@ -17,6 +17,13 @@ public class KssBaseScript : BaseBehaviour
         public int InitValue;
         public TagInfo Input;
         public TagInfo Output;
+        /// <summary>
+        /// エミュレータどうしの配線（パラレル I/O）の写しか（0＝違う、1＝MICKS の Y → PLC、2＝PLC → MICKS の X）。
+        /// PLC エミュレータが版 3 で配線を受け持っている間は使わない
+        /// </summary>
+        public int PioKind;
+        /// <summary>PioKind=2 の時の MICKS の X の番号</summary>
+        public int PioBit;
     }
 
     public class CanvasValue

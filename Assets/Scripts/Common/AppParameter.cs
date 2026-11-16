@@ -83,6 +83,16 @@ namespace Parameters
             public bool ethernetIpIsLarge { get; set; }
             public int ethernetIpLargeSize { get; set; }
             public List<KMXDBSetting> tags { get; set; } = new();
+            /// <summary>エミュレータにつなぐか（KMXTool の接続先の「エミュレータ」。IpAddress・PortNo はエミュレータの物）</summary>
+            public bool isEmulator { get; set; }
+            /// <summary>実機の IP アドレス（KMX の画面で実機とエミュレータを切り替えるため。古い KMXTool の出力では空）</summary>
+            public string realIpAddress { get; set; } = "";
+            /// <summary>実機のポート（古い KMXTool の出力では 0）</summary>
+            public int realPortNo { get; set; }
+            /// <summary>エミュレータのポート（IP は 127.0.0.1。古い KMXTool の出力では 0）</summary>
+            public int emulatorPortNo { get; set; }
+            /// <summary>KMXTool の出力のままの isEmulator（KMX の画面で切り替える前の値。DirectEmuSwitch.Apply が入れる）</summary>
+            public bool exportedIsEmulator { get; set; }
             public bool isMcProtocol
             {
                 get

@@ -92,6 +92,40 @@ public static class AppSettings
         }
     }
     private const string KeyRenderScale = "kmx.setting.renderScale";
+
+    /// <summary>
+    /// 時間を合わせる MICKS エミュレータのインスタンス番号（1〜4。0 で使わない）。
+    /// 合わせている間は PLC・MICKS・KMX が同じ仮想時間で動く（EmuTimeLink）。起動の引数 -micksEmu n が優先
+    /// </summary>
+    public static int EmuSyncInstance
+    {
+        get => Mathf.Clamp(PlayerPrefs.GetInt(KeyEmuSync, 0), 0, 4);
+        set
+        {
+            value = Mathf.Clamp(value, 0, 4);
+            EmuTimeLink.SetInstance(value);
+            PlayerPrefs.SetInt(KeyEmuSync, value);
+            PlayerPrefs.Save();
+        }
+    }
+    private const string KeyEmuSync = "kmx.setting.emuSync";
+
+    /// <summary>
+    /// 入る共有の時計の番号（Local\EMU_CLOCK_G の G、1〜9。0 でインスタンス番号と同じ）。
+    /// MICKS を何台もまとめた時計（例：インスタンス 1 と 2 が時計 1）に入る時に選ぶ。起動の引数 -emuClock G が優先
+    /// </summary>
+    public static int EmuClockId
+    {
+        get => Mathf.Clamp(PlayerPrefs.GetInt(KeyEmuClock, 0), 0, 9);
+        set
+        {
+            value = Mathf.Clamp(value, 0, 9);
+            EmuTimeLink.SetClockId(value);
+            PlayerPrefs.SetInt(KeyEmuClock, value);
+            PlayerPrefs.Save();
+        }
+    }
+    private const string KeyEmuClock = "kmx.setting.emuClock";
     private const float MinRenderScale = 0.5f;
 
     /// <summary>

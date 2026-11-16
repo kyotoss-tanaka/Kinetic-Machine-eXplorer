@@ -29,6 +29,18 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
     private static readonly float[] RenderScales = { 1f, 0.75f, 0.5f };
     private readonly List<Button> renderScaleButtons = new();
 
+    /// <summary>
+    /// MICKS エミュレータとの時間合わせのボタン（押すたびに Off→#1→…→#4→Off）
+    /// </summary>
+    private Button emuSyncButton;
+    private TMP_Text emuSyncText;
+
+    /// <summary>
+    /// 入る共有の時計の番号のボタン（押すたびに Auto→#1→…→#4→Auto。Auto はインスタンス番号と同じ）
+    /// </summary>
+    private Button emuClockButton;
+    private TMP_Text emuClockText;
+
     #region 初期化処理
     /// <summary>
     /// 開始処理
@@ -39,11 +51,22 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         AddHistoryToggle();
         // 描画解像度の行を履歴の下に足す（同じく枠の組み立て前）
         AddRenderScaleRow();
+        // エミュレータとの時間合わせの行を描画解像度の下に足す
+        AddEmuSyncRow();
+        // 共有の時計の番号の行を時間合わせの下に足す
+        AddEmuClockRow();
 
         base.Awake();
 
         // 枠の組み立てでボタンの色が通常の色にそろうので、選択中の色はその後に付ける
         RenewRenderScaleButtons();
+        if (emuSyncText != null)
+        {
+            // 時間合わせのボタンは「Auto #1 x1.00 direct」のように長くなるので、幅に収まるよう縮める
+            emuSyncText.enableAutoSizing = true;
+            emuSyncText.fontSizeMin = 9f;
+            emuSyncText.fontSizeMax = KmxUiStyle.BodyFontSize;
+        }
 
         fpsText = GetComponentsInChildren<TextMeshProUGUI>().Where(d => d.name == "FpsText").ToList()[0];
         timeText = GetComponentsInChildren<TextMeshProUGUI>().Where(d => d.name == "TimeText").ToList()[0];
@@ -138,6 +161,118 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
     }
 
     /// <summary>
+    /// MICKS エミュレータとの時間合わせの行を足す（描画解像度の行の下。ラベル＋押すたびに切り替わるボタン）
+    /// </summary>
+    private void AddEmuSyncRow()
+    {
+        if (renderScaleButtons.Count == 0)
+        {
+            return;
+        }
+        var lastRt = (RectTransform)renderScaleButtons[0].transform;
+        var contents = lastRt.parent as RectTransform;
+        var rowHeight = lastRt.sizeDelta.y + 6f;
+        var y = lastRt.anchoredPosition.y + 3f - rowHeight;
+        KmxUiStyle.AddText(contents, "EmuSyncLabel", new Vector2(KmxUiStyle.PanelPadding, y), new Vector2(105f, rowHeight), "Emu Sync", TextAlignmentOptions.MidlineLeft);
+        // 幅は描画解像度のボタン 3 つ分
+        var width = 48f * RenderScales.Length + 4f * (RenderScales.Length - 1);
+        emuSyncButton = KmxUiStyle.AddButton(contents, "BtnEmuSync", new Vector2(115f, y - 3f), new Vector2(width, rowHeight - 6f),
+            EmuSyncLabel(), () =>
+            {
+                // 設定の画面で選ぶ番号（Auto＝接続先の決まりに任せる）
+                AppSettings.EmuSyncInstance = (AppSettings.EmuSyncInstance + 1) % 5;
+                RenewEmuSyncButton();
+            });
+        emuSyncText = emuSyncButton.GetComponentInChildren<TMP_Text>(true);
+        if (contents != null)
+        {
+            contents.sizeDelta += new Vector2(0f, rowHeight);
+        }
+        ((RectTransform)transform).sizeDelta += new Vector2(0f, rowHeight);
+    }
+
+    /// <summary>
+    /// 共有の時計の番号の行を足す（時間合わせの行の下。ラベル＋押すたびに切り替わるボタン）
+    /// </summary>
+    private void AddEmuClockRow()
+    {
+        if (emuSyncButton == null)
+        {
+            return;
+        }
+        var lastRt = (RectTransform)emuSyncButton.transform;
+        var contents = lastRt.parent as RectTransform;
+        var rowHeight = lastRt.sizeDelta.y + 6f;
+        var y = lastRt.anchoredPosition.y + 3f - rowHeight;
+        KmxUiStyle.AddText(contents, "EmuClockLabel", new Vector2(KmxUiStyle.PanelPadding, y), new Vector2(105f, rowHeight), "Emu Clock", TextAlignmentOptions.MidlineLeft);
+        emuClockButton = KmxUiStyle.AddButton(contents, "BtnEmuClock", new Vector2(115f, y - 3f), new Vector2(lastRt.sizeDelta.x, rowHeight - 6f),
+            EmuClockLabel(), () =>
+            {
+                // MICKS を何台もまとめた時計に入る時に選ぶ（Auto＝インスタンス番号と同じ番号の時計）
+                AppSettings.EmuClockId = (AppSettings.EmuClockId + 1) % 5;
+                RenewEmuClockButton();
+            });
+        emuClockText = emuClockButton.GetComponentInChildren<TMP_Text>(true);
+        if (contents != null)
+        {
+            contents.sizeDelta += new Vector2(0f, rowHeight);
+        }
+        ((RectTransform)transform).sizeDelta += new Vector2(0f, rowHeight);
+    }
+
+    /// <summary>
+    /// 時計の番号のボタンの文字（Auto は今の番号を括弧で。例「Auto (#1)」「#2」）
+    /// </summary>
+    private static string EmuClockLabel()
+    {
+        var id = EmuTimeLink.ClockId;
+        if (AppSettings.EmuClockId == 0)
+        {
+            return id == 0 ? "Auto" : $"Auto (#{id})";
+        }
+        return $"#{id}";
+    }
+
+    private void RenewEmuClockButton()
+    {
+        if (emuClockText != null)
+        {
+            emuClockText.text = EmuClockLabel();
+        }
+    }
+
+    /// <summary>
+    /// 時間合わせのボタンの文字（Auto・#n waiting・#n x1.00。接続先から決まった時は先頭に Auto）
+    /// </summary>
+    private static string EmuSyncLabel()
+    {
+        if (EmuTimeLink.Instance == 0)
+        {
+            return "Auto";
+        }
+        return (EmuTimeLink.IsAuto ? "Auto " : "") + EmuTimeLink.Status;
+    }
+
+    /// <summary>
+    /// 時間合わせのボタンの文字と色を今の状態にする
+    /// </summary>
+    private void RenewEmuSyncButton()
+    {
+        if (emuSyncButton == null)
+        {
+            return;
+        }
+        if (emuSyncText != null)
+        {
+            emuSyncText.text = EmuSyncLabel();
+        }
+        if (emuSyncButton.targetGraphic is UnityEngine.UI.Image img)
+        {
+            img.color = EmuTimeLink.IsSynced ? KmxUiStyle.ButtonActive : KmxUiStyle.Button;
+        }
+    }
+
+    /// <summary>
     /// 選択中の描画解像度のボタンだけ強調色にする
     /// </summary>
     private void RenewRenderScaleButtons()
@@ -211,6 +346,8 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
             fpsRefreshTimer = 0f;
             fpsText.text = Avg(fpss).ToString("0");
             timeText.text = "(" + Avg(times).ToString("0") + "msec)";
+            RenewEmuSyncButton();
+            RenewEmuClockButton();
         }
     }
 

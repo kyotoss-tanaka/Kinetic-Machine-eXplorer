@@ -1235,7 +1235,7 @@ public class MotionLinear : AxisMotionBase
     /// <summary>
     /// タイマー
     /// </summary>
-    public System.Diagnostics.Stopwatch sw = new();
+    public SimStopwatch sw = new();
 
     /// <summary>
     /// 前回サイクル
