@@ -78,6 +78,7 @@ public class CameraController : MonoBehaviour
         InputManager.Instance.RegisterMouseUp(MouseUpEvent);
         InputManager.Instance.RegisterMouseWheel(MouseWheelEvent);
         InputManager.Instance.RegisterMouseMove(MouseMoveEvent);
+        InputManager.Instance.RegisterMousePan(MousePanEvent);
     }
 
     /// <summary>
@@ -97,6 +98,7 @@ public class CameraController : MonoBehaviour
         InputManager.Instance.UnregisterMouseUp(MouseUpEvent);
         InputManager.Instance.UnregisterMouseWheel(MouseWheelEvent);
         InputManager.Instance.UnregisterMouseMove(MouseMoveEvent);
+        InputManager.Instance.UnregisterMousePan(MousePanEvent);
     }
 
     /// <summary>
@@ -231,13 +233,38 @@ public class CameraController : MonoBehaviour
         }
         if (isMouseMiddle)
         {
-            Vector3 pos = CommonFunction.MainCamera.WorldToScreenPoint(targetPosition);
-            transform.Translate(-moveDelta * 0.01f * moveSpeed * pos.z / 5);
+            Pan(moveDelta);
         }
         else if (isMouseRight)
         {
             CameraRotate(new Vector2(-moveDelta.y, moveDelta.x) * rotateSpeed);
         }
+    }
+
+    /// <summary>
+    /// パン（移動）イベント。タッチパッドの 2 本指（中ボタンのドラッグと同じ動き）
+    /// </summary>
+    private void MousePanEvent(Vector2 moveDelta)
+    {
+        // UI の上（一覧・メニューのスクロール）ではカメラを動かさない
+        if ((EventSystem.current != null) && EventSystem.current.IsPointerOverGameObject())
+        {
+            return;
+        }
+        Pan(moveDelta);
+    }
+
+    /// <summary>
+    /// 画面上の移動量（ピクセル）だけカメラを平行移動する。回転中心までの距離が遠いほど大きく動く
+    /// </summary>
+    private void Pan(Vector2 moveDelta)
+    {
+        if (moveDelta.magnitude < Vector3.kEpsilon)
+        {
+            return;
+        }
+        Vector3 pos = CommonFunction.MainCamera.WorldToScreenPoint(targetPosition);
+        transform.Translate(-moveDelta * 0.01f * moveSpeed * pos.z / 5);
     }
 
     /// <summary>

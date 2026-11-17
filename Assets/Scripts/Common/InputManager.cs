@@ -93,6 +93,19 @@ public class InputManager : BaseBehaviour
     /// </summary>
     private Action<Vector2, Vector2> mouseMoveEvents;
     /// <summary>
+    /// パン（移動）イベント。タッチパッドの 2 本指で、中ボタンのドラッグと同じ量（ピクセル）を渡す
+    /// </summary>
+    private Action<Vector2> mousePanEvents;
+    /// <summary>
+    /// タッチパッドのスクロール 1.0（ホイール 1 ノッチ分）を何ピクセルのドラッグとみなすか
+    /// </summary>
+    private const float TouchpadPanPixels = 100f;
+    /// <summary>
+    /// タッチパッドと判定した後、続けてタッチパッドとみなす時間（秒）
+    /// </summary>
+    private const float TouchpadHoldTime = 0.3f;
+    private float lastTouchpadScrollTime = -10f;
+    /// <summary>
     /// タッチダウンイベント
     /// </summary>
     private Action<TouchButton, GameObject> touchDownEvents;
@@ -335,7 +348,18 @@ public class InputManager : BaseBehaviour
             Vector2 scrollDelta = Mouse.current.scroll.ReadValue();
             if ((scrollDelta.x != 0) || (scrollDelta.y != 0))
             {
-                mouseWheelEvents?.Invoke(scrollDelta);
+                var ctrl = (Keyboard.current != null) && Keyboard.current.ctrlKey.isPressed;
+                if (IsTouchpadScroll(scrollDelta) && !ctrl)
+                {
+                    // タッチパッドの 2 本指 = 中ボタンのドラッグと同じ移動（パン）。
+                    // 指の動きに画面が付いてくる向き（Windows の既定のスクロール方向）に合わせて符号を反転する。
+                    mousePanEvents?.Invoke(-scrollDelta * TouchpadPanPixels);
+                }
+                else
+                {
+                    // マウスのホイール、またはタッチパッドのピンチ（Windows は Ctrl+ホイールとして送ってくる）= ズーム
+                    mouseWheelEvents?.Invoke(scrollDelta);
+                }
             }
         }
         Vector2 mouseDelta = mousePos - prvMousePos;
@@ -343,6 +367,25 @@ public class InputManager : BaseBehaviour
         {
             mouseMoveEvents?.Invoke(mousePos, mouseDelta);
         }
+    }
+
+    /// <summary>
+    /// タッチパッドの 2 本指のスクロールか。
+    /// Input System はホイール 1 ノッチを 1.0 に揃えて返す（ScrollDeltaBehavior.UniformAcrossAllPlatforms）。
+    /// マウスのホイールは整数（1.0 の倍数）・縦だけ、タッチパッドは端数や横の値が来る。
+    /// 1 回の操作の途中でたまたま整数になったフレームでズームに切り替わらないよう、
+    /// タッチパッドと判定してから TouchpadHoldTime の間は続けてタッチパッドとみなす。
+    /// </summary>
+    private bool IsTouchpadScroll(Vector2 scroll)
+    {
+        var now = Time.unscaledTime;
+        var fractional = Mathf.Abs(scroll.y - Mathf.Round(scroll.y)) > 0.001f;
+        if ((scroll.x != 0) || fractional)
+        {
+            lastTouchpadScrollTime = now;
+            return true;
+        }
+        return (now - lastTouchpadScrollTime) < TouchpadHoldTime;
     }
 
     /// <summary>
@@ -804,6 +847,22 @@ public class InputManager : BaseBehaviour
     public void UnregisterMouseMove(Action<Vector2, Vector2> action)
     {
         mouseMoveEvents -= action;
+    }
+
+    /// <summary>
+    /// パン（タッチパッドの 2 本指）イベント登録
+    /// </summary>
+    public void RegisterMousePan(Action<Vector2> action)
+    {
+        mousePanEvents += action;
+    }
+
+    /// <summary>
+    /// パン（タッチパッドの 2 本指）イベント登録解除
+    /// </summary>
+    public void UnregisterMousePan(Action<Vector2> action)
+    {
+        mousePanEvents -= action;
     }
 
     /// <summary>
