@@ -90,28 +90,38 @@ public class EmuTimeLink : MonoBehaviour
     /// <summary>同期していない時に実時間へ足す値（同期をやめた時に時計が飛ばないように。ふだんは 0）</summary>
     private static long realOffset;
 
+    /// <summary>MICKS エミュレータのインスタンス番号の最大（1〜MaxInst）</summary>
+    private const int MaxInst = 4;
+
     /// <summary>
-    /// PLC が受け持つ MICKS の X（版 3 の pio_x_mask。配線の PLC Y → MICKS X）。同期していない時は空。
+    /// MICKS ごと（添え字＝インスタンス番号）の、PLC が受け持つ MICKS の X（版 3 の pio_x_mask。配線の PLC Y → MICKS X）。
+    /// 同期していない時は空。1 台の PLC に MICKS が何台もつながる構成のため、MICKS_PLC_n ごとに読む。
     /// 丸ごと差し替えるので、読む側は配列をそのまま使ってよい
     /// </summary>
-    private static uint[] pioXMask = new uint[PioWords];
+    private static readonly uint[][] pioXMasks = NewPioMasks();
     private const int PioWords = 8;
     private const int OfsPioXMask = 40;
 
+    private static uint[][] NewPioMasks()
+    {
+        var masks = new uint[MaxInst + 1][];
+        for (var i = 0; i <= MaxInst; i++)
+        {
+            masks[i] = new uint[PioWords];
+        }
+        return masks;
+    }
+
     /// <summary>
-    /// PLC エミュレータが配線（パラレル I/O）を受け持っているか（版 3。印に何か立っていれば両方向とも PLC とエミュレータが受け渡す）
+    /// どれかの MICKS で、PLC エミュレータが配線（パラレル I/O）を受け持っているか
     /// </summary>
     public static bool IsPioActive
     {
         get
         {
-            if (!synced)
+            for (var i = 1; i <= MaxInst; i++)
             {
-                return false;
-            }
-            foreach (var w in pioXMask)
-            {
-                if (w != 0)
+                if (IsPioActiveFor(i))
                 {
                     return true;
                 }
@@ -121,12 +131,35 @@ public class EmuTimeLink : MonoBehaviour
     }
 
     /// <summary>
-    /// MICKS の X の番号 n を PLC が受け持っているか
+    /// インスタンス inst の MICKS の配線を、PLC エミュレータが受け持っているか（版 3。印に何か立っていれば両方向とも PLC とエミュレータが受け渡す）
     /// </summary>
-    public static bool IsPioX(int n)
+    public static bool IsPioActiveFor(int inst)
     {
-        var mask = pioXMask;
-        return synced && (n >= 0) && (n < PioWords * 32) && ((mask[n / 32] >> (n % 32)) & 1) != 0;
+        if (!synced || (inst < 1) || (inst > MaxInst))
+        {
+            return false;
+        }
+        foreach (var w in pioXMasks[inst])
+        {
+            if (w != 0)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// インスタンス inst の MICKS の X の番号 n を、PLC が受け持っているか
+    /// </summary>
+    public static bool IsPioXFor(int inst, int n)
+    {
+        if (!synced || (inst < 1) || (inst > MaxInst))
+        {
+            return false;
+        }
+        var mask = pioXMasks[inst];
+        return (n >= 0) && (n < PioWords * 32) && ((mask[n / 32] >> (n % 32)) & 1) != 0;
     }
 
     /// <summary>開いている時計の magic（MICKS か PLC か）</summary>
@@ -137,13 +170,21 @@ public class EmuTimeLink : MonoBehaviour
     /// <summary>PLC のスロット（0）の位置</summary>
     private const int OfsPlcSlot = 256;
     /// <summary>
-    /// PLC エミュレータが MICKS エミュレータにつながっているか（-1＝分からない：MICKS と時間を合わせていない、0＝つながっていない、1＝つながっている）。
-    /// エミュレータと同じ決め方：PLC のスロットの attached が 1 で、heartbeat が 3 秒以内に変わっている
+    /// PLC エミュレータが MICKS エミュレータ（添え字＝インスタンス番号）につながっているか
+    /// （-1＝分からない：その MICKS の共有メモリが無い・時間を合わせていない、0＝つながっていない、1＝つながっている）。
+    /// エミュレータと同じ決め方：MICKS_PLC_n の PLC のスロットの attached が 1 で、heartbeat が 3 秒以内に変わっている
     /// </summary>
-    public static int PlcLinked => plcLinked;
-    private static volatile int plcLinked = -1;
-    private static ulong plcHbSeen;
-    private static int plcHbTick;
+    public static int PlcLinkedFor(int inst) => ((inst >= 1) && (inst <= MaxInst)) ? plcLinked[inst] : -1;
+    private static readonly int[] plcLinked = NewPlcLinked();
+    private static readonly ulong[] plcHbSeen = new ulong[MaxInst + 1];
+    private static readonly int[] plcHbTick = new int[MaxInst + 1];
+
+    private static int[] NewPlcLinked()
+    {
+        var a = new int[MaxInst + 1];
+        Array.Fill(a, -1);
+        return a;
+    }
     /// <summary>PLC が主の間に、MICKS エミュレータが起動したかを最後に見た時刻</summary>
     private static int lastMicksCheck;
     /// <summary>ログに出す時間の主の名前</summary>
@@ -200,7 +241,34 @@ public class EmuTimeLink : MonoBehaviour
     public static void SetAutoInstance(int instance)
     {
         autoInstance = Math.Clamp(instance, 0, 4);
+        if (autoInstance == 0)
+        {
+            // ロードのやり直し：接続先の MICKS も数え直す
+            micksInstances = 0;
+        }
         RenewInstance();
+    }
+
+    /// <summary>
+    /// 接続先の MICKS エミュレータを足す（ParameterLoader から MICKS のエミュレータの接続ごとに）。
+    /// 配線の印は MICKS ごとに読む。時間を合わせる番号は、MICKS のうち一番小さい番号
+    /// （1 台の PLC に MICKS が何台もつながり、同じ時計に入る構成。PLC エミュレータの番号より MICKS を先にする）
+    /// </summary>
+    public static void AddMicksInstance(int instance)
+    {
+        instance = Math.Clamp(instance, 1, MaxInst);
+        var had = micksInstances;
+        micksInstances = had | (1 << instance);
+        var min = instance;
+        for (var i = 1; i < instance; i++)
+        {
+            if ((had & (1 << i)) != 0)
+            {
+                min = i;
+                break;
+            }
+        }
+        SetAutoInstance(min);
     }
 
     /// <summary>
@@ -380,8 +448,11 @@ public class EmuTimeLink : MonoBehaviour
             return;
         }
         synced = false;
-        pioXMask = new uint[PioWords];
-        plcLinked = -1;
+        for (var i = 0; i <= MaxInst; i++)
+        {
+            pioXMasks[i] = new uint[PioWords];
+            plcLinked[i] = -1;
+        }
         Interlocked.Exchange(ref realOffset, lastTs - Stopwatch.GetTimestamp());
     }
     #endregion 時計
@@ -425,6 +496,19 @@ public class EmuTimeLink : MonoBehaviour
     private void ControlTimeScale(ulong us)
     {
         var real = Time.realtimeSinceStartupAsDouble;
+        var shift = Interlocked.Exchange(ref pendingMainShiftUs, 0);
+        if ((shift != 0) && scaleControlled)
+        {
+            // 版 2：時計が時刻を動かした分、測り始めの時刻もずらす（進み方の計算が飛ばないように）
+            usAtSync = Shift(usAtSync, shift);
+            rateUsPrev = Shift(rateUsPrev, shift);
+            var samples = rateSamples.ToArray();
+            rateSamples.Clear();
+            foreach (var s in samples)
+            {
+                rateSamples.Enqueue((s.real, Shift(s.us, shift)));
+            }
+        }
         if (!scaleControlled)
         {
             scaleControlled = true;
@@ -577,8 +661,7 @@ public class EmuTimeLink : MonoBehaviour
                         }
                         WriteU64(OfsHeartbeat, GetTickCount64());
                         PublishNext();
-                        ReadPioMask(view);
-                        ReadPlcLink(inst, view);
+                        ReadLinks(inst);
                     }
                 }
                 if (stopped)
@@ -650,7 +733,13 @@ public class EmuTimeLink : MonoBehaviour
         }
         lock (clockLock)
         {
-            return (synced && SourceOpen) ? ReadNowUs() : 0;
+            if (!synced || !SourceOpen)
+            {
+                return 0;
+            }
+            var us = ReadNowUs();
+            cycleStartShiftUs = totalShiftUs;
+            return us;
         }
     }
 
@@ -668,6 +757,11 @@ public class EmuTimeLink : MonoBehaviour
             if (!synced || !SourceOpen)
             {
                 return;
+            }
+            if (totalShiftUs != cycleStartShiftUs)
+            {
+                // 1 周の途中で時計が時刻を動かした：始めに読んだ時刻を新しい時計の時刻に直す
+                us = Shift(us, totalShiftUs - cycleStartShiftUs);
             }
             comClients[client] = (us, Environment.TickCount);
             RenewConsumed();
@@ -751,13 +845,41 @@ public class EmuTimeLink : MonoBehaviour
     }
 
     /// <summary>
+    /// つないでいる MICKS ごとに、配線の印と PLC のつながりを読む（clockLock の中で呼ぶ）。
+    /// 1 台の PLC に MICKS が何台もつながる構成のため、MICKS_PLC_n をそれぞれ読むだけ開く
+    /// </summary>
+    private static void ReadLinks(int inst)
+    {
+        var insts = LinkInstances(inst);
+        for (var i = 1; i <= MaxInst; i++)
+        {
+            if ((insts & (1 << i)) == 0)
+            {
+                if (linkViews[i] != IntPtr.Zero)
+                {
+                    CloseLinkView(i);
+                }
+                continue;
+            }
+            RenewLinkView(i);
+            ReadPioMask(i, linkViews[i]);
+            ReadPlcLink(i, linkViews[i]);
+        }
+    }
+
+    /// <summary>
+    /// 配線の印を読む MICKS（ビット n＝インスタンス番号 n）：接続先の MICKS エミュレータ全部と、時間を合わせているインスタンス
+    /// </summary>
+    private static int LinkInstances(int inst) => micksInstances | (1 << inst);
+
+    /// <summary>
     /// PLC が受け持つ MICKS の X を読む（clockLock の中で呼ぶ。版 2 まで・PLC の単独運転の時計では 0 のまま）
     /// </summary>
-    private static void ReadPioMask(IntPtr src)
+    private static void ReadPioMask(int inst, IntPtr src)
     {
         var mask = new uint[PioWords];
         var changed = false;
-        var old = pioXMask;
+        var old = pioXMasks[inst];
         for (var i = 0; i < PioWords; i++)
         {
             mask[i] = (src != IntPtr.Zero) ? (uint)Marshal.ReadInt32(src, OfsPioXMask + 4 * i) : 0;
@@ -765,34 +887,34 @@ public class EmuTimeLink : MonoBehaviour
         }
         if (changed)
         {
-            pioXMask = mask;
-            Debug.Log($"[EmuTimeLink] PLC が受け持つ MICKS の X（配線）: {string.Join(" ", Array.ConvertAll(mask, d => d.ToString("X8")))}");
+            pioXMasks[inst] = mask;
+            Debug.Log($"[EmuTimeLink] PLC が受け持つ MICKS #{inst} の X（配線）: {string.Join(" ", Array.ConvertAll(mask, d => d.ToString("X8")))}");
         }
     }
 
     /// <summary>
-    /// PLC エミュレータが MICKS エミュレータにつながっているかを見る（clockLock の中で呼ぶ。MICKS が主の時だけ）
+    /// PLC エミュレータが MICKS エミュレータ inst につながっているかを見る（clockLock の中で呼ぶ。PLC が主の時は分からない）
     /// </summary>
     private static void ReadPlcLink(int inst, IntPtr src)
     {
         if (isPlcMaster || (src == IntPtr.Zero))
         {
-            plcLinked = -1;
+            plcLinked[inst] = -1;
             return;
         }
         var now = Environment.TickCount;
         var attached = Marshal.ReadInt32(src, OfsPlcSlot) != 0;
         var hb = (ulong)Marshal.ReadInt64(src, OfsPlcSlot + 24);
-        if (hb != plcHbSeen)
+        if (hb != plcHbSeen[inst])
         {
-            plcHbSeen = hb;
-            plcHbTick = now;
+            plcHbSeen[inst] = hb;
+            plcHbTick[inst] = now;
         }
-        var linked = (attached && (now - plcHbTick < 3000)) ? 1 : 0;
-        if (linked != plcLinked)
+        var linked = (attached && (now - plcHbTick[inst] < 3000)) ? 1 : 0;
+        if (linked != plcLinked[inst])
         {
-            var first = plcLinked < 0;
-            plcLinked = linked;
+            var first = plcLinked[inst] < 0;
+            plcLinked[inst] = linked;
             if (!first || (linked == 1))
             {
                 Debug.Log(linked == 1
@@ -803,10 +925,37 @@ public class EmuTimeLink : MonoBehaviour
     }
 
     /// <summary>
-    /// 画面に出す配線の受け渡しの状態（MICKS と時間を合わせている時だけ）。
+    /// 画面に出す配線の受け渡しの状態（MICKS ごと。分かる MICKS が 1 台なら「 direct」、何台もなら「 1:direct 2:relay」）。
     /// direct＝PLC エミュレータと MICKS エミュレータが直接受け渡し、KMX は配線の中継を止めている／relay＝KMX が中継している
     /// </summary>
-    private static string PlcLinkText => plcLinked < 0 ? "" : ((plcLinked == 1) && IsPioActive ? " direct" : " relay");
+    private static string PlcLinkText
+    {
+        get
+        {
+            var parts = new System.Collections.Generic.List<(int inst, string text)>();
+            for (var i = 1; i <= MaxInst; i++)
+            {
+                if (plcLinked[i] >= 0)
+                {
+                    parts.Add((i, ((plcLinked[i] == 1) && IsPioActiveFor(i)) ? "direct" : "relay"));
+                }
+            }
+            if (parts.Count == 0)
+            {
+                return "";
+            }
+            if (parts.Count == 1)
+            {
+                return " " + parts[0].text;
+            }
+            return " " + string.Join(" ", parts.ConvertAll(p => $"{p.inst}:{p.text}"));
+        }
+    }
+
+    /// <summary>
+    /// 接続先の MICKS エミュレータのインスタンス番号（ビット n）。ParameterLoader がロードのたびに入れ直す
+    /// </summary>
+    private static volatile int micksInstances;
 
     private static void Log(ref string last, string message)
     {
@@ -826,10 +975,10 @@ public class EmuTimeLink : MonoBehaviour
     /// </summary>
     private static EmuClockConn clock;
 
-    /// <summary>時計に入っている間、配線の印（pio_x_mask）と PLC のつながりを読むだけ開く MICKS_PLC_n（席には入らない）</summary>
-    private static IntPtr linkView = IntPtr.Zero;
-    private static IntPtr linkMap = IntPtr.Zero;
-    private static int lastLinkTry;
+    /// <summary>配線の印（pio_x_mask）と PLC のつながりを読むだけ開く MICKS_PLC_n（添え字＝インスタンス番号。席には入らない）</summary>
+    private static readonly IntPtr[] linkViews = new IntPtr[MaxInst + 1];
+    private static readonly IntPtr[] linkMaps = new IntPtr[MaxInst + 1];
+    private static readonly int[] lastLinkTry = new int[MaxInst + 1];
 
     /// <summary>今までのやり方でつないでいる間に、時計が起動したかを最後に見た時刻</summary>
     private static int lastClockCheck;
@@ -846,7 +995,58 @@ public class EmuTimeLink : MonoBehaviour
     /// 仮想時刻（µs）を読む（clockLock の中で呼ぶ）。
     /// 時計：自分と時計を除いた参加者の time_us の最小（誰もいなければ時計の time_us）。今までは micks_time_us
     /// </summary>
-    private static ulong ReadNowUs() => (clock != null) ? clock.ParticipantsTime(out _) : ReadU64(OfsMicksTime);
+    private static ulong ReadNowUs()
+    {
+        if (clock == null)
+        {
+            return ReadU64(OfsMicksTime);
+        }
+        // 版 2：時計が時刻を動かしていたら、先に当ててから読む（読んだ値と KMX の基準をそろえるため）
+        ApplyEpochIfChanged();
+        return clock.ParticipantsTime(out _);
+    }
+
+    /// <summary>版 2：これまでに時計が動かした時刻の合計（µs）。通信スレッドの 1 周の途中で動いた分を直すため</summary>
+    private static long totalShiftUs;
+
+    /// <summary>通信スレッドごとの、1 周の始めの totalShiftUs（ComCycleStart と ComCycleDone は同じスレッドで呼ばれる）</summary>
+    [ThreadStatic] private static long cycleStartShiftUs;
+
+    /// <summary>メインスレッド（Unity の時間の合わせ方）にまだ当てていない、時計が動かした時刻（µs）</summary>
+    private static long pendingMainShiftUs;
+
+    private static ulong Shift(ulong us, long shiftUs) => (ulong)((long)us + shiftUs);
+
+    /// <summary>
+    /// 版 2：時計が時刻を動かした（epoch が変わった）ら当てる（clockLock の中で呼ぶ）。
+    /// KMX の中の時刻（SimClock）は動かさず、時計の時刻との対応（baseUs）を shift_us ずらす。
+    /// 処理した時刻・next も新しい時計の時刻に直して出し直し、それから epoch_ack を返す（1 秒返さないと席を外される）
+    /// </summary>
+    private static void ApplyEpochIfChanged()
+    {
+        if ((clock == null) || !clock.EpochChanged(out var shift))
+        {
+            return;
+        }
+        baseUs = Shift(baseUs, shift);
+        consumedUs = Shift(consumedUs, shift);
+        mainConsumedUs = Shift(mainConsumedUs, shift);
+        var keys = new System.Collections.Generic.List<object>(comClients.Keys);
+        foreach (var k in keys)
+        {
+            var c = comClients[k];
+            comClients[k] = (Shift(c.us, shift), c.tick);
+        }
+        totalShiftUs += shift;
+        Interlocked.Add(ref pendingMainShiftUs, shift);
+        lastNextUs = consumedUs + (ulong)LeadUs;
+        if (synced && !clock.SeatLost())
+        {
+            clock.Publish(consumedUs, lastNextUs);
+        }
+        clock.EpochAck();
+        Debug.Log($"[EmuTimeLink] 共有の時計 #{clock.Instance} が時刻を {shift / 1000.0:+0.0;-0.0}ms 動かしたので、基準を取り直しました（KMX の時刻は続けたまま）");
+    }
 
     private static bool OpenClock(int inst)
     {
@@ -891,6 +1091,8 @@ public class EmuTimeLink : MonoBehaviour
                 Status = $"#{inst} waiting";
                 return false;
             }
+            // 版 2：時計が時刻を動かしていたら当てる（読む所が無くても 1 秒以内に返すため、ここでも見る）
+            ApplyEpochIfChanged();
             if (!synced || clock.SeatLost())
             {
                 // 入る（心拍が 3 秒切れて時計に席を外された時も、入り直す。時刻は続けたまま）
@@ -906,9 +1108,7 @@ public class EmuTimeLink : MonoBehaviour
             }
             clock.Heartbeat();
             PublishNext();
-            RenewLinkView(inst);
-            ReadPioMask(linkView);
-            ReadPlcLink(inst, linkView);
+            ReadLinks(inst);
         }
         return true;
     }
@@ -918,6 +1118,8 @@ public class EmuTimeLink : MonoBehaviour
     /// </summary>
     private static bool JoinClock()
     {
+        // 入り直す時（席を外された時）は、外れている間に動いた時刻も先に当てる
+        ApplyEpochIfChanged();
         var us = clock.ParticipantsTime(out _);
         var next = us + (ulong)LeadUs;
         if (clock.Join(EmuClockConn.KindKmx, "KMX", us, next) < 0)
@@ -941,21 +1143,21 @@ public class EmuTimeLink : MonoBehaviour
     /// </summary>
     private static void RenewLinkView(int inst)
     {
-        if (linkView != IntPtr.Zero)
+        if (linkViews[inst] != IntPtr.Zero)
         {
-            var magic = (uint)Marshal.ReadInt32(linkView, OfsMagic);
-            var state = Marshal.ReadInt32(linkView, OfsState);
+            var magic = (uint)Marshal.ReadInt32(linkViews[inst], OfsMagic);
+            var state = Marshal.ReadInt32(linkViews[inst], OfsState);
             if ((magic == MplMagic) && (state != EmuStateStopping) && (state != EmuStateRebooting))
             {
                 return;
             }
-            CloseLinkView();
+            CloseLinkView(inst);
         }
-        if (Environment.TickCount - lastLinkTry < 1000)
+        if (Environment.TickCount - lastLinkTry[inst] < 1000)
         {
             return;
         }
-        lastLinkTry = Environment.TickCount;
+        lastLinkTry[inst] = Environment.TickCount;
         var map = OpenFileMappingW(FileMapRead, false, $"Local\\MICKS_PLC_{inst}");
         if (map == IntPtr.Zero)
         {
@@ -971,26 +1173,35 @@ public class EmuTimeLink : MonoBehaviour
             CloseHandle(map);
             return;
         }
-        linkMap = map;
-        linkView = v;
+        linkMaps[inst] = map;
+        linkViews[inst] = v;
     }
 
-    private static void CloseLinkView()
+    private static void CloseLinkView(int inst)
     {
-        if (linkView != IntPtr.Zero)
+        if (linkViews[inst] != IntPtr.Zero)
         {
-            UnmapViewOfFile(linkView);
-            linkView = IntPtr.Zero;
+            UnmapViewOfFile(linkViews[inst]);
+            linkViews[inst] = IntPtr.Zero;
         }
-        if (linkMap != IntPtr.Zero)
+        if (linkMaps[inst] != IntPtr.Zero)
         {
-            CloseHandle(linkMap);
-            linkMap = IntPtr.Zero;
+            CloseHandle(linkMaps[inst]);
+            linkMaps[inst] = IntPtr.Zero;
+        }
+    }
+
+    private static void CloseLinkViews()
+    {
+        for (var i = 0; i <= MaxInst; i++)
+        {
+            CloseLinkView(i);
         }
     }
 #else
     private static void RenewLinkView(int inst) { }
-    private static void CloseLinkView() { }
+    private static void CloseLinkView(int inst) { }
+    private static void CloseLinkViews() { }
 #endif
     #endregion 共有の時計（emu_clock）
 
@@ -1094,7 +1305,7 @@ public class EmuTimeLink : MonoBehaviour
                 clock.Dispose();
                 clock = null;
             }
-            CloseLinkView();
+            CloseLinkViews();
             if (view != IntPtr.Zero)
             {
                 try

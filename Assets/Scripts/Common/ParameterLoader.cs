@@ -2476,7 +2476,8 @@ namespace Parameters
                             if (direct.isEmulator)
                             {
                                 // MICKS エミュレータ：同じエミュレータと時間を合わせる（PLC・MICKS・KMX を同じ時間軸で動かす）
-                                EmuTimeLink.SetAutoInstance(EmuTimeLink.InstanceFromMicksPort(direct.PortNo));
+                                // MICKS が何台もある時は、それぞれの配線の印を読み、一番小さい番号と時間を合わせる
+                                EmuTimeLink.AddMicksInstance(EmuTimeLink.InstanceFromMicksPort(direct.PortNo));
                             }
                             var db = (ComMicks)globalSetting.AddComponent<ComMicks>();
                             db.SetParameter(p.No, p.Cycle, p.Server, p.Port, p.Database, p.User, p.Password, p.isClientMode, ex, direct);

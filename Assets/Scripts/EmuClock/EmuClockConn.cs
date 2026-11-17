@@ -16,7 +16,8 @@ public sealed unsafe class EmuClockConn : IDisposable
 {
     #region 決まり（emu_clock.h）
     public const uint Magic = 0x4B4C4345;        // "ECLK"
-    public const uint Version = 1;
+    /// <summary>受けられる版の最大（1：最初の版、2：epoch＝時計が時刻を動かす知らせ）</summary>
+    public const uint MaxVersion = 2;
     public const int Slots = 16;                 // 席 0 = 時計
     public const int Size = 4096;
     public const ulong Inf = 0x7FFFFFFFFFFFFFFFUL;
@@ -24,6 +25,8 @@ public sealed unsafe class EmuClockConn : IDisposable
 
     public const int StateFree = 0;
     public const int StateUsed = 1;
+    /// <summary>版 2：取った席を書いている途中（まだ数えない）。中身を書いてから StateUsed にする</summary>
+    public const int StateJoining = 2;
 
     public const int KindClock = 0;
     public const int KindMicks = 1;
@@ -54,6 +57,10 @@ public sealed unsafe class EmuClockConn : IDisposable
     private const int OfsCmdLock = 52;           // 送り手の pid（0 = 空き）
     private const int OfsCmdRate = 56;
     private const int OfsCmdStep = 64;
+    // 版 2
+    private const int OfsEpoch = 80;             // 時計が時刻を動かすたびに +1
+    private const int OfsShiftUs = 88;           // 新しい時計の時刻 − 前の時計の時刻（i64）
+    private const int OfsEpochAck = 112;         // 席 k が当てた epoch（u32 × 16）
     private const int OfsSlot = 256;
     private const int SlotSize = 64;
 
@@ -65,6 +72,8 @@ public sealed unsafe class EmuClockConn : IDisposable
     private const int SlWait = 24;
     private const int SlHeartbeat = 32;
     private const int SlKind = 40;
+    private const int SlFlags = 42;              // 版 2：ECL_FIXED（KMX は時刻をずらせるので 0）
+    private const int SlRecvMask = 44;
     private const int SlName = 48;
     private const int NameSize = 16;
     #endregion 決まり（emu_clock.h）
@@ -76,6 +85,8 @@ public sealed unsafe class EmuClockConn : IDisposable
     private IntPtr clk;
     private IntPtr clockProc;
     private uint clockPid;
+    /// <summary>版 2：自分が当て終わった epoch</summary>
+    private uint epochSeen;
 #pragma warning restore CS0169, CS0649
     private readonly uint myPid;
 
@@ -84,6 +95,9 @@ public sealed unsafe class EmuClockConn : IDisposable
 
     /// <summary>自分の席（-1 = 無し）</summary>
     public int Me { get; private set; } = -1;
+
+    /// <summary>開いた時計の版（1 か 2）</summary>
+    public uint Version { get; private set; }
 
     private EmuClockConn(int instance)
     {
@@ -120,14 +134,16 @@ public sealed unsafe class EmuClockConn : IDisposable
             return null;
         }
         var b = (byte*)v;
-        if ((*(uint*)(b + OfsMagic) != Magic) || (*(uint*)(b + OfsVersion) != Version)
+        var version = *(uint*)(b + OfsVersion);
+        if ((*(uint*)(b + OfsMagic) != Magic) || (version < 1) || (version > MaxVersion)
             || (Volatile.Read(ref *(int*)(b + OfsRunState)) == RunStateStopped))
         {
             UnmapViewOfFile(v);
             CloseHandle(m);
             return null;
         }
-        var c = new EmuClockConn(inst) { map = m, h = b };
+        var c = new EmuClockConn(inst) { map = m, h = b, Version = version };
+        c.epochSeen = (version >= 2) ? Volatile.Read(ref *(uint*)(b + OfsEpoch)) : 0;
         for (var k = 0; k < Slots; k++)
         {
             c.wake[k] = OpenEventW(EventModifyState | Synchronize, false, $"{name}_WAKE{k}");
@@ -164,19 +180,24 @@ public sealed unsafe class EmuClockConn : IDisposable
     public uint ClockPid => (h == null) ? 0 : Volatile.Read(ref *(uint*)(h + OfsClockPid));
 
     /// <summary>
-    /// 空いている席を取る。time_us = start、next_us = startNext。取れた席（無ければ -1）
+    /// 空いている席を取る。time_us = start、next_us = startNext。取れた席（無ければ -1）。
+    /// 席は StateJoining（版 1 の時計にも空きでない印として効く）で取り、中身を全部書いてから最後に StateUsed にする
+    /// （先に StateUsed にすると、時計が書く前の time_us（0）を読んで、遅れた参加者として時刻を戻すことがある。2026-11-16）。
+    /// 版 2 では epoch_ack[自分] に今の epoch も書く。flags は 0（KMX は時刻をずらせる。FIXED にしない）
     /// </summary>
     public int Join(int kind, string name, ulong start, ulong startNext)
     {
         for (var k = 1; k < Slots; k++)
         {
             var s = SlotPtr(k);
-            if (Interlocked.CompareExchange(ref *(int*)(s + SlState), StateUsed, StateFree) != StateFree)
+            if (Interlocked.CompareExchange(ref *(int*)(s + SlState), StateJoining, StateFree) != StateFree)
             {
                 continue;
             }
             *(uint*)(s + SlPid) = myPid;
             *(ushort*)(s + SlKind) = (ushort)kind;
+            *(ushort*)(s + SlFlags) = 0;
+            *(uint*)(s + SlRecvMask) = 0;
             var bytes = System.Text.Encoding.ASCII.GetBytes(name ?? "");
             for (var i = 0; i < NameSize; i++)
             {
@@ -186,10 +207,60 @@ public sealed unsafe class EmuClockConn : IDisposable
             Wr64(s + SlTime, start);
             Wr64(s + SlNext, startNext);
             Wr64(s + SlHeartbeat, GetTickCount64());
+            if (Version >= 2)
+            {
+                epochSeen = Volatile.Read(ref *(uint*)(h + OfsEpoch));
+                Interlocked.Exchange(ref *(int*)(h + OfsEpochAck + 4 * k), (int)epochSeen);
+            }
+            Interlocked.MemoryBarrier();
+            Interlocked.Exchange(ref *(int*)(s + SlState), StateUsed);
             Me = k;
             return k;
         }
         return -1;
+    }
+
+    /// <summary>
+    /// 版 2：前に当てた後で、時計が時刻を動かしたか。動かしていれば true と shiftUs（新しい時計の時刻 − 前の時計の時刻）。
+    /// 当てたら（自分の時計への差を shiftUs ずらし、time・next を出し直したら）EpochAck を呼ぶ。1 秒呼ばないと席を外される
+    /// </summary>
+    public bool EpochChanged(out long shiftUs)
+    {
+        shiftUs = 0;
+        if ((Version < 2) || (h == null))
+        {
+            return false;
+        }
+        var e = Volatile.Read(ref *(uint*)(h + OfsEpoch));
+        if (e == epochSeen)
+        {
+            return false;
+        }
+        Interlocked.MemoryBarrier();
+        shiftUs = Interlocked.Read(ref *(long*)(h + OfsShiftUs));
+        return true;
+    }
+
+    /// <summary>
+    /// 版 2：今の epoch を当て終わったと知らせ、時計を起こす
+    /// </summary>
+    public void EpochAck()
+    {
+        if ((Version < 2) || (h == null))
+        {
+            return;
+        }
+        epochSeen = Volatile.Read(ref *(uint*)(h + OfsEpoch));
+        Interlocked.MemoryBarrier();
+        // 席を外された後は、その席はもう他の参加者の物かもしれないので書かない（入り直す時に Join が書く）
+        if ((Me > 0) && !SeatLost())
+        {
+            Interlocked.Exchange(ref *(int*)(h + OfsEpochAck + 4 * Me), (int)epochSeen);
+        }
+        if (clk != IntPtr.Zero)
+        {
+            SetEvent(clk);
+        }
     }
 
     /// <summary>生きている印（1 秒に 1 回以上）</summary>
@@ -388,6 +459,8 @@ public sealed unsafe class EmuClockConn : IDisposable
     public void Publish(ulong timeUs, ulong nextUs) { }
     public void Leave() { Me = -1; }
     public bool Command(uint cmd, double rate = 0, ulong stepUs = 0) => false;
+    public bool EpochChanged(out long shiftUs) { shiftUs = 0; return false; }
+    public void EpochAck() { }
     public void Dispose() { }
 #endif
 
@@ -405,8 +478,19 @@ public sealed unsafe class EmuClockConn : IDisposable
     public ulong ClockTime => (h == null) ? 0 : Rd64(SlotPtr(0) + SlTime);
 
     /// <summary>
+    /// 版 2：席 k が時計の最新の epoch を当て終わっているか（版 1 はいつも true）。
+    /// 当て終わっていない席の time_us・next_us は前の時計の時刻のままなので使わない
+    /// </summary>
+    private bool SeatAcked(int k)
+    {
+        return (Version < 2) || (k == 0)
+            || (Volatile.Read(ref *(uint*)(h + OfsEpochAck + 4 * k)) == Volatile.Read(ref *(uint*)(h + OfsEpoch)));
+    }
+
+    /// <summary>
     /// 参加者の時刻：自分と時計（席 0）を除いた、入っている参加者の time_us の最小。
     /// ほかに誰もいなければ席 0 の time_us（MICKS_PLC_n の micks_time_us と同じ意味）。
+    /// 版 2 で時計が時刻を動かした直後、まだ当て終わっていない参加者は数えない（前の時刻のままなので）。
     /// count は数えた参加者の数
     /// </summary>
     public ulong ParticipantsTime(out int count)
@@ -419,7 +503,7 @@ public sealed unsafe class EmuClockConn : IDisposable
         var min = ulong.MaxValue;
         for (var k = 1; k < Slots; k++)
         {
-            if ((k == Me) || (SlotState(k) != StateUsed))
+            if ((k == Me) || (SlotState(k) != StateUsed) || !SeatAcked(k))
             {
                 continue;
             }
@@ -449,7 +533,8 @@ public sealed unsafe class EmuClockConn : IDisposable
             {
                 continue;
             }
-            var n = Rd64(SlotPtr(k) + SlNext);
+            // 版 2：まだ最新の epoch を当てていない席は、next_us を 0 とみなす（待つ）
+            var n = SeatAcked(k) ? Rd64(SlotPtr(k) + SlNext) : 0;
             if (n < min)
             {
                 min = n;

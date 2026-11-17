@@ -24,6 +24,8 @@ public class KssBaseScript : BaseBehaviour
         public int PioKind;
         /// <summary>PioKind=2 の時の MICKS の X の番号</summary>
         public int PioBit;
+        /// <summary>PioKind≠0 の時の、その配線の MICKS エミュレータのインスタンス番号（MICKS ごとの印で決めるため）</summary>
+        public int PioInst;
     }
 
     public class CanvasValue

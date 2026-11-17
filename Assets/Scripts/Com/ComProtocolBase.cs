@@ -131,12 +131,14 @@ public class ComProtocolBase : ComBaseScript, ITagCom
         {
             // MICKS の Y（出力）→ PLC
             d.PioKind = 1;
+            d.PioInst = owner.MicksInstance;
         }
         else if ((this is ComMicks) && !(owner is ComMicks) && IsBitDevice(d.Output.Device, "X", out var bit))
         {
             // PLC → MICKS の X（入力）
             d.PioKind = 2;
             d.PioBit = bit;
+            d.PioInst = MicksInstance;
         }
     }
 
@@ -146,8 +148,16 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     /// </summary>
     private static bool IsPioHandled(DataExchange d)
     {
-        return (d.PioKind == 1) || ((d.PioKind == 2) && EmuTimeLink.IsPioX(d.PioBit));
+        // MICKS ごと（1 台の PLC に MICKS が何台もつながる構成）に、その MICKS の印で決める
+        return ((d.PioKind == 1) && EmuTimeLink.IsPioActiveFor(d.PioInst))
+            || ((d.PioKind == 2) && EmuTimeLink.IsPioXFor(d.PioInst, d.PioBit));
     }
+
+    /// <summary>
+    /// この接続先の MICKS エミュレータのインスタンス番号（ポート 2002＋10×(n−1) から。MICKS のエミュレータでなければ 0）
+    /// </summary>
+    private int MicksInstance => ((this is ComMicks) && (directData != null) && directData.isEmulator)
+        ? EmuTimeLink.InstanceFromMicksPort(directData.PortNo) : 0;
 
     /// <summary>
     /// デバイス（"X1A" など。MICKS の X・Y は 16 進）が、その種類のビットか
