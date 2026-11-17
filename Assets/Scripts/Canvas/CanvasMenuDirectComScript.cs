@@ -60,6 +60,14 @@ public class CanvasMenuDirectComScript : CanvasMenuBaseScript
     /// 応答時間の欄（名前に Contents を含めて、最小化で一緒に隠す）
     /// </summary>
     private RectTransform responseContents;
+    /// <summary>
+    /// 応答時間の表（列の見出しと動作ごとの行）。標準では閉じておき、見出しの行の Show で開く。
+    /// 通信と描画を分けたので普段は見る必要がなく、エミュレータと時計を合わせている時は
+    /// 実際の時間で測るこの表は PLC から見た遅れと合わないため。計測と [応答遅れ] のログはそのまま
+    /// </summary>
+    private RectTransform responseTable;
+    private TextMeshProUGUI txtResponseToggle;
+    private bool responseOpen;
     private TextMeshProUGUI txtResponseSummary;
     private readonly List<TextMeshProUGUI[]> responseRows = new();
     private int responseShownVersion = -1;
@@ -108,17 +116,28 @@ public class CanvasMenuDirectComScript : CanvasMenuBaseScript
         responseContents.pivot = new Vector2(0f, 1f);
         responseContents.sizeDelta = new Vector2(PanelWidth, RowHeight * 3);
 
-        // 1行目：見出し（PLC から開始IOを受けてから完了IOを送り終えるまで）・合計・リセット
+        // 1行目：見出し（PLC から開始IOを受けてから完了IOを送り終えるまで）・合計・表の開閉・リセット（閉じている時もこの行は出す）
         KmxUiStyle.AddText(responseContents, "TxtResponseTitle", new Vector2(pad, 0f), new Vector2(200f, RowHeight), "Response Time (ms)", TextAlignmentOptions.MidlineLeft);
-        txtResponseSummary = KmxUiStyle.AddText(responseContents, "TxtResponseSummary", new Vector2(200f, 0f), new Vector2(PanelWidth - 200f - 80f, RowHeight), "", TextAlignmentOptions.MidlineRight);
+        txtResponseSummary = KmxUiStyle.AddText(responseContents, "TxtResponseSummary", new Vector2(200f, 0f), new Vector2(PanelWidth - 200f - 156f, RowHeight), "", TextAlignmentOptions.MidlineRight);
+        var btnToggle = KmxUiStyle.AddButton(responseContents, "BtnResponseToggle", new Vector2(PanelWidth - 146f - pad, -3f), new Vector2(70f, RowHeight - 6f), "Show", ToggleResponseTable);
+        txtResponseToggle = btnToggle.GetComponentInChildren<TextMeshProUGUI>(true);
         KmxUiStyle.AddButton(responseContents, "BtnResponseReset", new Vector2(PanelWidth - 70f - pad, -3f), new Vector2(70f, RowHeight - 6f), "Reset", () => ResponseStats.Clear());
 
+        // 2行目から下（表）はまとめて開け閉めする。位置は見出しの行と同じ左上を基準にする
+        responseTable = new GameObject("ResponseTable", typeof(RectTransform)).GetComponent<RectTransform>();
+        responseTable.SetParent(responseContents, false);
+        responseTable.anchorMin = new Vector2(0f, 1f);
+        responseTable.anchorMax = new Vector2(0f, 1f);
+        responseTable.pivot = new Vector2(0f, 1f);
+        responseTable.anchoredPosition = Vector2.zero;
+        responseTable.sizeDelta = new Vector2(PanelWidth, RowHeight * 3);
+
         // 2行目：列の見出し（上の表の見出しと同じ帯）
-        KmxUiStyle.AddBand(responseContents, "ResponseContentsTitle", -RowHeight, RowHeight, KmxUiStyle.HeaderBand);
+        KmxUiStyle.AddBand(responseTable, "ResponseContentsTitle", -RowHeight, RowHeight, KmxUiStyle.HeaderBand);
         var titles = new[] { "Unit (Done IO)", "Plan", "Last", "Max Late", "Late/All" };
         for (int c = 0; c < titles.Length; c++)
         {
-            KmxUiStyle.AddText(responseContents, "TxtResponseHead" + c, ColumnPos(c, -RowHeight), new Vector2(ResponseColumns[c].w - (c == 0 ? pad : 0f), RowHeight), titles[c],
+            KmxUiStyle.AddText(responseTable, "TxtResponseHead" + c, ColumnPos(c, -RowHeight), new Vector2(ResponseColumns[c].w - (c == 0 ? pad : 0f), RowHeight), titles[c],
                 c == 0 ? TextAlignmentOptions.MidlineLeft : TextAlignmentOptions.Center);
         }
 
@@ -129,11 +148,24 @@ public class CanvasMenuDirectComScript : CanvasMenuBaseScript
             var cells = new TextMeshProUGUI[ResponseColumns.Length];
             for (int c = 0; c < ResponseColumns.Length; c++)
             {
-                cells[c] = KmxUiStyle.AddText(responseContents, $"TxtResponse{r}_{c}", ColumnPos(c, y), new Vector2(ResponseColumns[c].w - (c == 0 ? pad : 0f), RowHeight), "",
+                cells[c] = KmxUiStyle.AddText(responseTable, $"TxtResponse{r}_{c}", ColumnPos(c, y), new Vector2(ResponseColumns[c].w - (c == 0 ? pad : 0f), RowHeight), "",
                     c == 0 ? TextAlignmentOptions.MidlineLeft : TextAlignmentOptions.Center);
             }
             responseRows.Add(cells);
         }
+        responseTable.gameObject.SetActive(responseOpen);
+    }
+
+    /// <summary>
+    /// 応答時間の表を開く／閉じる（見出しの行の Show / Hide）
+    /// </summary>
+    private void ToggleResponseTable()
+    {
+        responseOpen = !responseOpen;
+        responseTable.gameObject.SetActive(responseOpen);
+        // 閉じている間は行を書いていないので、開いた時に書き直す
+        responseShownVersion = -1;
+        RenewResponse();
     }
 
     /// <summary>
@@ -374,6 +406,14 @@ public class CanvasMenuDirectComScript : CanvasMenuBaseScript
         // ≥ はフォント（静的アトラス）に無いかもしれないので使わない
         txtResponseSummary.text = $"Late ({ResponseStats.LateThresholdMs:0}ms+) {totalLate} / {totalCount}";
         txtResponseSummary.color = totalLate > 0 ? LateColor : KmxUiStyle.Text;
+        txtResponseToggle.text = responseOpen ? "Hide" : "Show";
+
+        // 閉じている時は見出しの行だけ（表の行は書かない）
+        if (!responseOpen)
+        {
+            ApplyResponseSize(0);
+            return;
+        }
 
         // 計測が無い間は1行で案内する（外部通信の開始IOで動くユニットだけ測る）
         var rows = Mathf.Max(1, Mathf.Min(list.Count, ResponseMaxRows));
@@ -414,14 +454,24 @@ public class CanvasMenuDirectComScript : CanvasMenuBaseScript
             }
         }
 
-        // 行数が変わった時だけ大きさを変える（最小化中は展開時の大きさとして控えるだけ）
-        if (rows != responseShownRows)
+        ApplyResponseSize(rows);
+    }
+
+    /// <summary>
+    /// 応答時間の欄とパネルの大きさを合わせる。rows は表の行数（0=表を閉じていて見出しの行だけ）。
+    /// 変わった時だけ大きさを変える（最小化中は展開時の大きさとして控えるだけ）
+    /// </summary>
+    private void ApplyResponseSize(int rows)
+    {
+        if (rows == responseShownRows)
         {
-            responseShownRows = rows;
-            var responseHeight = RowHeight * (2 + rows);
-            responseContents.sizeDelta = new Vector2(PanelWidth, responseHeight);
-            SetPanelSize(new Vector2(PanelWidth, 60 + 30 * comRowCount + responseHeight));
+            return;
         }
+        responseShownRows = rows;
+        var responseHeight = rows == 0 ? RowHeight : RowHeight * (2 + rows);
+        responseContents.sizeDelta = new Vector2(PanelWidth, responseHeight);
+        responseTable.sizeDelta = new Vector2(PanelWidth, responseHeight);
+        SetPanelSize(new Vector2(PanelWidth, 60 + 30 * comRowCount + responseHeight));
     }
 
     /// <summary>
