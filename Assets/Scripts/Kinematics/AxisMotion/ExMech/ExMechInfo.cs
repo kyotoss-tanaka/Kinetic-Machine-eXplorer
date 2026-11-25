@@ -347,6 +347,16 @@ public class ExMechInfo
         return a;
     }
 
+    /// <summary>
+    /// 書き出し（ExMechTableExport）の確かめ用に、機構の計算が使っている値を入れる。
+    /// toMm：ワールドの点 → 基準から見た mm、toDir：ワールドの向き → 基準から見た向き
+    /// </summary>
+    public virtual void AddCheckValues(Dictionary<string, object> d, Func<Vector3, Vector3> toMm, Func<Vector3, Vector3> toDir)
+    {
+        // armL は作業空間（WorkSpace）の local の長さ（Unity の単位のまま）
+        d["armL"] = armL;
+    }
+
     /// <summary>SetMovePosが一度でも呼ばれたか（呼ばれる前は初期姿勢を維持する用）</summary>
     public bool hasMovePos;
 

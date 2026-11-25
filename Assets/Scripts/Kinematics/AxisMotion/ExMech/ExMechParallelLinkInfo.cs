@@ -39,6 +39,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
     private Vector3 linkV;
     private float linkR;
     private Vector2 lastJ2;
+    /// <summary>初めの連結点（面内の座標）。書き出しの確かめ用</summary>
+    private Vector2 initJ2;
     private Quaternion initWorldRotA1;
     private bool linkSolverReady;
 
@@ -177,6 +179,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
             linkV = Vector3.Cross(linkN, linkU);
             linkR = Vector3.ProjectOnPlane(j0, linkN).magnitude;
             lastJ2 = new Vector2(Vector3.Dot(j0, linkU), Vector3.Dot(j0, linkV));
+            initJ2 = lastJ2;
             initWorldRotA1 = axisInfos[1].root.rotation;
             linkSolverReady = (linkR > 1e-6f) && (initDir1.magnitude > 1e-6f);
             // リンク1がアーム1の回転中心の真上・真下（面内のずれ 0.1mm 未満）なら従来の動かし方
@@ -360,6 +363,45 @@ public class ExMechParallelLinkInfo : ExMechInfo
             }
         }
     }
+
+    /// <summary>
+    /// 書き出しの確かめ用：並行リンクの計算が使っている値
+    /// </summary>
+    public override void AddCheckValues(Dictionary<string, object> d, Func<Vector3, Vector3> toMm, Func<Vector3, Vector3> toDir)
+    {
+        base.AddCheckValues(d, toMm, toDir);
+        if (!RequiredModelsReady)
+        {
+            d["solver"] = "必須モデルなし（動かない）";
+            return;
+        }
+        d["solver"] = legacyMotion ? "legacy" : (linkSolverReady ? "fourBar" : "sameAngle");
+        d["solverNote"] = legacyMotion
+            ? "従来の動かし方：アーム1・3は位置だけ、アーム2・プレートは主軸と同じ角度（連結点が合わなければ逆向き）"
+            : (linkSolverReady
+                ? "四節の解：アーム2の回転面内で、アーム2中心・半径 linkR の円とアーム1回転中心・半径 rodLen の円の交点（前回に近い方）。ダブルのプレートは主軸と同じ角度の ± のうちロッド3長が合う方"
+                : "リンク1なし：アーム2は主軸と同じ角度");
+        d["isDouble"] = isDouble;
+        d["rodLenMm"] = initDir1.magnitude * 1000f;
+        if (linkN != Vector3.zero)
+        {
+            d["rodLenInPlaneMm"] = Vector3.ProjectOnPlane(initDir1, linkN).magnitude * 1000f;
+        }
+        d["linkRMm"] = linkR * 1000f;
+        d["linkN"] = V(toDir(linkN));
+        d["linkU"] = V(toDir(linkU));
+        d["linkV"] = V(toDir(linkV));
+        d["initJointInPlaneMm"] = new List<float> { initJ2.x * 1000f, initJ2.y * 1000f };
+        if (isDouble)
+        {
+            d["rod3LenMm"] = initDir3.magnitude * 1000f;
+        }
+        // 各スロットの回転軸（root の local）と初めの localEulerAngles
+        d["rotationAxesLocal"] = dirs.Select(v => V(v)).ToList();
+        d["initLocalEulerAngles"] = offsets.Select(v => V(v)).ToList();
+    }
+
+    private static List<float> V(Vector3 v) => new List<float> { v.x, v.y, v.z };
 
     /// <summary>
     /// 次の角度を取得

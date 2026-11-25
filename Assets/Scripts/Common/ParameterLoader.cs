@@ -3036,8 +3036,10 @@ namespace Parameters
                 }
                 else if (key == Key.E && isCtrl && isShift)
                 {
-                    // ロボットの組み立ての値を Datas/RobotAssembly.json に書き出す（HMX の 3D 用）
+                    // ロボットの組み立ての値を Datas/RobotAssembly.json に、
+                    // 拡張機構の動きの表を Datas/ExMechTable.json に書き出す（HMX の 3D 用）
                     RobotAssemblyExport.Export();
+                    ExMechTableExport.Export();
                 }
             }
         }
