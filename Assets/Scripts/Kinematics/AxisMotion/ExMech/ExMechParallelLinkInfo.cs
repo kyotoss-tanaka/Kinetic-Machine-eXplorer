@@ -41,6 +41,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
     private Vector2 lastJ2;
     /// <summary>初めの連結点（面内の座標）。書き出しの確かめ用</summary>
     private Vector2 initJ2;
+    /// <summary>ロッド（アーム1の回転中心→リンク1）のアーム2の回転面内の長さ</summary>
+    private float rodLenInPlane;
     private Quaternion initWorldRotA1;
     private bool linkSolverReady;
 
@@ -180,6 +182,11 @@ public class ExMechParallelLinkInfo : ExMechInfo
             linkR = Vector3.ProjectOnPlane(j0, linkN).magnitude;
             lastJ2 = new Vector2(Vector3.Dot(j0, linkU), Vector3.Dot(j0, linkV));
             initJ2 = lastJ2;
+            // ロッドの面内の長さ（円の交点はアーム2の回転面内で解くので、面内の長さを使う）。
+            // リンク1 がアーム1の回転中心から軸の方向にずれている機構（R8120 横送りLアームは 48mm）で、
+            // 立体の長さを使うと主軸 0° でも連結点が 9.5mm ずれ、ダブルのプレートが大きく傾いていた（2026-11-25）。
+            // 面内にある機構（軸の方向のずれ 0）は立体の長さと同じなので動きは変わらない
+            rodLenInPlane = Vector3.ProjectOnPlane(initDir1, linkN).magnitude;
             initWorldRotA1 = axisInfos[1].root.rotation;
             linkSolverReady = (linkR > 1e-6f) && (initDir1.magnitude > 1e-6f);
             // リンク1がアーム1の回転中心の真上・真下（面内のずれ 0.1mm 未満）なら従来の動かし方
@@ -278,7 +285,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
 
         // アーム1の位置（主軸連結点に追従。回転中心=root）
         axisInfos[0].root.position = pntObj0.transform.position;
-        var rodLen = initDir1.magnitude;
+        // 面内で解くので面内の長さ（軸の方向のずれの分を除く）
+        var rodLen = rodLenInPlane;
         if (linkSolverReady)
         {
             // 四節リンク解析：アーム2の回転面内で、
@@ -328,12 +336,18 @@ public class ExMechParallelLinkInfo : ExMechInfo
         if (isDouble)
         {
             axisInfos[3].root.position = pntObj3.transform.position;
-            // プレートは自軸で主軸と同角度回転（軸回転で適用。回転方向はアーム3回転中心⇔リンク2の距離＝ロッド長が保たれる側）
             var rod3Len = initDir3.magnitude;
             axisInfos[4].root.localRotation = initRotA4 * Quaternion.AngleAxis(-ang, dirs[4]);
             axisInfos[4].root.position = pntObj4.transform.position;
-            if ((axisInfos[5].model != null) && (rod3Len > 0f))
+            if ((axisInfos[5].model != null) && (rod3Len > 0f) && SolvePlate(rod3Len))
             {
+                // プレートの向きを四節の解で決めた（ロッド3の長さが保たれ、向きが連続して変わる）
+            }
+            else if ((axisInfos[5].model != null) && (rod3Len > 0f))
+            {
+                // 解けない時（交点なし・面内の半径0）だけ、従来の「主軸と同角度の ±」から選ぶ
+                // （回転方向はアーム3回転中心⇔リンク2の距離＝ロッド長が保たれる側）
+                axisInfos[4].root.localRotation = initRotA4 * Quaternion.AngleAxis(-ang, dirs[4]);
                 var errM = Mathf.Abs(Vector3.Distance(pntObj5_4.transform.position, axisInfos[3].root.position) - rod3Len);
                 if (errM > 0.001f)
                 {
@@ -365,6 +379,69 @@ public class ExMechParallelLinkInfo : ExMechInfo
     }
 
     /// <summary>
+    /// ダブル構成の 2 段目（プレート）の向きを四節リンクの解で決める（2026-11-25）。
+    /// プレートは自分の回転中心（アーム1 上の点）まわりに回り、その上のリンク2の点と
+    /// アーム3の回転中心（アーム2 上の点）の距離がロッド3の長さになる角度を求める。
+    /// プレートの回転面内で「プレート中心・半径＝リンク2までの面内距離」の円と
+    /// 「アーム3回転中心・半径＝ロッド3の面内の長さ」の円の交点を取り、前回の角度に近い方を採る。
+    /// ロッド3の面内の長さは、軸の方向のずれ（その時の値）を引いて求める（立体の長さが保たれる）。
+    /// 以前は「主軸と同角度の ±」の近い方を選んでいたため、R8120 横送りLアームで 23°→24° の間に向きが 47° 跳んでいた。
+    /// 解けた時 true（プレートの localRotation を設定済み）
+    /// </summary>
+    private bool SolvePlate(float rod3Len)
+    {
+        var plate = axisInfos[4].root;
+        // 角度 0（初めの向き）でのリンク2の点
+        plate.localRotation = initRotA4;
+        var p = plate.position;
+        var n = (plate.rotation * dirs[4]).normalized;
+        if (n == Vector3.zero)
+        {
+            return false;
+        }
+        var r0 = pntObj5_4.transform.position - p;
+        var a = axisInfos[3].root.position - p;
+        var r0In = Vector3.ProjectOnPlane(r0, n);
+        var radius = r0In.magnitude;
+        if (radius < 1e-6f)
+        {
+            return false;
+        }
+        // ロッド3の面内の長さ（軸の方向のずれの分を引く）
+        var axial = Vector3.Dot(r0, n) - Vector3.Dot(a, n);
+        var rodIn2 = rod3Len * rod3Len - axial * axial;
+        var rodIn = rodIn2 > 0f ? Mathf.Sqrt(rodIn2) : 0f;
+        // 面内の座標（u＝初めのリンク2の向き）
+        var u = r0In / radius;
+        var v = Vector3.Cross(n, u);
+        var a2 = new Vector2(Vector3.Dot(a, u), Vector3.Dot(a, v));
+        var d = a2.magnitude;
+        if (d < 1e-6f)
+        {
+            return false;
+        }
+        // 円（中心 0・半径 radius）と円（中心 a2・半径 rodIn）の交点
+        var k = (d * d + radius * radius - rodIn * rodIn) / (2f * d);
+        var h2 = radius * radius - k * k;
+        var h = h2 > 0f ? Mathf.Sqrt(h2) : 0f;   // 交点なし（伸び切り）は直線状とみなす
+        var basePnt = a2 * (k / d);
+        var perp = new Vector2(-a2.y, a2.x) / d;
+        var j1 = basePnt + perp * h;
+        var j2 = basePnt - perp * h;
+        var th1 = Mathf.Atan2(j1.y, j1.x) * Mathf.Rad2Deg;
+        var th2 = Mathf.Atan2(j2.y, j2.x) * Mathf.Rad2Deg;
+        // 前回の角度に近い方（枝の連続性）
+        var th = Mathf.Abs(Mathf.DeltaAngle(th1, lastPlateAngle)) <= Mathf.Abs(Mathf.DeltaAngle(th2, lastPlateAngle)) ? th1 : th2;
+        lastPlateAngle = th;
+        // 面内の回転（n まわり）を local の回転軸に直して掛ける（n＝プレートの初めの向きで dirs[4] を回したもの）
+        plate.localRotation = initRotA4 * Quaternion.AngleAxis(th, dirs[4]);
+        return true;
+    }
+
+    /// <summary>プレートの前回の角度（初めの向きから。度）。SolvePlate の枝の連続性に使う</summary>
+    private float lastPlateAngle;
+
+    /// <summary>
     /// 書き出しの確かめ用：並行リンクの計算が使っている値
     /// </summary>
     public override void AddCheckValues(Dictionary<string, object> d, Func<Vector3, Vector3> toMm, Func<Vector3, Vector3> toDir)
@@ -379,7 +456,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
         d["solverNote"] = legacyMotion
             ? "従来の動かし方：アーム1・3は位置だけ、アーム2・プレートは主軸と同じ角度（連結点が合わなければ逆向き）"
             : (linkSolverReady
-                ? "四節の解：アーム2の回転面内で、アーム2中心・半径 linkR の円とアーム1回転中心・半径 rodLen の円の交点（前回に近い方）。ダブルのプレートは主軸と同じ角度の ± のうちロッド3長が合う方"
+                ? "四節の解：アーム2の回転面内で、アーム2中心・半径 linkR の円とアーム1回転中心・半径 rodLenInPlaneMm（面内の長さ）の円の交点（前回に近い方）。" +
+                  "ダブルのプレートも、プレートの回転面内でプレート中心・半径＝リンク2までの面内距離の円とアーム3回転中心・半径＝ロッド3の面内の長さの円の交点（前回の角度に近い方）"
                 : "リンク1なし：アーム2は主軸と同じ角度");
         d["isDouble"] = isDouble;
         d["rodLenMm"] = initDir1.magnitude * 1000f;

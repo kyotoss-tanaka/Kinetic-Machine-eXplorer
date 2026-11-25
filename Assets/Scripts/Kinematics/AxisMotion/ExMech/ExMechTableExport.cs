@@ -16,6 +16,9 @@ public static class ExMechTableExport
 {
     public const string FileName = "ExMechTable.json";
 
+    /// <summary>範囲を実行中に動いた範囲（seen）だけで決めた時に、両側へ足す刻みの数</summary>
+    private const int SeenMarginSteps = 10;
+
     public class InputInfo
     {
         /// <summary>動作モード 0:直線 1:回転 2:外部(直線) 3:外部(回転)</summary>
@@ -44,6 +47,8 @@ public static class ExMechTableExport
         public float? actionMax { get; set; }
         public float? seenMin { get; set; }
         public float? seenMax { get; set; }
+        /// <summary>seen だけで決めた時に両側へ足した幅（度・mm）</summary>
+        public float? margin { get; set; }
         /// <summary>書き出した時の主軸の値</summary>
         public float current { get; set; }
     }
@@ -277,6 +282,14 @@ public static class ExMechTableExport
                 hi = Mathf.Max(hi, ex.seenMax);
                 range.source.Add("seen");
             }
+        }
+        if (range.source.Contains("seen") && !range.source.Contains("actions"))
+        {
+            // 外部の主軸は動作設定が無く、実行中に動いた範囲しか分からない。
+            // 書き出しの前に端（逃げ位置など）まで動いていないことがあるので、両側に 10 刻み分足す
+            lo -= step * SeenMarginSteps;
+            hi += step * SeenMarginSteps;
+            range.margin = step * SeenMarginSteps;
         }
         if (!(hi - lo >= step * 0.5f))
         {
