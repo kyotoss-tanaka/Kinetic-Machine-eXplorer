@@ -126,6 +126,26 @@ public class ComEthernetIP : ComProtocolBase
     /// 読み出し応答から学習したタグごとのCIPデータ型（書き込みやサイズ見積りに使用。受信/送信は別スレッドのためConcurrent）
     /// </summary>
     private ConcurrentDictionary<string, ushort> dctCipTypes = new();
+
+    /// <summary>
+    /// この周で失敗したタグと理由（タグ名 → 理由。受信・送信とも通信スレッドだけが触る）
+    /// </summary>
+    private Dictionary<string, string> dctFailReasons = new();
+
+    /// <summary>
+    /// 前に出した受信の失敗ログ（同じ内容を毎周出さないため）
+    /// </summary>
+    private string prvRecieveFailLog = "";
+
+    /// <summary>
+    /// 前に出した送信の失敗ログ（同じ内容を毎周出さないため）
+    /// </summary>
+    private string prvSendFailLog = "";
+
+    /// <summary>
+    /// 前に出した接続の失敗ログ（接続は周期ごとにやり直すため、同じ内容を続けて出さない）
+    /// </summary>
+    private string prvConnectFailLog = "";
     #endregion 変数
 
     /// <summary>
@@ -215,6 +235,11 @@ public class ComEthernetIP : ComProtocolBase
     /// </summary>
     protected override void Start()
     {
+        if (directData != null)
+        {
+            WriteLog($"開始 タグ {directData.tags.Count} 点（書き込み {directData.tags.Count(d => d.IsWrite)} 点） Large={directData.ethernetIpIsLarge}/{directData.ethernetIpLargeSize}", false);
+        }
+
         base.Start();
 
         if (!GlobalScript.ethernetips.ContainsKey(Name))
@@ -344,7 +369,7 @@ public class ComEthernetIP : ComProtocolBase
                 if (!connectedMessaging)
                 {
                     // 失敗してもUCMMで継続する
-                    CommonFunction.DebugLog("EtherNet/IP LargeForwardOpen失敗: UCMMで継続します");
+                    WriteLog("LargeForwardOpen失敗: UCMMで継続します", true);
                 }
             }
             return true;
@@ -420,10 +445,16 @@ public class ComEthernetIP : ComProtocolBase
             }
             if (BitConverter.ToUInt32(readBuff, 8) != 0)
             {
-                // カプセル化Statusエラー
-                CommonFunction.DebugLog($"EtherNet/IP RegisterSession失敗: Status=0x{BitConverter.ToUInt32(readBuff, 8):X8}");
+                // カプセル化Statusエラー（接続は周期ごとにやり直すため、同じ内容は続けて出さない）
+                var log = $"RegisterSession失敗: Status=0x{BitConverter.ToUInt32(readBuff, 8):X8}";
+                if (log != prvConnectFailLog)
+                {
+                    WriteLog(log, true);
+                    prvConnectFailLog = log;
+                }
                 return false;
             }
+            prvConnectFailLog = "";
             sessionHandle = BitConverter.ToUInt32(readBuff, 4);
             return sessionHandle != 0;
         }
@@ -484,12 +515,12 @@ public class ComEthernetIP : ComProtocolBase
             var status = readBuff[CIP_RESPONSE_OFFSET + 2];
             if ((service != (CIP_SERVICE_LARGE_FORWARD_OPEN | 0x80)) || (status != 0x00))
             {
-                CommonFunction.DebugLog($"EtherNet/IP LargeForwardOpen失敗: service=0x{service:X2} status=0x{status:X2}");
+                WriteLog($"LargeForwardOpen失敗: service=0x{service:X2} status=0x{status:X2}", true);
                 return false;
             }
             var addl = readBuff[CIP_RESPONSE_OFFSET + 3] * 2;
             otConnectionId = BitConverter.ToUInt32(readBuff, CIP_RESPONSE_OFFSET + 4 + addl);   // O->T Connection ID
-            CommonFunction.DebugLog($"EtherNet/IP LargeForwardOpen成功: O->T=0x{otConnectionId:X8} SIZE={largeSize}");
+            WriteLog($"LargeForwardOpen成功: O->T=0x{otConnectionId:X8} SIZE={largeSize}", false);
             return otConnectionId != 0;
         }
     }
@@ -544,22 +575,32 @@ public class ComEthernetIP : ComProtocolBase
             return true;
         }
         var ret = true;
+        dctFailReasons.Clear();
         foreach (var group in SplitBySize(chunks, true))
         {
+            bool ok;
             if (group.Count == 1)
             {
                 int commandId = 0;
-                ret &= Read(group[0], ref commandId);
+                ok = Read(group[0], ref commandId);
             }
             else
             {
-                ret &= SendMultiple(group, group.Select(d => BuildReadRequest(d)).ToList());
+                ok = SendMultiple(group, group.Select(d => BuildReadRequest(d)).ToList());
             }
+            if (!ok)
+            {
+                // 理由を覚えられなかったタグ（CIP の応答まで届かなかったもの）を「応答なし」にする
+                RecordNoResponse(group);
+            }
+            ret &= ok;
             if (!IsConnected)
             {
+                LogFails("受信", ref prvRecieveFailLog);
                 return false;
             }
         }
+        LogFails("受信", ref prvRecieveFailLog);
         return ret;
     }
 
@@ -580,23 +621,175 @@ public class ComEthernetIP : ComProtocolBase
             return true;
         }
         var ret = true;
+        dctFailReasons.Clear();
         foreach (var group in SplitBySize(chunks, false))
         {
+            bool ok;
             if (group.Count == 1)
             {
                 int commandId = 0;
-                ret &= Write(group[0], ref commandId);
+                ok = Write(group[0], ref commandId);
             }
             else
             {
-                ret &= SendMultiple(group, group.Select(d => BuildWriteRequest(d, BuildWriteValues(d))).ToList());
+                ok = SendMultiple(group, group.Select(d => BuildWriteRequest(d, BuildWriteValues(d))).ToList());
             }
+            if (!ok)
+            {
+                // 理由を覚えられなかったタグ（CIP の応答まで届かなかったもの）を「応答なし」にする
+                RecordNoResponse(group);
+            }
+            ret &= ok;
             if (!IsConnected)
             {
+                LogFails("送信", ref prvSendFailLog);
                 return false;
             }
         }
+        LogFails("送信", ref prvSendFailLog);
         return ret;
+    }
+
+    /// <summary>
+    /// 失敗したタグを理由付きで覚える（同じ周で先に覚えた理由を優先する）
+    /// </summary>
+    /// <param name="data"></param>
+    /// <param name="reason"></param>
+    private void RecordFail(KMXDBSetting data, string reason)
+    {
+        var tagName = GetLogTagName(data);
+        if (!dctFailReasons.ContainsKey(tagName))
+        {
+            dctFailReasons.Add(tagName, reason);
+        }
+    }
+
+    /// <summary>
+    /// ログに出すタグ名（NodeId、無ければ配列タグ名と添字）
+    /// </summary>
+    /// <param name="data"></param>
+    /// <returns></returns>
+    private string GetLogTagName(KMXDBSetting data)
+    {
+        return string.IsNullOrEmpty(data.NodeId) ? $"{data.RegisterType}[{data.RegisterNo}]" : data.NodeId;
+    }
+
+    /// <summary>
+    /// 失敗したまとまりを「応答なし」として覚える
+    /// （切断・セッション未確立・カプセル化のエラーなどで、CIP の応答まで届かなかったもの）。
+    /// まとまりの中に理由を覚えたタグがあれば、応答は届いていて失敗したタグだけ覚えてあるので何もしない
+    /// （Multiple Service Packet で一部だけ失敗したとき、成功したタグまで失敗にしないため）
+    /// </summary>
+    /// <param name="group"></param>
+    private void RecordNoResponse(List<KMXDBSetting> group)
+    {
+        if (group.Exists(d => dctFailReasons.ContainsKey(GetLogTagName(d))))
+        {
+            return;
+        }
+        foreach (var data in group)
+        {
+            RecordFail(data, "応答なし（切断・セッション未確立・カプセル化のエラーなど）");
+        }
+    }
+
+    /// <summary>
+    /// この周で失敗したタグをログに出す
+    /// 通信は数十ms周期で回るため、失敗したタグと理由の並びが前と変わったときだけ出す。
+    /// （CommonFunction.DebugLog は isDebug が false だと出ず、読み出しの失敗で書き込みが始まらないことに気づけなかったため WriteLog で出す）
+    /// </summary>
+    /// <param name="kind"></param>
+    /// <param name="prvLog"></param>
+    private void LogFails(string kind, ref string prvLog)
+    {
+        var items = dctFailReasons.Select(d => $"{d.Key}: {d.Value}").ToList();
+        var log = string.Join(" / ", items);
+        if (log == prvLog)
+        {
+            return;
+        }
+        if (items.Count == 0)
+        {
+            WriteLog($"{kind}の失敗はなくなりました", false);
+        }
+        else
+        {
+            // 受信は初回だけ書き込みタグも読み、全部読めるまで書き込みを始めない（ComProtocolBase の isFirst）
+            var note = (kind == "受信") ? "（受信に失敗したタグがあると、書き込みを始めません）" : "";
+            WriteLog($"{kind}に失敗したタグ {items.Count} 点{note}", true, items);
+        }
+        prvLog = log;
+    }
+
+    /// <summary>
+    /// ログを出す（Debug.Log はビルドでは Player.log、エディタでは Editor.log に書かれ、Ctrl+Shift+L で開ける）
+    /// 実機の PC ではビルドした KMX を動かしてログファイルを見るため、タグごとの内容は 1 行 1 件で全部並べる
+    /// （1 行に詰めると数百点のときに読めないため）
+    /// </summary>
+    /// <param name="message"></param>
+    /// <param name="isWarning"></param>
+    /// <param name="details">タグごとの内容（無ければ null）</param>
+    private void WriteLog(string message, bool isWarning, List<string> details = null)
+    {
+        var sb = new StringBuilder();
+        sb.Append($"[EtherNet/IP] {Server}:{Port} {DateTime.Now:HH:mm:ss.fff} {message}");
+        if (details != null)
+        {
+            foreach (var d in details)
+            {
+                sb.Append($"\n    {d}");
+            }
+        }
+        if (isWarning)
+        {
+            Debug.LogWarning(sb.ToString());
+        }
+        else
+        {
+            Debug.Log(sb.ToString());
+        }
+    }
+
+    /// <summary>
+    /// CIP の General Status を、ログ用に名前付きの文字列にする
+    /// </summary>
+    /// <param name="buff">CIP 応答（[2]=General Status、[3]=Additional Status のワード数）</param>
+    /// <returns></returns>
+    private string DescribeCipStatus(byte[] buff)
+    {
+        string name;
+        switch (buff[2])
+        {
+            case 0x04: name = "Path segment error（タグ名の書き方が違う、またはタグが無い）"; break;
+            case 0x05: name = "Path destination unknown（タグが無い・スコープ違い）"; break;
+            case 0x06: name = "Partial transfer"; break;
+            case 0x08: name = "Service not supported"; break;
+            case 0x0F: name = "Privilege violation（External Access で読めない・書けない）"; break;
+            case 0x10: name = "Device state conflict"; break;
+            case 0x13: name = "Not enough data"; break;
+            case 0x15: name = "Too much data"; break;
+            case 0x1E: name = "Embedded service error"; break;
+            case 0x26: name = "Path size invalid"; break;
+            case 0xFF: name = "General error"; break;
+            default: name = ""; break;
+        }
+        var text = $"General Status 0x{buff[2]:X2}";
+        if (!string.IsNullOrEmpty(name))
+        {
+            text += $" {name}";
+        }
+        // Additional Status（Logix は 0x2105=範囲外、0x2107=型違い などをここに入れる）
+        var count = buff[3];
+        var words = new List<string>();
+        for (var i = 0; (i < count) && (4 + i * 2 + 2 <= buff.Length); i++)
+        {
+            words.Add($"0x{BitConverter.ToUInt16(buff, 4 + i * 2):X4}");
+        }
+        if (words.Count > 0)
+        {
+            text += $" Additional {string.Join(",", words)}";
+        }
+        return text;
     }
 
     /// <summary>
@@ -703,6 +896,11 @@ public class ComEthernetIP : ComProtocolBase
         // General Status（0x00=全成功、0x1E=個別エラーあり）
         if ((buff[2] != 0x00) && (buff[2] != 0x1E))
         {
+            var reason = $"Multiple Service Packet 全体が失敗 {DescribeCipStatus(buff.ToArray())}";
+            foreach (var chunk in chunks)
+            {
+                RecordFail(chunk, reason);
+            }
             return false;
         }
         var top = 4 + buff[3] * 2;  // サービス数フィールドの先頭
@@ -729,6 +927,7 @@ public class ComEthernetIP : ComProtocolBase
             var end = (i + 1 < offsets.Count) ? offsets[i + 1] : buff.Count;
             if ((start < top) || (end > buff.Count) || (end <= start))
             {
+                RecordFail(chunks[i], $"Multiple Service Packet の応答の位置が不正（{start}〜{end}）");
                 ret = false;
                 continue;
             }
@@ -979,11 +1178,13 @@ public class ComEthernetIP : ComProtocolBase
         var buff = datas.ToArray();
         if (buff.Length < 4)
         {
+            RecordFail(data, $"CIP の応答が短い（{buff.Length} バイト）");
             return false;
         }
         if (buff[2] != 0x00)
         {
             // General Statusエラー
+            RecordFail(data, DescribeCipStatus(buff));
             return false;
         }
         if ((buff[0] & 0x7F) == CIP_SERVICE_WRITE)
@@ -994,6 +1195,7 @@ public class ComEthernetIP : ComProtocolBase
         var top = 4 + buff[3] * 2;
         if (buff.Length < top + 2)
         {
+            RecordFail(data, $"読み出しの応答に型が無い（{buff.Length} バイト）");
             return false;
         }
         var cipType = BitConverter.ToUInt16(buff, top);
