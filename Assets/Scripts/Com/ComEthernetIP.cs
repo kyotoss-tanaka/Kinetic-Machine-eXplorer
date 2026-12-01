@@ -1166,6 +1166,33 @@ public class ComEthernetIP : ComProtocolBase
     }
 
     /// <summary>
+    /// 応答の全長（カプセル化ヘッダ24バイト＋ヘッダのオフセット2にある長さ）
+    /// Large Forward Open で応答が1パケット（データ1460バイト）を超えると TCP で分かれて届くため、そろうまで読ませる。
+    /// （無いと1回目の Read で切れた応答を解析して失敗し続け、初回の読み出しが終わらず書き込みが始まらない）
+    /// </summary>
+    /// <param name="buffer"></param>
+    /// <param name="size"></param>
+    /// <returns></returns>
+    protected override int GetFrameLength(byte[] buffer, int size)
+    {
+        if (size >= 2)
+        {
+            var command = BitConverter.ToUInt16(buffer, 0);
+            if ((command != EIP_CMD_SEND_RR_DATA) && (command != EIP_CMD_SEND_UNIT_DATA) && (command != EIP_CMD_REGISTER_SESSION))
+            {
+                // 応答のコマンドでなければ、ずれた残りなどの可能性があるので長さを信じない
+                return -1;
+            }
+        }
+        if (size < 4)
+        {
+            // まずヘッダ（長さの欄まで）をそろえる
+            return EIP_HEADER_SIZE;
+        }
+        return EIP_HEADER_SIZE + BitConverter.ToUInt16(buffer, 2);
+    }
+
+    /// <summary>
     /// 受信データ分析処理
     /// datas: [0]=Serviceエコー, [1]=Reserved, [2]=General Status, [3]=Additional Status Size,
     ///        以降 CIPデータ型(2バイト) + 値列
