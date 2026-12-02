@@ -984,7 +984,8 @@ public class ComMicks : ComProtocolBase
                 int index = i / 32;
                 var value = (rcvData.lstData[index].ulData >> shift) & 1;
                 dctRcvDatas[(int)rcvData.bytCmdId].Add(value);
-                if (i < data.values.Count)
+                // まとめた受信の間の番地（どのタグでもない）は入れ物が無い（2 つの機番の離れた番地をまとめた時など）
+                if ((i < data.values.Count) && (data.values[i] != null))
                 {
                     data.values[i].Value = (int)value;
                 }
@@ -995,7 +996,7 @@ public class ComMicks : ComProtocolBase
             dctRcvDatas[(int)rcvData.bytCmdId].AddRange(rcvData.lstData.Select(d => d.ulData));
             for (int i = 0; i < (int)rcvData.intDataNum; i++)
             {
-                if (i < data.values.Count)
+                if ((i < data.values.Count) && (data.values[i] != null))
                 {
                     data.values[i].Value = rcvData.lstData[i].int32Data1;
                 }

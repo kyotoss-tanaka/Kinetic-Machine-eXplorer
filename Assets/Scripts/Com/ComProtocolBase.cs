@@ -392,6 +392,52 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     private static string MechTagKey(string mech, string tag) => mech + "\n" + tag;
 
     /// <summary>
+    /// 別の機番のタグと同じデバイスなので、同じ値の入れ物を使わせた点数（ログ用）
+    /// </summary>
+    private int sharedTagCount;
+
+    /// <summary>
+    /// データ交換の作成でタグが見つからなかったもの（ログ用）
+    /// </summary>
+    private readonly List<string> exMissing = new();
+
+    /// <summary>
+    /// データ交換の作成の結果を出したか
+    /// </summary>
+    private bool exBuildLogged;
+
+    /// <summary>
+    /// 機番ごとの登録の様子をログに出す（1 つの接続先を何個かの機番で使う時の確認用）
+    /// </summary>
+    private void LogMechTags()
+    {
+        var parts = new List<string>();
+        foreach (var g in directData.tags.GroupBy(d => MechOf(d)))
+        {
+            var mech = g.Key;
+            var reg = hsRegMechTag.Count(d => d.StartsWith(mech + "\n"));
+            var ex = dataExchange.datas.Count(d => (string.IsNullOrEmpty(d.mechId) ? dataExchange.mechId : d.mechId) == mech);
+            parts.Add($"{mech}: タグ {g.Count()}（読 {g.Count(d => !d.IsWrite)}・書 {g.Count(d => d.IsWrite)}）登録 {reg} 点・データ交換 {ex} 件");
+        }
+        // 受信のまとまりの中で、値の入れ物が見つからなかった点（受信しても値が捨てられる）
+        var nullValues = new List<string>();
+        foreach (var tags in dctReadSortedTags1)
+        {
+            foreach (var chunk in tags.Value)
+            {
+                var n = chunk.values.Count(d => d == null);
+                if (n > 0)
+                {
+                    nullValues.Add($"{MechOf(chunk)} {chunk.RegisterType}{chunk.RegisterNo}+{chunk.DataCount} の {n} 点");
+                }
+            }
+        }
+        Debug.Log($"[ComMechs] {GetType().Name} {Server}:{Port}（DB {Name}・接続先の機番 {directData.mechId}） " +
+            $"{string.Join(" / ", parts)} / 別の機番と共有 {sharedTagCount} 点" +
+            (nullValues.Count > 0 ? $" / 入れ物なし {string.Join(", ", nullValues.Take(10))}{(nullValues.Count > 10 ? $" ほか {nullValues.Count - 10} 件" : "")}" : ""));
+    }
+
+    /// <summary>
     /// 受信バッファ
     /// </summary>
     protected byte[] readBuff;
@@ -739,6 +785,44 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     private const long ComGapLogThresholdMs = 100;
 
     /// <summary>
+    /// 前に出した通信の状態（同じ状態を続けて出さない）
+    /// </summary>
+    private string prvComState = "";
+
+    /// <summary>
+    /// 前に出した通信の例外（同じ例外を続けて出さない）
+    /// </summary>
+    private string prvComError = "";
+
+    /// <summary>
+    /// 通信の状態が変わった時だけログに出す（接続・受信の成否）
+    /// </summary>
+    private void LogComState(string state)
+    {
+        if (state == prvComState)
+        {
+            return;
+        }
+        prvComState = state;
+        Debug.Log($"[ComState] {GetType().Name} {Server}:{Port}（接続先の機番 {directData?.mechId}）{state}");
+    }
+
+    /// <summary>
+    /// 通信の例外をログに出す（同じものは続けて出さない。場所が分かるようにスタックトレースの先頭も出す）
+    /// </summary>
+    private void LogComError(string kind, System.Exception e)
+    {
+        var text = $"{kind}: {e.GetType().Name} {e.Message}";
+        if (text == prvComError)
+        {
+            return;
+        }
+        prvComError = text;
+        var stack = (e.StackTrace ?? "").Split('\n').Take(3).Select(d => d.Trim());
+        Debug.LogWarning($"[ComError] {GetType().Name} {Server}:{Port} {text}\n{string.Join("\n", stack)}");
+    }
+
+    /// <summary>
     /// 1回分のやり取り（受信 → 判定 → 送信。未接続なら接続 → 判定）
     /// </summary>
     private void ExchangeOnce()
@@ -751,10 +835,12 @@ public class ComProtocolBase : ComBaseScript, ITagCom
             {
                 // 接続処理
                 IsConnected = Connect();
+                LogComState(IsConnected ? "接続しました" : "接続できません");
             }
             catch (System.Exception e)
             {
                 CommonFunction.DebugLog($"通信エラー(接続): {e.Message}");
+                LogComError("接続", e);
             }
             // 未接続でも動作中のシリンダは時間で進める
             RunTickers();
@@ -776,11 +862,17 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                 lastRecvStartTs = recvStartTs;
                 // DB登録済
                 isRcvDb = true;
+                LogComState("受信できています");
+            }
+            else
+            {
+                LogComState("受信に失敗しています");
             }
         }
         catch (System.Exception e)
         {
             CommonFunction.DebugLog($"通信エラー(受信): {e.Message}");
+            LogComError("受信", e);
         }
         // 受け取った開始IOで動作を始め、時間が来た完了IOを ON にする（この周の送信で PLC へ届く）
         RunTickers();
@@ -802,6 +894,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
             catch (System.Exception e)
             {
                 CommonFunction.DebugLog($"通信エラー(送信): {e.Message}");
+                LogComError("送信", e);
             }
         }
         if (IsConnected)
@@ -905,7 +998,15 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                             ClassifyPio(d);
                             dataExchanges.Add(d);
                         }
+                        else
+                        {
+                            exMissing.Add($"{d.MechId} 入力 {d.InputTag}");
+                        }
                     }
+                }
+                else
+                {
+                    exMissing.Add($"{d.MechId} 出力 {d.OutputTag}");
                 }
 
                 /*
@@ -944,6 +1045,15 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                 emulatorBridgeLogged = true;
                 Debug.Log($"[DataExchange] {GetType().Name} {Server}:{Port} エミュレータどうしの写し {skipped} 件は使いません（エミュレータが共有メモリで受け渡します）");
             }
+            if (!exBuildLogged)
+            {
+                // 機番ごとに、つながったデータ交換と、タグが見つからなかったものを 1 回だけ出す
+                exBuildLogged = true;
+                var made = string.Join(", ", dataExchanges.Concat(initDatas).GroupBy(d => d.MechId).Select(g => $"{g.Key} {g.Count()} 件"));
+                Debug.Log($"[DataExchange] {GetType().Name} {Server}:{Port} つながった {(made == "" ? "なし" : made)}" +
+                    (exMissing.Count > 0 ? $" / タグが見つからない {exMissing.Count} 件: {string.Join(", ", exMissing.Take(20))}{(exMissing.Count > 20 ? " ほか" : "")}" : ""));
+            }
+            exMissing.Clear();
         }
         if (isFirst)
         {
@@ -1714,6 +1824,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                         if (GlobalScript.tagDatas[Name].TryGetValue(otherMech, out var otherDct) && otherDct.ContainsKey(otherTag))
                         {
                             otherDct[otherTag] = info;
+                            sharedTagCount++;
                         }
                     }
                 }
@@ -1769,6 +1880,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                             if (GlobalScript.tagDatas[Name].TryGetValue(otherMech, out var otherDct) && otherDct.ContainsKey(otherTag))
                             {
                                 otherDct[otherTag] = info;
+                                sharedTagCount++;
                             }
                         }
                     }
@@ -1999,6 +2111,8 @@ public class ComProtocolBase : ComBaseScript, ITagCom
         dataExchanges.Clear();
         lstRegTag.Clear();
         hsRegMechTag.Clear();
+        sharedTagCount = 0;
+        exBuildLogged = false;
 
         // 前に覚えさせたエミュレータのタグを消す（受信タグソート処理で CC-Link のタグを覚え直すので、その前に）
         ForgetEmulatorTags();
@@ -2026,6 +2140,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                 this.dataExchange.datas.Add(data);
             }
         }
+        LogMechTags();
 
         // LANの受信バッファ作成
         if (readBuff == null)

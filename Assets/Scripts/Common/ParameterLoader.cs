@@ -2417,6 +2417,7 @@ namespace Parameters
 #else
             // MICKS エミュレータとの時間合わせは、接続先から決め直す（下で MICKS のエミュレータの接続があれば入れる）
             EmuTimeLink.SetAutoInstance(0);
+            GlobalScript.SetTagMissLog(false);
             foreach (var p in postgresSettings)
             {
                 var ex = dataExSettings.Find(d => d.dbNo == p.No);
@@ -2515,6 +2516,8 @@ namespace Parameters
                     }
                 }
             }
+            // 通信がタグを登録し終わったので、ここからユニットが引いて見つからなかったタグをログに出す
+            GlobalScript.SetTagMissLog(true);
 #endif
         }
 

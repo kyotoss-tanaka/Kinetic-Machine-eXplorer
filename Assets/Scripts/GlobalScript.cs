@@ -615,11 +615,60 @@ public static class GlobalScript
                 t.wasRead = true;   // デジタルツイン: 読まれたタグを記録（購読対象の絞り込み）
                 return t;
             }
+            LogTagMiss(database, mechid, tag);
         }
         catch
         {
         }
         return null;
+    }
+
+    /// <summary>
+    /// 見つからなかったタグ（DB・機番・タグ名）。同じものは 1 回だけ出す
+    /// </summary>
+    private static readonly HashSet<string> tagMisses = new();
+    private const int TagMissLogMax = 300;
+    private static volatile bool tagMissLogEnabled;
+
+    /// <summary>
+    /// 見つからなかったタグのログを出すか（通信がタグを登録し終わるまでは出さない。ロードのたびに出し直す）
+    /// </summary>
+    public static void SetTagMissLog(bool enabled)
+    {
+        lock (tagMisses)
+        {
+            tagMisses.Clear();
+        }
+        tagMissLogEnabled = enabled;
+    }
+
+    /// <summary>
+    /// タグが見つからなかったことをログに出す（ユニットがどの DB・機番・名前で引いて外れたかを見るため）
+    /// </summary>
+    private static void LogTagMiss(string database, string mechid, string tag)
+    {
+        if (!tagMissLogEnabled)
+        {
+            return;
+        }
+        string where;
+        lock (tagMisses)
+        {
+            if ((tagMisses.Count >= TagMissLogMax) || !tagMisses.Add($"{database}\n{mechid}\n{tag}"))
+            {
+                return;
+            }
+            where = (database == null) || !tagDatas.TryGetValue(database, out var mechs)
+                ? $"DB「{database}」が無い（ある DB：{string.Join(", ", tagDatas.Keys)}）"
+                : !mechs.TryGetValue(mechid ?? "", out var tags)
+                    ? $"DB に機番「{mechid}」が無い（ある機番：{string.Join(", ", mechs.Keys)}）"
+                    : $"機番「{mechid}」に {tags.Count} 点あるがこの名前は無い";
+            if (tagMisses.Count == TagMissLogMax)
+            {
+                where += $"（以降は出しません。{TagMissLogMax} 件まで）";
+            }
+        }
+        Debug.Log($"[TagMiss] {mechid} {tag}：{where}");
     }
 
     /// <summary>
