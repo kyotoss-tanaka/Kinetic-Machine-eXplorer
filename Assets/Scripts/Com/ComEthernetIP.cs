@@ -146,6 +146,16 @@ public class ComEthernetIP : ComProtocolBase
     /// 前に出した接続の失敗ログ（接続は周期ごとにやり直すため、同じ内容を続けて出さない）
     /// </summary>
     private string prvConnectFailLog = "";
+
+    /// <summary>
+    /// 初回の読み出しで読めなかった書き込みタグ（PLC に無いなど。書き込みもしない。受信・送信とも通信スレッドだけが触る）
+    /// </summary>
+    private HashSet<string> hsSkipWriteTags = new();
+
+    /// <summary>
+    /// この周で PLC が「そのタグは無い」と答えたタグ（General Status 0x04 / 0x05。dctFailReasons と同じく周ごとに作り直す）
+    /// </summary>
+    private HashSet<string> hsMissingTags = new();
     #endregion 変数
 
     /// <summary>
@@ -259,6 +269,7 @@ public class ComEthernetIP : ComProtocolBase
         lstRegTypeData16.Clear();
         lstRegTypeData32.Clear();
         lstRegTypeData64.Clear();
+        hsSkipWriteTags.Clear();
         foreach (var tag in directData.tags)
         {
             switch (tag.DataType)
@@ -553,6 +564,8 @@ public class ComEthernetIP : ComProtocolBase
     /// <summary>
     /// 受信処理
     /// 複数チャンクをMultiple Service Packetで1往復に集約する（PDUサイズで分割）
+    /// 読めないタグがあっても、ほかのタグが読めれば成功とする（失敗したタグはログに出す）。
+    /// （基底は初回の受信が成功するまで書き込みを始めないため、PLC に無いタグが 1 つあるだけで書き込みが全部止まっていた）
     /// </summary>
     /// <returns></returns>
     protected override bool Recieve()
@@ -574,8 +587,8 @@ public class ComEthernetIP : ComProtocolBase
         {
             return true;
         }
-        var ret = true;
         dctFailReasons.Clear();
+        hsMissingTags.Clear();
         foreach (var group in SplitBySize(chunks, true))
         {
             bool ok;
@@ -593,7 +606,6 @@ public class ComEthernetIP : ComProtocolBase
                 // 理由を覚えられなかったタグ（CIP の応答まで届かなかったもの）を「応答なし」にする
                 RecordNoResponse(group);
             }
-            ret &= ok;
             if (!IsConnected)
             {
                 LogFails("受信", ref prvRecieveFailLog);
@@ -601,7 +613,33 @@ public class ComEthernetIP : ComProtocolBase
             }
         }
         LogFails("受信", ref prvRecieveFailLog);
-        return ret;
+        if (isFirst)
+        {
+            // 初回に PLC が「そのタグは無い」と答えた書き込みタグは、書き込みもしない（無いタグへ毎周書いて失敗し続けないため）。
+            // 応答なしや一時的なエラーで読めなかったタグは、ここで外すと起動し直すまで書かれなくなるので外さない
+            var skips = new HashSet<string>();
+            foreach (var tags in dctReadSortedTags2)
+            {
+                foreach (var data in tags.Value)
+                {
+                    var tagName = GetLogTagName(data);
+                    if (hsMissingTags.Contains(tagName))
+                    {
+                        skips.Add(tagName);
+                    }
+                }
+            }
+            if (!skips.SetEquals(hsSkipWriteTags))
+            {
+                if (skips.Count > 0)
+                {
+                    WriteLog($"PLC に無い書き込みタグ {skips.Count} 点は書き込みません", true, skips.ToList());
+                }
+                hsSkipWriteTags = skips;
+            }
+        }
+        // 1 つでも読めたタグがあれば成功（全部読めないときは、つながっていても書き込みを始めない）
+        return chunks.Exists(d => !dctFailReasons.ContainsKey(GetLogTagName(d)));
     }
 
     /// <summary>
@@ -614,7 +652,8 @@ public class ComEthernetIP : ComProtocolBase
         var chunks = new List<KMXDBSetting>();
         foreach (var tags in dctWriteSortedTags)
         {
-            chunks.AddRange(tags.Value);
+            // 初回に読めなかったタグは書き込まない（Recieve）
+            chunks.AddRange(tags.Value.Where(d => !hsSkipWriteTags.Contains(GetLogTagName(d))));
         }
         if (chunks.Count == 0)
         {
@@ -622,6 +661,7 @@ public class ComEthernetIP : ComProtocolBase
         }
         var ret = true;
         dctFailReasons.Clear();
+        hsMissingTags.Clear();
         foreach (var group in SplitBySize(chunks, false))
         {
             bool ok;
@@ -714,8 +754,8 @@ public class ComEthernetIP : ComProtocolBase
         }
         else
         {
-            // 受信は初回だけ書き込みタグも読み、全部読めるまで書き込みを始めない（ComProtocolBase の isFirst）
-            var note = (kind == "受信") ? "（受信に失敗したタグがあると、書き込みを始めません）" : "";
+            // 受信で読めないタグは無視して、ほかのタグが読めれば書き込みを始める（Recieve）
+            var note = (kind == "受信") ? "（このタグは無視して、ほかのタグで続けます）" : "";
             WriteLog($"{kind}に失敗したタグ {items.Count} 点{note}", true, items);
         }
         prvLog = log;
@@ -1212,6 +1252,11 @@ public class ComEthernetIP : ComProtocolBase
         {
             // General Statusエラー
             RecordFail(data, DescribeCipStatus(buff));
+            if ((buff[2] == 0x04) || (buff[2] == 0x05))
+            {
+                // Path segment error / Path destination unknown：PLC にそのタグが無い
+                hsMissingTags.Add(GetLogTagName(data));
+            }
             return false;
         }
         if ((buff[0] & 0x7F) == CIP_SERVICE_WRITE)
