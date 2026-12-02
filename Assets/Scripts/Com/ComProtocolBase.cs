@@ -219,6 +219,23 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     }
 
     /// <summary>
+    /// タグを読み書きする外部通信を探す（直接通信は同じ DB の接続先が全部同じ名前なので、タグを登録した通信を使う。
+    /// 登録した通信が分からないタグは名前で探す）
+    /// </summary>
+    public static ComProtocolBase FindByTag(TagInfo tag)
+    {
+        if (ReferenceEquals(tag, null))
+        {
+            return null;
+        }
+        if (tag.Owner is ComProtocolBase owner)
+        {
+            return owner;
+        }
+        return FindByName(tag.Database);
+    }
+
+    /// <summary>
     /// IPアドレス
     /// </summary>
     protected string dbIpAddress;
@@ -355,6 +372,24 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     /// 登録したタグリスト
     /// </summary>
     private List<string> lstRegTag = new();
+
+    /// <summary>
+    /// 登録したタグ（機番とタグ名。1 つの接続先を何個かの機番で使う時に、データ交換をその機番のタグで選ぶため）
+    /// </summary>
+    private HashSet<string> hsRegMechTag = new();
+
+    /// <summary>
+    /// タグを登録する機番（タグに機番が書かれていなければ、接続先の機番）
+    /// </summary>
+    protected string MechOf(KMXDBSetting dbSetting)
+    {
+        return string.IsNullOrEmpty(dbSetting?.mechId) ? dataExchange.mechId : dbSetting.mechId;
+    }
+
+    /// <summary>
+    /// 機番とタグ名の鍵
+    /// </summary>
+    private static string MechTagKey(string mech, string tag) => mech + "\n" + tag;
 
     /// <summary>
     /// 受信バッファ
@@ -850,9 +885,10 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                 DataExchange d = new DataExchange
                 {
                     InputTag = data.input,
-                    OutputTag = data.output
+                    OutputTag = data.output,
+                    MechId = string.IsNullOrEmpty(data.mechId) ? dataExchange.mechId : data.mechId
                 };
-                GetTagValue(Name, dataExchange.mechId, d.OutputTag, ref d.Output);
+                GetTagValue(Name, d.MechId, d.OutputTag, ref d.Output);
                 if (d.Output != null)
                 {
                     if (data.isInit)
@@ -863,7 +899,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                     }
                     else
                     {
-                        GetTagValue(Name, dataExchange.mechId, d.InputTag, ref d.Input);
+                        GetTagValue(Name, d.MechId, d.InputTag, ref d.Input);
                         if (d.Input != null)
                         {
                             ClassifyPio(d);
@@ -914,7 +950,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
             // 初回のみ
             foreach (var data in initDatas)
             {
-                SetTagValue(Name, dataExchange.mechId, data.OutputTag, ref data.Output, data.InitValue);
+                SetTagValue(Name, data.MechId ?? dataExchange.mechId, data.OutputTag, ref data.Output, data.InitValue);
             }
         }
         var pioActive = EmuTimeLink.IsPioActive;
@@ -927,8 +963,9 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                 pioSkipped++;
                 continue;
             }
-            var input = GetTagValue(Name, dataExchange.mechId, data.InputTag, ref data.Input);
-            SetTagValue(Name, dataExchange.mechId, data.OutputTag, ref data.Output, input);
+            var mech = data.MechId ?? dataExchange.mechId;
+            var input = GetTagValue(Name, mech, data.InputTag, ref data.Input);
+            SetTagValue(Name, mech, data.OutputTag, ref data.Output, input);
         }
         if (pioSkipped != lastPioSkipped)
         {
@@ -1586,7 +1623,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     /// <param name="tag"></param>
     protected void SetDbData(KMXDBSetting dbSetting, string tag, int offset = 0, int size = 1)
     {
-        var mech = dataExchange.mechId;
+        var mech = MechOf(dbSetting);
         if (!GlobalScript.tagDatas[Name].ContainsKey(mech))
         {
             // 機番作成
@@ -1608,6 +1645,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
         dct.Tag = tag;
         dct.Device = dbSetting.RegisterType;
         dct.Size = size;
+        dct.Owner = this;
         if ((directData != null) && directData.isEmulator && ccLinkRegisterTypes.Contains(dbSetting.RegisterType))
         {
             // エミュレータの CC-Link のデバイス（エミュレータどうしが共有メモリで受け渡す）
@@ -1626,6 +1664,15 @@ public class ComProtocolBase : ComBaseScript, ITagCom
         }
         // タグ名登録
         lstRegTag.Add(tag);
+        hsRegMechTag.Add(MechTagKey(mech, tag));
+    }
+
+    /// <summary>
+    /// まとめた受信の中のタグの、index 番目の登録名（1 点のタグは添字なしで登録している。SetDbData）
+    /// </summary>
+    private static string SortedTagName(KMXDBSetting sort, int index)
+    {
+        return ((sort.AllDataCount == 1) && (sort.unitTag == null)) ? sort.DataTag : $"{sort.DataTag}[{index}]";
     }
 
     /// <summary>
@@ -1634,7 +1681,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     /// <param name="tag"></param>
     protected void SetDbPointer(KMXDBSetting dbSetting)
     {
-        var mech = dataExchange.mechId;
+        var mech = MechOf(dbSetting);
         if (dbSetting.AllDataCount == 1)
         {
             // データが一つ
@@ -1651,7 +1698,25 @@ public class ComProtocolBase : ComBaseScript, ITagCom
             {
                 // 通常タグ
                 var tag = dbSetting.DataTag;
-                dbSetting.values.Add(GlobalScript.tagDatas[Name][mech].ContainsKey(tag) ? GlobalScript.tagDatas[Name][mech][tag] : null);
+                var info = GlobalScript.tagDatas[Name][mech].ContainsKey(tag) ? GlobalScript.tagDatas[Name][mech][tag] : null;
+                dbSetting.values.Add(info);
+                if (info != null)
+                {
+                    // 同じデバイスの 1 点のタグが別の機番にもある時は、同じ値の入れ物を使わせる
+                    foreach (var sort in dbSetting.sortedDatas)
+                    {
+                        var otherMech = MechOf(sort);
+                        if ((otherMech == mech) || (sort.DataType != dbSetting.DataType) || (sort.unitTag != null))
+                        {
+                            continue;
+                        }
+                        var otherTag = SortedTagName(sort, 0);
+                        if (GlobalScript.tagDatas[Name].TryGetValue(otherMech, out var otherDct) && otherDct.ContainsKey(otherTag))
+                        {
+                            otherDct[otherTag] = info;
+                        }
+                    }
+                }
             }
         }
         else
@@ -1675,18 +1740,38 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                 for (var i = 0; i < dbSetting.DataCount; i++)
                 {
                     var tag = $"{dbSetting.DataTag}[{i}]";
+                    var tagMech = mech;
+                    List<KMXDBSetting> sorts = null;
                     if (dbSetting.sortedDatas.Count > 0)
                     {
-                        var sort = dbSetting.sortedDatas.Find(d => (i >= d.RegisterNo) && (i < d.RegisterNo + d.DataCount));
-                        if (sort != null)
+                        sorts = dbSetting.sortedDatas.FindAll(d => (i >= d.RegisterNo) && (i < d.RegisterNo + d.DataCount));
+                        if (sorts.Count > 0)
                         {
-                            tag = $"{sort.DataTag}[{i - sort.RegisterNo}]";
-                        }
-                        else
-                        {
+                            tag = SortedTagName(sorts[0], i - sorts[0].RegisterNo);
+                            tagMech = MechOf(sorts[0]);
                         }
                     }
-                    dbSetting.values.Add(GlobalScript.tagDatas[Name][mech].ContainsKey(tag) ? GlobalScript.tagDatas[Name][mech][tag] : null);
+                    var dct = GlobalScript.tagDatas[Name].TryGetValue(tagMech, out var tags) ? tags : null;
+                    var info = ((dct != null) && dct.ContainsKey(tag)) ? dct[tag] : null;
+                    dbSetting.values.Add(info);
+                    if ((info != null) && (sorts != null))
+                    {
+                        // 同じデバイスを別の機番のタグも指している時（1 つの接続先を何個かの機番で使う時）は、
+                        // 同じ値の入れ物を使わせる（受信の値は 1 つの入れ物にしか入らないので）
+                        for (var k = 1; k < sorts.Count; k++)
+                        {
+                            var otherMech = MechOf(sorts[k]);
+                            if ((otherMech == tagMech) || (sorts[k].DataType != sorts[0].DataType))
+                            {
+                                continue;
+                            }
+                            var otherTag = SortedTagName(sorts[k], i - sorts[k].RegisterNo);
+                            if (GlobalScript.tagDatas[Name].TryGetValue(otherMech, out var otherDct) && otherDct.ContainsKey(otherTag))
+                            {
+                                otherDct[otherTag] = info;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1830,8 +1915,8 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                     }
                     else
                     {
-                        // 一括受信可能
-                        prv.DataCount = count;
+                        // 一括受信可能（前のまとまりの中に収まるタグで、まとまりを縮めない）
+                        prv.DataCount = Math.Max(prv.DataCount, count);
                         var clone = (KMXDBSetting)tag.Clone();
                         clone.RegisterNo -= prv.RegisterNo;
                         prv.sortedDatas.Add(clone);
@@ -1913,6 +1998,7 @@ public class ComProtocolBase : ComBaseScript, ITagCom
         this.directData = directData;
         dataExchanges.Clear();
         lstRegTag.Clear();
+        hsRegMechTag.Clear();
 
         // 前に覚えさせたエミュレータのタグを消す（受信タグソート処理で CC-Link のタグを覚え直すので、その前に）
         ForgetEmulatorTags();
@@ -1929,12 +2015,13 @@ public class ComProtocolBase : ComBaseScript, ITagCom
             }
         }
 
-        // 交換タグ
+        // 交換タグ（出力のタグがこの接続先にあるものだけ。機番はデータ交換の機番で見る）
         foreach (var data in dataExchange.datas)
         {
             Match match = Regex.Match(data.output, @"^(.*?):(\d+)$");
             var tag = match.Success ? match.Groups[1].Value : data.output;
-            if (lstRegTag.Contains(tag))
+            var mech = string.IsNullOrEmpty(data.mechId) ? dataExchange.mechId : data.mechId;
+            if (hsRegMechTag.Contains(MechTagKey(mech, tag)))
             {
                 this.dataExchange.datas.Add(data);
             }

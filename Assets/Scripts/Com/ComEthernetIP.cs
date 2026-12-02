@@ -320,8 +320,9 @@ public class ComEthernetIP : ComProtocolBase
         Dictionary<string, List<KMXDBSetting>> dctReadTags2 = new();
         foreach (var tag in directData.tags)
         {
-            // NodeId指定タグはDataTag（一意）をキーにして1タグ=1チャンクにする
-            var key = string.IsNullOrEmpty(tag.NodeId) ? tag.RegisterType : tag.DataTag;
+            // NodeId指定タグは機番とDataTag（機番の中で一意）をキーにして1タグ=1チャンクにする
+            // （1 つの接続先を何個かの機番で使う時、別の機番の同じ名前のタグとまとめないため）
+            var key = string.IsNullOrEmpty(tag.NodeId) ? tag.RegisterType : MechOf(tag) + "/" + tag.DataTag;
             if (tag.IsWrite)
             {
                 if (!dctReadTags2.ContainsKey(key))
@@ -705,6 +706,14 @@ public class ComEthernetIP : ComProtocolBase
     }
 
     /// <summary>
+    /// 学習した CIP の型の鍵（NodeId のタグは PLC のタグで決まる。配列方式は機番とタグ名で分ける）
+    /// </summary>
+    private string CipTypeKey(KMXDBSetting data)
+    {
+        return string.IsNullOrEmpty(data.NodeId) ? MechOf(data) + "/" + data.DataTag : data.NodeId;
+    }
+
+    /// <summary>
     /// ログに出すタグ名（NodeId、無ければ配列タグ名と添字）
     /// </summary>
     /// <param name="data"></param>
@@ -882,7 +891,7 @@ public class ComEthernetIP : ComProtocolBase
     /// <returns></returns>
     private int EstimateElementSize(KMXDBSetting data)
     {
-        if (dctCipTypes.TryGetValue(data.DataTag, out var learned))
+        if (dctCipTypes.TryGetValue(CipTypeKey(data), out var learned))
         {
             return GetElementSize(learned);
         }
@@ -1273,7 +1282,7 @@ public class ComEthernetIP : ComProtocolBase
         var cipType = BitConverter.ToUInt16(buff, top);
         top += 2;
         // 応答のデータ型を学習（書き込み時の型決定・サイズ見積りに使用）
-        dctCipTypes[data.DataTag] = cipType;
+        dctCipTypes[CipTypeKey(data)] = cipType;
         var index = 0;
         if (regTypeBit.Contains(data.RegisterType))
         {
@@ -1416,7 +1425,7 @@ public class ComEthernetIP : ComProtocolBase
             return CIP_TYPE_DWORD;
         }
         // 初回読み出しで学習した型があればそれを使う（デバイス側の型と確実に一致させる）
-        if (dctCipTypes.TryGetValue(data.DataTag, out var learned))
+        if (dctCipTypes.TryGetValue(CipTypeKey(data), out var learned))
         {
             return learned;
         }

@@ -1107,7 +1107,7 @@ public class MotionInternal : AxisMotionBase
                 GetTagValue(io.start, ref io._StartInput);
                 if ((com == null) && (io._StartInput != null))
                 {
-                    com = ComProtocolBase.FindByName(io._StartInput.Database);
+                    com = ComProtocolBase.FindByTag(io._StartInput);
                 }
             }
             if (com == null)
@@ -1188,9 +1188,9 @@ public class MotionInternal : AxisMotionBase
         {
             return;
         }
-        var startCom = ReferenceEquals(io._StartInput, null) ? null : ComProtocolBase.FindByName(io._StartInput.Database);
+        var startCom = ReferenceEquals(io._StartInput, null) ? null : ComProtocolBase.FindByTag(io._StartInput);
         var campos = camPosInfos.Find(d => d.end == io.end);
-        var endCom = ((campos == null) || ReferenceEquals(campos._EndOutput, null)) ? null : ComProtocolBase.FindByName(campos._EndOutput.Database);
+        var endCom = ((campos == null) || ReferenceEquals(campos._EndOutput, null)) ? null : ComProtocolBase.FindByTag(campos._EndOutput);
         if ((startCom == null) || (endCom == null) || (startCom.lastRecvStartTs == 0))
         {
             return;

@@ -18,6 +18,10 @@ public class KssBaseScript : BaseBehaviour
         public TagInfo Input;
         public TagInfo Output;
         /// <summary>
+        /// タグを引く機番（1 つの接続先を何個かの機番で使う時。null なら通信の機番）
+        /// </summary>
+        public string MechId;
+        /// <summary>
         /// エミュレータどうしの配線（パラレル I/O）の写しか（0＝違う、1＝MICKS の Y → PLC、2＝PLC → MICKS の X）。
         /// PLC エミュレータが版 3 で配線を受け持っている間は使わない
         /// </summary>

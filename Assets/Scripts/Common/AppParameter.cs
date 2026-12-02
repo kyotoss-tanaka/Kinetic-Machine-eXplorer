@@ -233,6 +233,11 @@ namespace Parameters
         /// </summary>
         public string output { get; set; }
         /// <summary>
+        /// どの機番のデータ交換か（読み込んだ時に入れる。1 つの接続先を何個かの機番で使う時に、その機番のタグで交換するため。
+        /// 空なら通信の機番）
+        /// </summary>
+        public string mechId { get; set; }
+        /// <summary>
         /// 初期処理フラグ
         /// </summary>
         public bool isInit

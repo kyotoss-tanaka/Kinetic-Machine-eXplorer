@@ -2457,12 +2457,30 @@ namespace Parameters
                     {
                         // KMX の画面（Direct Com Info の Emu）で選んだ実機・エミュレータを当てる
                         DirectEmuSwitch.Apply(direct);
-                        // データ取得
-                        ex = dataExSettings.Find(d => (d.dbNo == p.No) && (d.mechId == direct.mechId));
-                        if (ex == null)
+                        // データ取得（1 つの接続先を何個かの機番で使う時は、タグに書かれた機番のデータ交換も全部読む）
+                        var exMechIds = new List<string> { direct.mechId };
+                        foreach (var tag in direct.tags)
                         {
-                            ex = new DataExchangeSetting { dbNo = p.No, mechId = direct.mechId, datas = new() };
+                            if (!string.IsNullOrEmpty(tag.mechId) && !exMechIds.Contains(tag.mechId))
+                            {
+                                exMechIds.Add(tag.mechId);
+                            }
                         }
+                        var exDatas = new List<DataEx>();
+                        foreach (var mechId in exMechIds)
+                        {
+                            var setting = dataExSettings.Find(d => (d.dbNo == p.No) && (d.mechId == mechId));
+                            if (setting?.datas == null)
+                            {
+                                continue;
+                            }
+                            foreach (var data in setting.datas)
+                            {
+                                data.mechId = mechId;
+                                exDatas.Add(data);
+                            }
+                        }
+                        ex = new DataExchangeSetting { dbNo = p.No, mechId = direct.mechId, datas = exDatas };
                         if (direct.isMcProtocol)
                         {
                             if (direct.isEmulator)

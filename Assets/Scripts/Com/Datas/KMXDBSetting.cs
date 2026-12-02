@@ -43,6 +43,11 @@ namespace Parameters
         /// </summary>
         public int PcNo { get; set; }
 
+        /// <summary>
+        /// このタグの機番（KMXTool が書き出す。1 つの接続先を何個かの機番で使う時に、タグをその機番で登録するため。
+        /// 古い出力では空で、その時は接続先の機番（KmxDirectData.mechId））
+        /// </summary>
+        public string mechId { get; set; } = "";
 
         /// <summary>
         /// ユニットタグ設定

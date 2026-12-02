@@ -61,6 +61,12 @@ public class TagInfo : KssPartsBase
     /// </summary>
     [NonSerialized]
     public bool wasRead;
+
+    /// <summary>
+    /// このタグを読み書きする通信（ComProtocolBase。直接通信は同じ DB の接続先が全部同じ Database 名なので、名前では決められない）
+    /// </summary>
+    [NonSerialized]
+    public object Owner;
 }
 
 [Serializable]
