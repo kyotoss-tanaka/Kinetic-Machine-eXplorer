@@ -88,6 +88,8 @@ public class ExMechScript : UseTagBaseScript
         {
             return;
         }
+        // 書き出し（ExMechTableExport）の範囲用に、主軸の値の動いた範囲を覚える
+        TrackMainValue();
         if (mechType == 0)
         {
             // スライダークランク機構
@@ -497,4 +499,159 @@ public class ExMechScript : UseTagBaseScript
         }
         mechInfo.SetMovePos(move);
     }
+
+    #region 書き出し用（ExMechTableExport）
+    /// <summary>実行中に見た主軸の値の最小・最大（度・mm）。動いていなければ min&gt;max</summary>
+    public float seenMin { get; private set; } = float.MaxValue;
+    public float seenMax { get; private set; } = float.MinValue;
+
+    /// <summary>機構タイプ</summary>
+    public int MechType => mechType;
+
+    /// <summary>機構の計算（書き出しで状態と確かめ用の値を読む）</summary>
+    public ExMechInfo MechInfo => mechInfo;
+
+    /// <summary>拡張機構の設定</summary>
+    public ExMechSetting Setting => exMechSetting;
+
+    /// <summary>主軸が回転か（exModeChange の無い機構の場合。MotionInternal/External の isRotate と同じ）</summary>
+    public bool IsMainRotate => (unitSetting != null) && ((unitSetting.actionSetting.mode == 1) || (unitSetting.actionSetting.mode == 3));
+
+    /// <summary>主軸の動く軸（符号なし。MotionInternal/External の moveDir と同じ）</summary>
+    public Vector3 MainAxisVector
+    {
+        get
+        {
+            var axis = (unitSetting != null) ? unitSetting.actionSetting.axis : 0;
+            return axis == 0 ? Vector3.right : (axis == 1 ? Vector3.up : Vector3.forward);
+        }
+    }
+
+    /// <summary>
+    /// 主軸の値を入れる transform（MotionInternal/External が書く moveObject。
+    /// 主軸に回転中心があればピボット、揺動は指令のダミー）
+    /// </summary>
+    public Transform DriveTransform => (unitSetting != null) && (unitSetting.moveObject != null) ? unitSetting.moveObject.transform : null;
+
+    /// <summary>
+    /// 主軸の今の値（回転は度、直動は mm）。MotionInternal/External が書いた値を読み返す
+    /// </summary>
+    public float ReadMainValue()
+    {
+        var t = DriveTransform;
+        if (t == null)
+        {
+            return 0f;
+        }
+        var axis = MainAxisVector;
+        if (IsMainRotate)
+        {
+            t.localRotation.ToAngleAxis(out var ang, out var ax);
+            if (ang > 180f)
+            {
+                ang -= 360f;
+            }
+            if (Mathf.Abs(ang) < 1e-4f)
+            {
+                return 0f;
+            }
+            return ang * Mathf.Sign(Vector3.Dot(ax, axis));
+        }
+        return Vector3.Dot(t.localPosition, axis) * 1000f;
+    }
+
+    /// <summary>
+    /// 主軸に値を入れる（MotionInternal/External と同じ書き方：回転は localEulerAngles＝軸×度、直動は localPosition＝軸×mm/1000）
+    /// </summary>
+    public void WriteMainValue(float v)
+    {
+        var t = DriveTransform;
+        if (t == null)
+        {
+            return;
+        }
+        if (IsMainRotate)
+        {
+            t.localEulerAngles = MainAxisVector * v;
+        }
+        else
+        {
+            t.localPosition = MainAxisVector * (v / 1000f);
+        }
+    }
+
+    /// <summary>機構の計算を今すぐ 1 回行う（FixedUpdate と同じ）</summary>
+    public void RenewNow()
+    {
+        mechInfo?.RenewPos();
+    }
+
+    /// <summary>
+    /// スロット（KMXTool の拡張機構のタブ）ごとの名前と軸情報
+    /// </summary>
+    public List<(string slot, ExMechAxisInfo axis)> GetSlots()
+    {
+        var ret = new List<(string, ExMechAxisInfo)>();
+        if (mechInfo == null)
+        {
+            return ret;
+        }
+        switch (mechType)
+        {
+            case 0:
+                ret.Add(("コンロッド", mechInfo.pntAAxis));
+                ret.Add(("スライダ", mechInfo.sliderAxis));
+                ret.Add(("LMガイド", mechInfo.guideAxis));
+                break;
+            case 1:
+                ret.Add(("従動軸", mechInfo.guideAxis));
+                ret.Add(("スライダ", mechInfo.sliderAxis));
+                break;
+            case 2:
+                ret.Add(("スライダ", mechInfo.sliderAxis));
+                ret.Add(("カムフォロア", mechInfo.pntAAxis));
+                ret.Add(("LMガイド", mechInfo.guideAxis));
+                break;
+            case 3:
+                {
+                    var names = new[] { "アーム1", "アーム2", "リンク1", "アーム3", "プレート", "リンク2" };
+                    for (var i = 0; i < mechInfo.axisInfos.Count; i++)
+                    {
+                        ret.Add((i < names.Length ? names[i] : $"予備{i}", mechInfo.axisInfos[i]));
+                    }
+                }
+                break;
+            case 4:
+                {
+                    var names = new[] { "直動軸本体", "揺動アーム", "リンク" };
+                    for (var i = 0; i < mechInfo.axisInfos.Count; i++)
+                    {
+                        ret.Add((i < names.Length ? names[i] : $"予備{i}", mechInfo.axisInfos[i]));
+                    }
+                }
+                break;
+        }
+        return ret;
+    }
+
+    /// <summary>
+    /// 主軸の値の動いた範囲を覚える
+    /// </summary>
+    private void TrackMainValue()
+    {
+        if (DriveTransform == null)
+        {
+            return;
+        }
+        var v = ReadMainValue();
+        if (v < seenMin)
+        {
+            seenMin = v;
+        }
+        if (v > seenMax)
+        {
+            seenMax = v;
+        }
+    }
+    #endregion 書き出し用（ExMechTableExport）
 }

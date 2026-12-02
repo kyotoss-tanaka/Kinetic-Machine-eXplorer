@@ -213,6 +213,7 @@ namespace Parameters
             InputManager.Instance.RegisterKey(Key.F5, HandleKey);
             InputManager.Instance.RegisterKey(Key.F12, HandleKey);
             InputManager.Instance.RegisterKey(Key.L, HandleKey);
+            InputManager.Instance.RegisterKey(Key.E, HandleKey);
             rosZoneSource.ZonesUpdated += OnRosZonesUpdated;   // topic で DCS変化→自動再適用
         }
 
@@ -221,6 +222,7 @@ namespace Parameters
             InputManager.Instance.UnregisterKey(Key.F5, HandleKey);
             InputManager.Instance.UnregisterKey(Key.F12, HandleKey);
             InputManager.Instance.UnregisterKey(Key.L, HandleKey);
+            InputManager.Instance.UnregisterKey(Key.E, HandleKey);
             rosZoneSource.ZonesUpdated -= OnRosZonesUpdated;
         }
 
@@ -3031,6 +3033,13 @@ namespace Parameters
                 else if (key == Key.L && isCtrl && isShift)
                 {
                     OpenLogFile();
+                }
+                else if (key == Key.E && isCtrl && isShift)
+                {
+                    // ロボットの組み立ての値を Datas/RobotAssembly.json に、
+                    // 拡張機構の動きの表を Datas/ExMechTable.json に書き出す（HMX の 3D 用）
+                    RobotAssemblyExport.Export();
+                    ExMechTableExport.Export();
                 }
             }
         }

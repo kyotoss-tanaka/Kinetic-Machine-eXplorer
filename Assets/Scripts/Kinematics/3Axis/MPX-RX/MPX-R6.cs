@@ -475,6 +475,148 @@ public class MPX_R6 : MPX_RX
         }
     }
 
+    // ---- HMX 用の書き出し（RobotAssemblyExport・Ctrl+Shift+E）----
+    private static readonly string[] PartDeltaText = { "d0", "d0 + d1", "-d1", "-(d0 + d1)", "-d1", "d1", "-d2" };
+
+    /// <summary>動いている間に受けた目標の範囲（確かめ用の入力を選ぶため。オフセットを引く前）</summary>
+    private Vector3 seenMin = new Vector3(float.MaxValue, float.MaxValue, float.MaxValue);
+    private Vector3 seenMax = new Vector3(float.MinValue, float.MinValue, float.MinValue);
+    private bool isExporting = false;
+
+    public override void setTarget(Vector3 target)
+    {
+        if (!isExporting)
+        {
+            seenMin = Vector3.Min(seenMin, target);
+            seenMax = Vector3.Max(seenMax, target);
+        }
+        base.setTarget(target);
+    }
+
+    /// <summary>
+    /// 組み立てで決まった値と、確かめ用の入力・結果を集める。組み立てていなければ null
+    /// </summary>
+    public RobotAssemblyExport.RobotRecord BuildAssemblyRecord()
+    {
+        if (!isAssembled || (parts == null))
+        {
+            return null;
+        }
+        var rec = new RobotAssemblyExport.RobotRecord
+        {
+            mechId = unitSetting.mechId,
+            name = unitSetting.name,
+            type = "MPX_R6",
+            unitPath = unitSetting.path,
+            head = HeadObject != null ? HeadObject.name : "",
+            input = new RobotAssemblyExport.InputInfo
+            {
+                tags = robo.tags.Take(3).ToList(),
+                rates = robo.rates.Take(3).ToList(),
+                offset = RobotAssemblyExport.Vec3.Of(new Vector3(offsetX, offsetY, offsetZ)),
+                isTm = robo.isTm,
+                tmUnitNames = robo.tmUnitNames.Take(3).ToList(),
+                rangeMin = RobotAssemblyExport.Vec3.Of(new Vector3(txMin, tyMin, tzMin)),
+                rangeMax = RobotAssemblyExport.Vec3.Of(new Vector3(txMax, tyMax, tzMax)),
+                formula = "値(mm・度) = タグの値 / (rate/1000)（rate 0 は 1000）。軸ごとに min<max なら範囲で丸める。逆解へは (x,y,z) - offset を渡す（Kinematics3D.MyFixedUpdate / setTarget）",
+            },
+            ik = new RobotAssemblyExport.IkInfo
+            {
+                r1 = r1,
+                r2 = r2,
+                tx = tx,
+                tz = tz,
+                elbowSign = elbowSign,
+                isRvs = isRvs,
+                axisType = axisType,
+                xSign = xSign,
+                thetaSign = thetaSign,
+                zScale = ZScale,
+                head_offset = head_offset,
+                a0Init = a0Init,
+                a1Init = a1Init,
+                a2Init = a2Init,
+                initialTarget = RobotAssemblyExport.Vec3.Of(InitialTarget),
+                formula = "SetTarget(x,y,z)：逆解へ (xSign*x, y, ToIkZ(z))。ToIkZ(z) = xSign>0 ? z : DeltaAngle(0, 180 + thetaSign*z/zScale)*zScale。" +
+                          "axisType 3 かつ isTm なら逆解の前に z/1000。angle = kinematics_R(...)（MPX-RX.cs、elbowSign・isRvs を使う）。" +
+                          "d0..d2 = DeltaAngle(a0Init, angle[0]) ほか。各部品 localRotation = AngleAxis(sign*delta, axis) * localRotation（初め）",
+            },
+        };
+
+        var root = mpx.transform;
+        for (int i = 0; i < R6PartCount; i++)
+        {
+            var t = parts[i];
+            if (t == null)
+            {
+                continue;
+            }
+            var parentIndex = System.Array.IndexOf(parts, t.parent);
+            rec.parts.Add(new RobotAssemblyExport.PartInfo
+            {
+                name = PartNames[i],
+                objectName = t.name,
+                path = RobotAssemblyExport.DesignPath(t.gameObject),
+                parent = (t.parent == root) ? "mpx" : (parentIndex >= 0 ? PartNames[parentIndex] : (t.parent != null ? t.parent.name : "")),
+                localPosition = RobotAssemblyExport.Vec3.Of(t.localPosition),
+                localRotation = RobotAssemblyExport.Quat.Of(partInitRot[i]),
+                localEulerAngles = RobotAssemblyExport.Vec3.Of(partInitRot[i].eulerAngles),
+                axis = RobotAssemblyExport.Vec3.Of(partAxis[i]),
+                sign = partSigns[i],
+                delta = PartDeltaText[i],
+            });
+        }
+
+        // 確かめ用の入力：初期・今・受けた範囲の中と各軸の端（範囲が無ければ初期のまわり）
+        var samples = new List<(string, Vector3)> { ("初期の姿勢", InitialTarget), ("今の目標", target) };
+        if (seenMin.x <= seenMax.x)
+        {
+            var mid = (seenMin + seenMax) / 2f;
+            samples.Add(("受けた範囲の中", mid));
+            samples.Add(("X 最小", new Vector3(seenMin.x, mid.y, mid.z)));
+            samples.Add(("X 最大", new Vector3(seenMax.x, mid.y, mid.z)));
+            samples.Add(("Y 最小", new Vector3(mid.x, seenMin.y, mid.z)));
+            samples.Add(("Y 最大", new Vector3(mid.x, seenMax.y, mid.z)));
+            samples.Add(("θ 最小", new Vector3(mid.x, mid.y, seenMin.z)));
+            samples.Add(("θ 最大", new Vector3(mid.x, mid.y, seenMax.z)));
+        }
+        else
+        {
+            var i0 = InitialTarget;
+            samples.Add(("初期 X+50", i0 + new Vector3(50f, 0f, 0f)));
+            samples.Add(("初期 Y+50", i0 + new Vector3(0f, 50f, 0f)));
+            samples.Add(("初期 θ+30", i0 + new Vector3(0f, 0f, 30f * ZScale)));
+        }
+        var keep = target;
+        var headT = HeadObject != null ? HeadObject.transform : (plate != null ? plate.transform : arm2_2.transform);
+        isExporting = true;
+        try
+        {
+            foreach (var (label, input) in samples)
+            {
+                setTarget(input);
+                var chk = new RobotAssemblyExport.CheckInfo
+                {
+                    label = label,
+                    input = RobotAssemblyExport.Vec3.Of(input),
+                    angle = angle.Take(3).ToList(),
+                    headInMpxMm = RobotAssemblyExport.Vec3.Of(root.InverseTransformPoint(headT.position) * 1000f),
+                };
+                foreach (var t in parts)
+                {
+                    chk.localRotations.Add(t != null ? RobotAssemblyExport.Quat.Of(t.localRotation) : null);
+                }
+                rec.checks.Add(chk);
+            }
+        }
+        finally
+        {
+            setTarget(keep);
+            isExporting = false;
+        }
+        return rec;
+    }
+
     /// <summary>
     /// 【調査用】各部品の原点（回転の中心）の位置・初期の角度・Z 軸の向きを、ロボットの基準(mpx)の座標で出す。
     /// 部品の付け方（Z 軸が裏返し等）とアームの長さ（r1/r2 は 200mm 固定）がモデルと合うかを見るため
