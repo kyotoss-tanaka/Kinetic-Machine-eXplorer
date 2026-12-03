@@ -2016,9 +2016,12 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                     var start = prv.RegisterNo;
                     var end = tag.RegisterNo + tag.AllDataCount;
                     var count = end - start;
-                    if (count > rcvMax)
+                    // ユニットタグ（x,y,z の組）はほかのタグとまとめない
+                    // （DataCount が組の数で count と単位が違う。SetDbPointer はまとまりの先頭のタグにしか入れ物を割り当てない）
+                    var hasUnit = (prv.unitTag != null) || (tag.unitTag != null);
+                    if (hasUnit || (count > rcvMax))
                     {
-                        // 一括受信できない
+                        // 一括受信できない・ユニットタグ
                         var clone = (KMXDBSetting)tag.Clone();
                         dctSortedTags[tags.Key].Add(clone);
                         var sort = (KMXDBSetting)tag.Clone();
