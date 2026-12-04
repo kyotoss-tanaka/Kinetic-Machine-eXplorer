@@ -91,6 +91,22 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
     /// </summary>
     private float targetColumnExtra;
     /// <summary>
+    /// Prefab の開始/完了の列の幅
+    /// </summary>
+    private const float BaseTagWidth = 240f;
+    /// <summary>
+    /// 開始/完了の列の幅の上限（これを超えるデバイス/タグは末尾を「…」で省く）
+    /// </summary>
+    private const float MaxTagWidth = 400f;
+    /// <summary>
+    /// 開始/完了の列の文字の右の余白（隣の列の文字とくっついて見にくくならないように）
+    /// </summary>
+    private const float TagColumnMargin = 30f;
+    /// <summary>
+    /// 開始/完了の列を広げた分（2 列の合計。Prefab の幅からの増分）
+    /// </summary>
+    private float tagColumnExtra;
+    /// <summary>
     /// パネル幅に合わせて伸ばす帯（コンボボックス・位置/角度・動作の見出し）
     /// </summary>
     private readonly List<(RectTransform rt, float width)> wideBands = new();
@@ -584,7 +600,7 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
     /// 表の見た目を整える。
     /// ・見出しの帯は「現在/X/Y/Z」の行だけにする（Prefab ではユニット選択の行まで同じ帯に入っていた）
     /// ・見出しと行ラベルは淡い青灰色、値は白
-    /// ・位置/角度の行を1行おきに薄く塗り分ける（動作の行は AdjustTargetColumn で塗り分ける）
+    /// ・位置/角度の行を1行おきに薄く塗り分ける（動作の行は AdjustColumns で塗り分ける）
     /// </summary>
     private void StyleTable()
     {
@@ -617,12 +633,14 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
     }
 
     /// <summary>
-    /// 目標位置名の列の幅を、一番長い名前（見出し含む）に合わせる。
-    /// 広げた分だけ開始/完了の列を右へずらし、帯・行・パネルの幅も広げる
+    /// 目標位置名・開始・完了の列の幅を、一番長い文字（目標位置名は見出し含む）に合わせる。
+    /// 広げた分だけ右の列をずらし、帯・行・パネルの幅も広げる
     /// </summary>
-    private void AdjustTargetColumn()
+    private void AdjustColumns()
     {
         var width = BaseTargetWidth;
+        var startWidth = BaseTagWidth;
+        var endWidth = BaseTagWidth;
         foreach (var info in actUnitInfos)
         {
             if (info.txtTarget != null)
@@ -630,16 +648,33 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
                 info.txtTarget.textWrappingMode = TextWrappingModes.NoWrap;
                 width = Mathf.Max(width, info.txtTarget.preferredWidth + 10f);
             }
+            // デバイス/タグは文字数で切らずに列を広げる（以前は 20 文字で切っており、長いタグが見えなかった）
+            if (info.txtStart != null)
+            {
+                info.txtStart.textWrappingMode = TextWrappingModes.NoWrap;
+                info.txtStart.overflowMode = TextOverflowModes.Ellipsis;
+                startWidth = Mathf.Max(startWidth, info.txtStart.preferredWidth + TagColumnMargin);
+            }
+            if (info.txtEnd != null)
+            {
+                info.txtEnd.textWrappingMode = TextWrappingModes.NoWrap;
+                info.txtEnd.overflowMode = TextOverflowModes.Ellipsis;
+                endWidth = Mathf.Max(endWidth, info.txtEnd.preferredWidth + TagColumnMargin);
+            }
         }
         if (txtTargetTitle != null)
         {
             width = Mathf.Max(width, txtTargetTitle.preferredWidth + 10f);
         }
         width = Mathf.Ceil(Mathf.Min(width, MaxTargetWidth));
+        startWidth = Mathf.Ceil(Mathf.Min(startWidth, MaxTagWidth));
+        endWidth = Mathf.Ceil(Mathf.Min(endWidth, MaxTagWidth));
         targetColumnExtra = width - BaseTargetWidth;
-        var panelWidth = BasePanelWidth + targetColumnExtra;
+        var startExtra = startWidth - BaseTagWidth;
+        tagColumnExtra = startExtra + (endWidth - BaseTagWidth);
+        var panelWidth = BasePanelWidth + targetColumnExtra + tagColumnExtra;
 
-        // 見出し
+        // 見出し（完了は開始の列を広げた分もずらす）
         if (txtTargetTitle != null)
         {
             var rt = txtTargetTitle.rectTransform;
@@ -647,7 +682,8 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
         }
         foreach (var (rt, x) in headerColumns)
         {
-            rt.anchoredPosition = new Vector2(x + targetColumnExtra, rt.anchoredPosition.y);
+            var shift = rt.name == "TxtEndTagTitle" ? targetColumnExtra + startExtra : targetColumnExtra;
+            rt.anchoredPosition = new Vector2(x + shift, rt.anchoredPosition.y);
         }
         // 行（1行おきに薄く塗り分ける）
         for (var i = 0; i < actUnitInfos.Count; i++)
@@ -674,17 +710,19 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
             {
                 var rt = info.txtStart.rectTransform;
                 rt.anchoredPosition = new Vector2(baseStartX + targetColumnExtra, rt.anchoredPosition.y);
+                rt.sizeDelta = new Vector2(startWidth, rt.sizeDelta.y);
             }
             if (info.txtEnd != null)
             {
                 var rt = info.txtEnd.rectTransform;
-                rt.anchoredPosition = new Vector2(baseEndX + targetColumnExtra, rt.anchoredPosition.y);
+                rt.anchoredPosition = new Vector2(baseEndX + targetColumnExtra + startExtra, rt.anchoredPosition.y);
+                rt.sizeDelta = new Vector2(endWidth, rt.sizeDelta.y);
             }
         }
         // 帯とパネル
         foreach (var (rt, baseWidth) in wideBands)
         {
-            rt.sizeDelta = new Vector2(baseWidth + targetColumnExtra, rt.sizeDelta.y);
+            rt.sizeDelta = new Vector2(baseWidth + targetColumnExtra + tagColumnExtra, rt.sizeDelta.y);
         }
         SetPanelSize(new Vector2(panelWidth, PanelSize.y));
     }
@@ -872,7 +910,7 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
         txtAngX.text = parts.transform.localEulerAngles.x.ToString("0.000");
         txtAngY.text = parts.transform.localEulerAngles.y.ToString("0.000");
         txtAngZ.text = parts.transform.localEulerAngles.z.ToString("0.000");
-        actUnitContentsActList.GetComponent<RectTransform>().sizeDelta = new Vector2(BasePanelWidth + targetColumnExtra, 30 * actUnitInfos.Count);
+        actUnitContentsActList.GetComponent<RectTransform>().sizeDelta = new Vector2(BasePanelWidth + targetColumnExtra + tagColumnExtra, 30 * actUnitInfos.Count);
     }
 
     /// <summary>
@@ -968,8 +1006,6 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
                         var endDev = actInfo.tagEnd == null ? "none" : actInfo.tagEnd.Device;
                         var starText = startDev + " / " + act.start;
                         var endText = endDev + " / " + act.end;
-                        starText = starText.Length > 20 ? starText.Substring(0, 18) + ".." : starText;
-                        endText = endText.Length > 20 ? endText.Substring(0, 18) + ".." : endText;
                         // 動作名はタイムチャートのセル内改行を含むことがある（例:「搬送\r\n横移動高さ」）。
                         // 行の高さに収まらず隣の行と重なるため、表示だけ1行にし、はみ出す分は末尾を「…」で省く
                         txtTarget.text = act.endName == "" ? "Pos" + i : act.endName.Replace("\r\n", " ").Replace("\n", " ").Replace("\r", " ");
@@ -1030,7 +1066,6 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
                             GetTagValue(row.devStart, ref row.tagStart);
                             var startDev = row.tagStart == null ? "none" : row.tagStart.Device;
                             startText = startDev + " / " + spd.tag;
-                            startText = startText.Length > 20 ? startText.Substring(0, 18) + ".." : startText;
                         }
                         row.txtTarget.text = Lang.T("速度") + i;
                         row.txtStart.text = startText;
@@ -1137,6 +1172,10 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
         {
             uiLinearInfo.SetActive(false);
         }
+        // 目標位置名・デバイス/タグが見えるよう、一番長い文字に合わせて列の幅を変える
+        // （マニュアル操作の画面はこの幅の右に置くので、先に幅を決める）
+        AdjustColumns();
+        actUnitContentsActList.GetComponent<RectTransform>().sizeDelta = new Vector2(BasePanelWidth + targetColumnExtra + tagColumnExtra, 30 * actUnitInfos.Count);
         // マニュアル操作の画面（ロボット・軸ユニット。段ボールや未選択では閉じる）
         if (manualPanel != null)
         {
@@ -1149,9 +1188,6 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
                 manualPanel.Hide();
             }
         }
-        // 目標位置名が見えるよう、一番長い名前に合わせて列の幅を変える
-        AdjustTargetColumn();
-        actUnitContentsActList.GetComponent<RectTransform>().sizeDelta = new Vector2(BasePanelWidth + targetColumnExtra, 30 * actUnitInfos.Count);
         // モデル選択の条件は「ユニットが選ばれている」ことだけ。
         // ※以前は actUnitInfos / pointsInfos の件数も条件だったが、pointsInfos はリニア機構の
         //   点情報でしか埋まらないため、リニア以外のユニットでは選択処理ごとスキップされていた。
