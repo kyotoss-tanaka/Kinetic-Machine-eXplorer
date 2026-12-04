@@ -76,6 +76,12 @@ public class EmuTimeLink : MonoBehaviour
     /// <summary>画面に出す状態</summary>
     public static string Status { get; private set; } = "Off";
 
+    /// <summary>
+    /// 画面に出す注意（無ければ null）。今は「動いている時計のほうが新しくて入れない」だけ。EmuClockNotice が出す
+    /// </summary>
+    public static string ClockNotice => clockNotice;
+    private static volatile string clockNotice;
+
     /// <summary>共有メモリ（ヘッダ）。clockLock の中で読み書きする</summary>
     private static IntPtr view = IntPtr.Zero;
     private static IntPtr mapHandle = IntPtr.Zero;
@@ -587,6 +593,7 @@ public class EmuTimeLink : MonoBehaviour
                     Close();
                     current = inst;
                     currentClockId = clockId;
+                    ClearNewerClock();
                 }
                 if (inst == 0)
                 {
@@ -596,7 +603,7 @@ public class EmuTimeLink : MonoBehaviour
                 }
                 if (!SourceOpen && !OpenClock(clockId) && !Open(inst))
                 {
-                    Status = $"#{inst} waiting";
+                    Status = (toldNewerVersion != 0) ? $"#{inst} clock too new" : $"#{inst} waiting";
                     Thread.Sleep(500);
                     continue;
                 }
@@ -1053,8 +1060,10 @@ public class EmuTimeLink : MonoBehaviour
         var c = EmuClockConn.TryOpen(inst);
         if (c == null)
         {
+            CheckNewerClock(inst);
             return false;
         }
+        ClearNewerClock();
         lock (clockLock)
         {
             clock = c;
@@ -1067,7 +1076,44 @@ public class EmuTimeLink : MonoBehaviour
     private static bool ClockExists(int inst)
     {
         using var c = EmuClockConn.TryOpen(inst);
+        if (c == null)
+        {
+            CheckNewerClock(inst);
+        }
         return c != null;
+    }
+
+    /// <summary>「時計のほうが新しい」を知らせたバージョン（0＝知らせていない）。同じことを繰り返さない</summary>
+    private static uint toldNewerVersion;
+
+    /// <summary>
+    /// 時計を開けなかった時：動いている時計のほうが新しい（KMX が扱えるバージョンより上）なら、
+    /// その時計は使わず、記録と画面に 1 回はっきり出す（言葉は PLC エミュレータ・MICKS エミュレータとそろえる）。
+    /// 時計が無い・止まった時は注意を消す（また新しい時計が動いたら、もう一度出す）
+    /// </summary>
+    private static void CheckNewerClock(int inst)
+    {
+        var v = EmuClockConn.RunningVersion(inst);
+        if (v <= EmuClockConn.MaxVersion)
+        {
+            ClearNewerClock();
+            return;
+        }
+        if (v == toldNewerVersion)
+        {
+            return;
+        }
+        toldNewerVersion = v;
+        var message = $"動いている時計（時間同期 {inst}）のほうが新しい（バージョン {v}。この KMX はバージョン {EmuClockConn.MaxVersion} まで）ので入れない。" +
+            "KMX を新しくしてください。それまでは時計を使わずに動きます";
+        clockNotice = message;
+        Debug.LogWarning("[EmuTimeLink] " + message);
+    }
+
+    private static void ClearNewerClock()
+    {
+        toldNewerVersion = 0;
+        clockNotice = null;
     }
 
     /// <summary>

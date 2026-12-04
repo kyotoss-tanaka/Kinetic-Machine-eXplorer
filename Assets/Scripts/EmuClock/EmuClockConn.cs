@@ -155,6 +155,33 @@ public sealed unsafe class EmuClockConn : IDisposable
     }
 
     /// <summary>
+    /// 動いている時計 inst の決まりのバージョン（読むだけで開く。席には入らない）。時計がいない・止まっていれば 0。
+    /// TryOpen は MaxVersion より新しい時計を断るので、断った訳（時計のほうが新しい）を知らせるのに使う
+    /// （PLC エミュレータの clock_spawn.h の running_clock_version と同じ）
+    /// </summary>
+    public static uint RunningVersion(int inst)
+    {
+        var m = OpenFileMappingW(FileMapRead, false, $"Local\\EMU_CLOCK_{inst}");
+        if (m == IntPtr.Zero)
+        {
+            return 0;
+        }
+        uint version = 0;
+        var v = MapViewOfFile(m, FileMapRead, 0, 0, (UIntPtr)Size);
+        if (v != IntPtr.Zero)
+        {
+            var b = (byte*)v;
+            if ((*(uint*)(b + OfsMagic) == Magic) && (Volatile.Read(ref *(int*)(b + OfsRunState)) != RunStateStopped))
+            {
+                version = *(uint*)(b + OfsVersion);
+            }
+            UnmapViewOfFile(v);
+        }
+        CloseHandle(m);
+        return version;
+    }
+
+    /// <summary>
     /// 時計のプロセスがまだいて、止まっていないか（新しい時計が表を引き継いだ時は、そちらを見る）
     /// </summary>
     public bool ClockAlive()
@@ -419,6 +446,7 @@ public sealed unsafe class EmuClockConn : IDisposable
     }
 
     private const uint FileMapAllAccess = 0x000F001F;
+    private const uint FileMapRead = 0x0004;
     private const uint EventModifyState = 0x0002;
     private const uint Synchronize = 0x00100000;
     private const uint WaitTimeout = 0x00000102;
@@ -451,6 +479,7 @@ public sealed unsafe class EmuClockConn : IDisposable
     private static extern ulong GetTickCount64();
 #else
     public static EmuClockConn TryOpen(int inst) => null;
+    public static uint RunningVersion(int inst) => 0;
     public bool ClockAlive() => false;
     public uint ClockPid => 0;
     public int Join(int kind, string name, ulong start, ulong startNext) => -1;
