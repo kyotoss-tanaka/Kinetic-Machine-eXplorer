@@ -55,6 +55,9 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         AddEmuSyncRow();
         // 共有の時計の番号の行を時間合わせの下に足す
         AddEmuClockRow();
+        // HMX 用の書き出し（RobotAssembly.json・ExMechTable.json）と、モータの負荷の表の行を足す
+        AddHmxExportRow();
+        AddMotorLoadRow();
 
         base.Awake();
 
@@ -221,6 +224,92 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
     }
 
     /// <summary>
+    /// HMX 用の書き出しのボタン
+    /// </summary>
+    private Button hmxExportButton;
+
+    /// <summary>
+    /// モータの負荷の表を出す・隠すボタン
+    /// </summary>
+    private Button motorLoadButton;
+    private TMP_Text motorLoadText;
+
+    /// <summary>
+    /// 行を 1 つ足す（直前のボタンの下。ラベル＋ボタン）
+    /// </summary>
+    private Button AddButtonRow(Button above, string name, string label, string text, UnityEngine.Events.UnityAction onClick)
+    {
+        if (above == null)
+        {
+            return null;
+        }
+        var lastRt = (RectTransform)above.transform;
+        var contents = lastRt.parent as RectTransform;
+        var rowHeight = lastRt.sizeDelta.y + 6f;
+        var y = lastRt.anchoredPosition.y + 3f - rowHeight;
+        KmxUiStyle.AddText(contents, name + "Label", new Vector2(KmxUiStyle.PanelPadding, y), new Vector2(105f, rowHeight), label, TextAlignmentOptions.MidlineLeft);
+        var btn = KmxUiStyle.AddButton(contents, "Btn" + name, new Vector2(115f, y - 3f), new Vector2(lastRt.sizeDelta.x, rowHeight - 6f), text, onClick);
+        if (contents != null)
+        {
+            contents.sizeDelta += new Vector2(0f, rowHeight);
+        }
+        ((RectTransform)transform).sizeDelta += new Vector2(0f, rowHeight);
+        return btn;
+    }
+
+    /// <summary>
+    /// HMX 用の書き出しの行を足す（ロボットの組み立ての値を Datas/RobotAssembly.json に、拡張機構の動きの表を Datas/ExMechTable.json に）
+    /// </summary>
+    private void AddHmxExportRow()
+    {
+        hmxExportButton = AddButtonRow(emuClockButton, "HmxExport", "HMX Export", "Export", () =>
+        {
+            RobotAssemblyExport.Export();
+            ExMechTableExport.Export();
+            // 書き出したことが分かるよう、時刻を出す（中身は Player.log と Datas の 2 つのファイル）
+            var text = hmxExportButton?.GetComponentInChildren<TMP_Text>(true);
+            if (text != null)
+            {
+                text.text = $"Exported {DateTime.Now:HH:mm:ss}";
+            }
+        });
+    }
+
+    /// <summary>
+    /// モータの負荷の表（サーボの回転数・トルク・推定負荷率）を出す・隠す行を足す
+    /// </summary>
+    private void AddMotorLoadRow()
+    {
+        motorLoadButton = AddButtonRow(hmxExportButton ?? emuClockButton, "MotorLoad", "Motor Load", MotorLoadLabel(), () =>
+        {
+            MotorLoadMonitor.TableVisible = !MotorLoadMonitor.TableVisible;
+            RenewMotorLoadButton();
+        });
+        motorLoadText = motorLoadButton?.GetComponentInChildren<TMP_Text>(true);
+    }
+
+    private static string MotorLoadLabel() => MotorLoadMonitor.TableVisible ? "Hide" : "Show";
+
+    /// <summary>
+    /// モータの負荷の表のボタンの文字と色を今の状態にする（表の側で閉じた時も合わせる）
+    /// </summary>
+    private void RenewMotorLoadButton()
+    {
+        if (motorLoadButton == null)
+        {
+            return;
+        }
+        if (motorLoadText != null)
+        {
+            motorLoadText.text = MotorLoadLabel();
+        }
+        if (motorLoadButton.targetGraphic is UnityEngine.UI.Image img)
+        {
+            img.color = MotorLoadMonitor.TableVisible ? KmxUiStyle.ButtonActive : KmxUiStyle.Button;
+        }
+    }
+
+    /// <summary>
     /// 時計の番号のボタンの文字（Auto は今の番号を括弧で。例「Auto (#1)」「#2」）
     /// </summary>
     private static string EmuClockLabel()
@@ -348,6 +437,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
             timeText.text = "(" + Avg(times).ToString("0") + "msec)";
             RenewEmuSyncButton();
             RenewEmuClockButton();
+            RenewMotorLoadButton();
         }
     }
 

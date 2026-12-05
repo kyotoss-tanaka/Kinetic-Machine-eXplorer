@@ -106,6 +106,14 @@ public class MotionInternal : AxisMotionBase
         /// </summary>
         public float maxSpd;
         /// <summary>
+        /// 始まりの速度 [/ms]（前の動作が減速 0 で、その速度を保ったまま続けて入った時。ふつうは 0）
+        /// </summary>
+        public float startSpeed;
+        /// <summary>
+        /// 終わりの速度 [/ms]（減速 0 の台形は最高速度のまま終わる。続く連続動作はこの速度から始める。ふつうは 0）
+        /// </summary>
+        public float endSpeed;
+        /// <summary>
         /// 動作波形
         /// </summary>
         public List<float> actCurve = new List<float>();
@@ -144,10 +152,32 @@ public class MotionInternal : AxisMotionBase
             return false;
         }
         /// <summary>
+        /// 変形正弦（MS）曲線の変位（T＝経過÷動作時間 0〜1 → 0〜1）。カム曲線の一つで、加速度が滑らかに変わる。
+        /// 無次元の最大速度 1.76・最大加速度 5.53
+        /// </summary>
+        public static float ModifiedSine(float t)
+        {
+            t = Mathf.Clamp01(t);
+            const float pi = Mathf.PI;
+            var k = 1f / (4f + pi);
+            if (t <= 0.125f)
+            {
+                return k * (pi * t - 0.25f * Mathf.Sin(4f * pi * t));
+            }
+            if (t <= 0.875f)
+            {
+                return k * (2f + pi * t - 2.25f * Mathf.Sin(pi / 3f + 4f * pi * t / 3f));
+            }
+            return k * (4f + pi * t - 0.25f * Mathf.Sin(4f * pi * t));
+        }
+
+        /// <summary>
         /// カーブ作成
         /// </summary>
-        public void CreateCurve(UnitAction action, Vector3 pos, float st, ActionIo actionIo)
+        public void CreateCurve(UnitAction action, Vector3 pos, float st, ActionIo actionIo, float v0 = 0f, bool timeMode = true)
         {
+            startSpeed = 0f;
+            endSpeed = 0f;
             this.st = st;
             this.actionIo = actionIo;
             startPos = pos;
@@ -172,6 +202,27 @@ public class MotionInternal : AxisMotionBase
             float maxV_Msec_Double = 2 * maxSpd;
             float beforMMoveT = totalTime - 1;
 
+            if (action.curve == 1)
+            {
+                // MS（変形正弦）：加速・減速を変形正弦の形にした台形（直動ユニット原動計算シートの速度パターンと同じ）
+                if ((stroke > 0) && CreateRampCurve(action, st, v0, timeMode, true))
+                {
+                    return;
+                }
+                // 加速・減速がどちらも 0 などで作れない時は、動作時間の中を 1 本の変形正弦曲線で動かす
+                for (int elapsedT = 0; elapsedT < totalTime; elapsedT++)
+                {
+                    actCurve.Add((stroke == 0) ? 0 : Mathf.Round(st * ModifiedSine(elapsedT / totalTime) * 100000f) / 100000f);
+                }
+                return;
+            }
+
+            // 前の動作の速度を保ったまま始める
+            if ((v0 > 0f) && (stroke > 0) && CreateRampCurve(action, st, v0, timeMode, false))
+            {
+                return;
+            }
+
             for (int elapsedT = 0; elapsedT < totalTime; elapsedT++)
             {
                 if (stroke == 0)
@@ -184,7 +235,8 @@ public class MotionInternal : AxisMotionBase
                     // tは台形左側の三角形内
                     if (elapsedT <= aclTime)
                     {
-                        move = (acc_Msec * elapsedT * elapsedT) / 2f;
+                        // 加速時間 0（加速度が無限大）の 0 ms 目は ∞×0＝NaN になるので 0
+                        move = (elapsedT == 0) ? 0f : (acc_Msec * elapsedT * elapsedT) / 2f;
                         move = Mathf.Round(move * (st / stroke) * 100000f) / 100000f;
                     }
                     // 台形左側の三角形 + tは台形真ん中の四角形内
@@ -207,6 +259,133 @@ public class MotionInternal : AxisMotionBase
                     actCurve.Add(move);
                 }
             }
+            // 減速 0 の台形は最高速度のまま終わる
+            if ((stroke > 0) && (dclTime <= 0f) && (maxSpd > 0f) && !float.IsInfinity(maxSpd))
+            {
+                endSpeed = maxSpd;
+            }
+        }
+
+        /// <summary>
+        /// MS の加速の部分で進む距離の割合（加速時間 × 速度の増分 に対して）。変形正弦の前半の平均速度 ÷ 最高速度 ＝ (4＋π)/(4π)
+        /// </summary>
+        private const float MsRampArea = (4f + Mathf.PI) / (4f * Mathf.PI);
+
+        /// <summary>
+        /// 加速の部分の形（τ＝加速の中の経過 0〜1 → 進む距離 ÷ (加速時間 × 速度の増分)）。
+        /// 直線（台形）は τ²/2、MS は変形正弦の前半（MS 全体の 0〜1/2）を伸ばした物。τ＝1 で直線は 1/2、MS は MsRampArea
+        /// </summary>
+        private static float RampArea(float tau, bool ms)
+        {
+            tau = Mathf.Clamp01(tau);
+            return ms ? 2f * MsRampArea * ModifiedSine(tau / 2f) : tau * tau / 2f;
+        }
+
+        /// <summary>
+        /// 加速・減速の部分を直線（台形）か変形正弦（MS）の形にして、始まりの速度 v0 [/ms] から動く曲線を作る。
+        /// 加速は v0 から最高速度 vm まで（vm が v0 より小さければ減速）、等速のあと、減速は vm から 0 まで（減速 0 なら vm のまま終わり、続く連続動作がその速度から始まる）。
+        /// c＝加速の部分の距離の割合（台形 1/2、MS (4＋π)/(4π)）、e＝1−c として
+        /// 時間設定：加速・減速時間はそのまま、vm = (S − v0·ta·e) ÷ (T − (ta＋td)·e)。
+        /// 加速度設定：加速度は最大の値（MS は平均の π/2 倍）として ta＝(vm−v0)·p/A・td＝vm·p/D（台形 p＝1、MS p＝π/2）、
+        /// e(iA＋iD)·vm² − (T＋2e·v0·iA)·vm ＋ (S＋e·v0²·iA) = 0 の小さい方の解。作れなければ false
+        /// </summary>
+        private bool CreateRampCurve(UnitAction action, float st, float v0, bool timeMode, bool ms)
+        {
+            var S = Math.Abs(st);
+            var T = totalTime;
+            if ((T <= 1f) || (S <= 0f))
+            {
+                return false;
+            }
+            v0 = Math.Max(0f, v0);
+            var c = ms ? MsRampArea : 0.5f;
+            var e = 1f - c;
+            float ta, td, vm;
+            if (timeMode)
+            {
+                ta = Math.Max(0f, aclTime);
+                td = Math.Max(0f, dclTime);
+                if (ms && (ta <= 0f) && (td <= 0f))
+                {
+                    return false;
+                }
+                var den = T - (ta + td) * e;
+                if (den <= 0f)
+                {
+                    return false;
+                }
+                vm = (S - v0 * ta * e) / den;
+            }
+            else
+            {
+                var pk = ms ? Mathf.PI / 2f : 1f;
+                var A = action.aclVal / Million;   // [/ms²]
+                var D = action.dclVal / Million;
+                var iA = (A > 0f && !float.IsInfinity(A)) ? pk / A : 0f;
+                var iD = (D > 0f && !float.IsInfinity(D)) ? pk / D : 0f;
+                if (ms && (iA <= 0f) && (iD <= 0f))
+                {
+                    return false;
+                }
+                var qa = e * (iA + iD);
+                var qb = -(T + 2f * e * v0 * iA);
+                var qc = S + e * v0 * v0 * iA;
+                if (qa <= 1e-12f)
+                {
+                    vm = -qc / qb;
+                }
+                else
+                {
+                    var disc = qb * qb - 4f * qa * qc;
+                    if (disc < 0f)
+                    {
+                        return false;
+                    }
+                    vm = (-qb - (float)Math.Sqrt(disc)) / (2f * qa);
+                }
+                ta = Math.Abs(vm - v0) * iA;
+                td = vm * iD;
+            }
+            if (float.IsNaN(vm) || float.IsInfinity(vm) || (vm <= 0f) || (ta + td > T + 0.5f))
+            {
+                return false;
+            }
+            var sign = (st < 0f) ? -1f : 1f;
+            var xa = v0 * ta + (vm - v0) * ta * c;           // 加速の終わりまでの距離
+            var tb = T - td;                                   // 減速の始まり
+            var xb = xa + vm * (tb - ta);                      // 減速の始まりまでの距離
+            var last = (int)Math.Ceiling(T) - 1;
+            for (int t = 0; t <= last; t++)
+            {
+                float x;
+                if ((t == last) && (td > 0f))
+                {
+                    // 終点
+                    actCurve.Add(Mathf.Round(st * 100000f) / 100000f);
+                    continue;
+                }
+                if (t <= ta)
+                {
+                    x = (ta > 0f) ? v0 * t + (vm - v0) * ta * RampArea(t / ta, ms) : vm * t;
+                }
+                else if (t <= tb)
+                {
+                    x = xa + vm * (t - ta);
+                }
+                else
+                {
+                    // 減速は加速の形を時間で裏返した物
+                    var u = t - tb;
+                    x = xb + vm * td * (c - RampArea(1f - u / td, ms));
+                }
+                actCurve.Add(Mathf.Round(sign * x * 100000f) / 100000f);
+            }
+            startSpeed = v0;
+            maxSpd = vm;
+            aclTime = ta;
+            dclTime = td;
+            endSpeed = (td <= 0f) ? vm : 0f;
+            return true;
         }
     }
 
@@ -440,20 +619,241 @@ public class MotionInternal : AxisMotionBase
     {
         get
         {
-            if ((moveDir == Vector3.right) || (moveDir == Vector3.left))
-            {
-                return innerPosition.x;
-            }
-            else if ((moveDir == Vector3.up) || (moveDir == Vector3.down))
-            {
-                return innerPosition.y;
-            }
-            else 
-            {
-                return innerPosition.z;
-            }
+            return ValueOf(innerPosition);
         }
     }
+
+    #region モータの負荷の計算用（1 サイクル分を 1 ms 刻みで作る。実際の動作には触らない）
+    /// <summary>
+    /// 位置（innerPosition と同じ表し方）のうち、動く向きの成分（nowValue と同じ）
+    /// </summary>
+    public float ValueOf(Vector3 position)
+    {
+        if ((moveDir == Vector3.right) || (moveDir == Vector3.left))
+        {
+            return position.x;
+        }
+        else if ((moveDir == Vector3.up) || (moveDir == Vector3.down))
+        {
+            return position.y;
+        }
+        return position.z;
+    }
+
+    /// <summary>
+    /// 動作設定どおりに動いたとして、1 サイクル分の位置（innerPosition と同じ表し方）を 1 ms 刻みで作る。
+    /// 各動作は開始時刻 trg で始まり、前の動作が終わっていなければ終わってから始める（ComInner と同じ決まり）。
+    /// 動きは Generate_ST_Curve・Tick と同じ作り方。周期的な動きなので 2 サイクル分作り、2 サイクル目を返す。
+    /// 実際の動作の状態は変えない。回り続ける軸・バケット・拡張機構のモード変更・動作の無いユニットは作らない（false）
+    /// </summary>
+    public bool TryBuildCycle(out Vector3[] positions, out int cycleMs)
+    {
+        positions = null;
+        cycleMs = 0;
+        var setting = unitSetting?.actionSetting;
+        if ((setting == null) || (setting.actions == null) || (setting.actions.Count == 0) || (actionIos == null) || (actionIos.Count != setting.actions.Count)
+            || isLoopAxis || isBacket || isBacketLogic || exModeChange || (moveObject == null))
+        {
+            return false;
+        }
+        var actions = setting.actions;
+        cycleMs = setting.cycle;
+        if (cycleMs <= 0)
+        {
+            foreach (var a in actions)
+            {
+                cycleMs = Math.Max(cycleMs, a.trg + (int)Math.Round((a.time + a.stop) * Thousand));
+            }
+        }
+        if (cycleMs <= 0)
+        {
+            return false;
+        }
+        var inner = innerPosition;
+        var moving = false;
+        List<float> curve = null;
+        Vector3 cStart = Vector3.zero, cTarget = Vector3.zero;
+        long startT = 0;
+        var pending = new Queue<int>();
+        positions = new Vector3[cycleMs];
+        for (long t = 0; t < 2L * cycleMs; t++)
+        {
+            var inCycle = (int)(t % cycleMs);
+            for (var i = 0; i < actions.Count; i++)
+            {
+                // 連続動作は前の動作に続けて動く（開始 IO は出ない）
+                if (!actions[i].isContinue && (((actions[i].trg % cycleMs) + cycleMs) % cycleMs == inCycle))
+                {
+                    pending.Enqueue(i);
+                }
+            }
+            if (!moving)
+            {
+                while (pending.Count > 0)
+                {
+                    var i = pending.Dequeue();
+                    if (SimChain(i, inner, out curve, out cStart, out cTarget))
+                    {
+                        moving = true;
+                        startT = t;
+                        break;
+                    }
+                }
+            }
+            if (moving)
+            {
+                var el = t - startT;
+                if (el >= curve.Count - 1)
+                {
+                    inner = isRotate ? cTarget * Thousand : cTarget;
+                    moving = false;
+                }
+                else
+                {
+                    var pos = curve[(int)el];
+                    inner = isRotate ? cStart * Thousand + pos * moveDir : cStart + pos * moveDir / Thousand;
+                }
+            }
+            if (t >= cycleMs)
+            {
+                positions[t - cycleMs] = inner;
+            }
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Generate_ST_Curve と同じ作り方で、index の動作（と続く連続動作）の曲線を作る（実際の動作の状態は変えない）
+    /// </summary>
+    private bool SimChain(int index, Vector3 inner, out List<float> curve, out Vector3 startPos, out Vector3 targetPos)
+    {
+        curve = new List<float>();
+        startPos = Vector3.zero;
+        targetPos = Vector3.zero;
+        var actions = unitSetting.actionSetting.actions;
+        var n = actionIos.Count;
+        var timeMode = unitSetting.actionSetting.acl == 1;
+        float prevEndSpeed = 0f, prevSign = 0f, chainEnd = 0f;
+        for (var i = 0; i < n; i++)
+        {
+            var nowIndex = (index + i) % n;
+            var nextIndex = (index + i + 1) % n;
+            var action = actions[nowIndex];
+            float st;
+            Vector3 segStart;
+            if (i == 0)
+            {
+                targetPos = action.targetPos;
+                if (isRotate)
+                {
+                    segStart = inner / Thousand;
+                    var prvIndex = (index + n - 1) % n;
+                    var diff = (segStart - actions[prvIndex].targetPos) * Thousand;
+                    if ((int)Math.Round(diff.x + diff.y + diff.z) % 360 == 0)
+                    {
+                        segStart = actions[prvIndex].targetPos;
+                    }
+                }
+                else
+                {
+                    segStart = inner;
+                }
+                st = Vector3.Distance(targetPos, segStart) * Thousand;
+                if (isRotate)
+                {
+                    st = (int)Math.Round(st) % 360;
+                }
+                startPos = segStart;
+            }
+            else
+            {
+                segStart = targetPos;
+                targetPos = action.targetPos;
+                st = Vector3.Distance(targetPos, segStart) * Thousand;
+            }
+            if (st <= 0.001)
+            {
+                return false;
+            }
+            var direction = (action.targetPos - segStart).normalized;
+            if (direction.x + direction.y + direction.z < 0)
+            {
+                st = -st;
+            }
+            // 前の動作が減速 0 で、止まらずに同じ向きへ続く時は、その速度を保ったまま始める
+            var hold = HoldSpeed(i, prevEndSpeed, prevSign, st, action);
+            var c = new ActionCurveInfo();
+            c.CreateCurve(action, segStart, st, actionIos[nowIndex], hold, timeMode);
+            if (i == 0)
+            {
+                curve.AddRange(c.actCurve);
+                chainEnd = st;
+            }
+            else
+            {
+                // 速度を保つ時は、前の動作の正確な終点から続ける（減速 0 の最後の点は終点の 1 ms 手前の位置）
+                var endPoint = (hold > 0f) ? chainEnd : curve[curve.Count - 1];
+                chainEnd = endPoint + st;
+                for (var j = 0; j < action.stop * Thousand; j++)
+                {
+                    curve.Add(endPoint);
+                }
+                foreach (var tmp in c.actCurve)
+                {
+                    curve.Add(tmp + endPoint);
+                }
+            }
+            prevEndSpeed = c.endSpeed;
+            prevSign = Math.Sign(st);
+            if (!actions[nextIndex].isContinue)
+            {
+                break;
+            }
+        }
+        return curve.Count > 0;
+    }
+
+    /// <summary>
+    /// 連続動作で、前の動作の終わりの速度を保って始めるか（保つならその速度 [/ms]、保たないなら 0）。
+    /// 前が減速 0（台形・MS）で、間に止まる時間が無く、同じ向きへ動く時だけ保つ（向きが変わる時は一度止まる）
+    /// </summary>
+    private static float HoldSpeed(int chainIndex, float prevEndSpeed, float prevSign, float st, UnitAction action)
+    {
+        if ((chainIndex == 0) || (prevEndSpeed <= 0f) || (action.stop > 0) || (st == 0f) || (Math.Sign(st) != (int)prevSign))
+        {
+            return 0f;
+        }
+        return prevEndSpeed;
+    }
+
+    /// <summary>
+    /// 作った位置を見た目に仮に当てる（計算のため。終わったら RestorePose で戻す）
+    /// </summary>
+    public void PoseAt(Vector3 position)
+    {
+        if (moveObject == null)
+        {
+            return;
+        }
+        if (isRotate)
+        {
+            moveObject.transform.localEulerAngles = position;
+        }
+        else
+        {
+            moveObject.transform.localPosition = position;
+        }
+        ApplyChuckChildren(position);
+    }
+
+    /// <summary>
+    /// 仮に当てた位置を、今の見た目の位置に戻す
+    /// </summary>
+    public void RestorePose()
+    {
+        PoseAt(appliedPosition);
+    }
+    #endregion
 
     /// 開始処理
     /// </summary>
@@ -560,9 +960,20 @@ public class MotionInternal : AxisMotionBase
             // 基本動作設定
             if (unitSetting.actionSetting.acl == 1)
             {
-                // 時間設定
-                action.aclTime = action.acl * Thousand;
-                action.dclTime = action.dcl * Thousand;
+                // 時間設定（KMXTool のタイムチャート設定の表は msec。以前は秒として ×1000 しており、
+                // 100（ms）が 100 秒になって台形が途中までしか進まず、動作の終わりで目標位置へ飛んでいた）
+                action.aclTime = Math.Max(0f, action.acl);
+                action.dclTime = Math.Max(0f, action.dcl);
+                var moveMs = action.time * Thousand;
+                if ((moveMs > 0) && (action.aclTime + action.dclTime > moveMs))
+                {
+                    // 加速＋減速が動作時間より長いと台形にならない（終わりで位置が飛ぶ）ので、比を保って動作時間に収める
+                    var k = moveMs / (action.aclTime + action.dclTime);
+                    UnityEngine.Debug.LogWarning($"[動作] {unitSetting.name}「{action.startName}→{action.endName}」: 加速 {action.acl}ms＋減速 {action.dcl}ms が動作時間 {moveMs:0}ms より長いため、" +
+                        $"加速 {action.aclTime * k:0}ms・減速 {action.dclTime * k:0}ms で動かします");
+                    action.aclTime *= k;
+                    action.dclTime *= k;
+                }
                 // 最大速度を計算して最大速度リストに加える
                 action.velocity = Math.Abs((2 * action.stroke) / (2 * action.time * Thousand - action.aclTime - action.dclTime)) * Thousand;
 
@@ -609,9 +1020,9 @@ public class MotionInternal : AxisMotionBase
                 {
                     // 実数解
                     action.velocity = CommonFunction.QuadraticFormula_Real(discriminant, a, b, c);
-                    // 加減速時間を計算して動作設定に格納する
-                    action.aclTime = action.velocity / action.aclVal * Thousand;
-                    action.dclTime = action.velocity / action.dclVal * Thousand;
+                    // 加減速時間を計算して動作設定に格納する（0 の側は加減速なし＝時間 0。v/0＝∞ にしない）
+                    action.aclTime = (action.aclVal > 0) ? action.velocity / action.aclVal * Thousand : 0f;
+                    action.dclTime = (action.dclVal > 0) ? action.velocity / action.dclVal * Thousand : 0f;
                 }
                 else
                 {
@@ -1272,6 +1683,8 @@ public class MotionInternal : AxisMotionBase
         float st = 0;
         var startPos = Vector3.zero;
         var targetPos = Vector3.zero;
+        var timeMode = unitSetting.actionSetting.acl == 1;
+        float prevEndSpeed = 0f, prevSign = 0f, chainEnd = 0f;
         for(var i = 0; i < actionIos.Count; i++)
         {
             var nowIndex = (index + i) % actionIos.Count;
@@ -1346,12 +1759,14 @@ public class MotionInternal : AxisMotionBase
                 // 逆転
                 st = -st;
             }
-            var curve = actionCurveInfos.Find(d => d.startPos == startPos && d.targetPos == targetPos);
+            // 前の動作が減速 0 で、止まらずに同じ向きへ続く時は、その速度を保ったまま始める
+            var hold = HoldSpeed(i, prevEndSpeed, prevSign, st, action);
+            var curve = actionCurveInfos.Find(d => d.startPos == startPos && d.targetPos == targetPos && d.startSpeed == hold);
             if (curve == null)
             {
                 // 波形作成
                 curve = new ActionCurveInfo();
-                curve.CreateCurve(action, startPos, st, actionIo);
+                curve.CreateCurve(action, startPos, st, actionIo, hold, timeMode);
                 actionCurveInfos.Add(curve);
             }
             if (i == 0)
@@ -1362,10 +1777,13 @@ public class MotionInternal : AxisMotionBase
                 actionCurve.offset = exModeChange ? 0 : action.offset;
                 actionCurve.actCurve.Clear();
                 actionCurve.actCurve.AddRange(curve.actCurve);
+                chainEnd = st;
             }
             else
             {
-                var endPoint = actionCurve.actCurve[actionCurve.actCurve.Count - 1];
+                // 速度を保つ時は、前の動作の正確な終点から続ける（減速 0 の最後の点は終点の 1 ms 手前の位置）
+                var endPoint = (hold > 0f) ? chainEnd : actionCurve.actCurve[actionCurve.actCurve.Count - 1];
+                chainEnd = endPoint + st;
                 // 停止時間分追加
                 for(var j = 0; j < action.stop * Thousand; j++)
                 {
@@ -1381,6 +1799,8 @@ public class MotionInternal : AxisMotionBase
             // ※未設定(0)のままだと完了フレームで pos=0 が返り、バケット軸は最終サンプル〜終端の移動量を毎サイクル取りこぼして徐々にずれる
             actionCurve.st = actionCurve.actCurve[actionCurve.actCurve.Count - 1];
             actionCurve.targetPos = targetPos;
+            prevEndSpeed = curve.endSpeed;
+            prevSign = Math.Sign(st);
             if (!unitSetting.actionSetting.actions[nextIndex].isContinue)
             {
                 break;

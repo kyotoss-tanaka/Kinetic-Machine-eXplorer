@@ -244,6 +244,21 @@ public class Kinematics3D : KinematicsBase
     }
 
     /// <summary>
+    /// 今の目標（mm。モータの負荷の計算で、仮に動かした後に戻すのに使う）
+    /// </summary>
+    public Vector3 CurrentTarget => target;
+
+    /// <summary>
+    /// 目標を時間割の軸（MotionInternal の nowValue × 1000 → X・Y・Z）から受けているか
+    /// </summary>
+    public bool UsesTimeChartAxes => (robo != null) && robo.isTm && (tmActs != null) && (tmActs.Count >= 3);
+
+    /// <summary>
+    /// 目標を受けている時間割の軸（X・Y・Z。無い軸は null）
+    /// </summary>
+    public IReadOnlyList<MotionInternal> TimeChartAxes => tmActs;
+
+    /// <summary>
     /// 使用しているタグを取得する
     /// </summary>
     /// <returns></returns>

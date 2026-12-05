@@ -580,6 +580,10 @@ namespace Parameters
         /// </summary>
         public float stop { get; set; }
         /// <summary>
+        /// 加速曲線（0：台形＝加速度・加速時間で決める、1：MS＝変形正弦。MS は動作時間だけで決まる）
+        /// </summary>
+        public int curve { get; set; }
+        /// <summary>
         /// 目標座標
         /// </summary>
         [JsonIgnore]

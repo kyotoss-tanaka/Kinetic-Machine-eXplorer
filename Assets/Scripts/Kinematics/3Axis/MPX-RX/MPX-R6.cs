@@ -3,8 +3,62 @@ using System.Linq;
 using System.Text.Json;
 using UnityEngine;
 
-public class MPX_R6 : MPX_RX
+public class MPX_R6 : MPX_RX, IJointProbe
 {
+    #region モータの負荷の計算用（IJointProbe）
+    // 関節＝逆解の角度 a0（アーム1）・a1（アーム2）・a2（プレート）。減速機の出力側の角度（度）
+    private static readonly string[] JointNames = { "a0 アーム1", "a1 アーム2", "a2 プレート" };
+
+    public int JointCount => (isAssembled && (angle != null) && (angle.Count >= 3)) ? 3 : 0;
+
+    public string JointName(int j) => ((j >= 0) && (j < JointNames.Length)) ? JointNames[j] : $"a{j}";
+
+    public bool IsRotary(int j) => true;
+
+    public float GetJoint(int j) => ((angle != null) && (j >= 0) && (j < angle.Count)) ? angle[j] : 0f;
+
+    public void PoseJoints(float[] q)
+    {
+        if (!isAssembled || (q == null) || (q.Length < 3))
+        {
+            return;
+        }
+        ApplyAngles(q[0], q[1], q[2], partSigns);
+    }
+
+    public Transform JointPart(int j)
+    {
+        return j switch
+        {
+            0 => arm1_1 != null ? arm1_1.transform : null,
+            1 => arm2_1 != null ? arm2_1.transform : null,
+            2 => plate != null ? plate.transform : null,
+            _ => null,
+        };
+    }
+
+    public IEnumerable<Transform> MovingParts
+    {
+        get
+        {
+            if (parts != null)
+            {
+                foreach (var p in parts)
+                {
+                    if (p != null)
+                    {
+                        yield return p;
+                    }
+                }
+            }
+            if (HeadObject != null)
+            {
+                yield return HeadObject.transform;
+            }
+        }
+    }
+    #endregion
+
     #region 変数
     protected GameObject arm1_1;
     protected GameObject arm1_2;

@@ -1,0 +1,2448 @@
+﻿using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Text;
+using Parameters;
+using TMPro;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.UI;
+using PixyzMetadata = UnityEngine.Pixyz.UnitySDK.Components.Metadata;
+
+/// <summary>
+/// サーボの軸ごとに、モータの回転数・トルク・推定負荷率を KMX の動きから出す（Ctrl+Shift+T で表）。
+///
+/// - 動く部分の質量・重心・慣性：CAD 部品の Metadata（KSSSW質量 g・KSSSW重心 mm・KSSSW慣性モーメント g·mm²）。
+///   ユニットの動作オブジェクトの下を見て、質量のある節はその値を使い（下は見ない）、無い節は下を合計する。
+///   質量のある組立から別の所へ移された部品（子ユニットなど）は、二重に数えないよう引く。
+/// - モータ・減速機・プーリ・ねじ：CAD の購入品（KSS購入品品名・型式）。ユニットの元の CAD の親を 3 段上までたどり、
+///   最初にサーボモータが見つかった組立の部品を使う。自分やほかのユニットの動く部分の中の部品は除く（親ユニットの中は使う）。
+///   モータが何台もあるなど、どれか決められない軸は表に出さず、理由をログに出す。
+/// - 計算：ユニットの位置（直動 m・回転 rad）を FixedUpdate ごとに動作と同じ時計（SimClock）の時刻つきで取り、
+///   7 点に 2 次式を当てはめて速度・加速度にする（FixedUpdate はまとめて呼ばれることがあり、間隔は一定ではない）。
+///   直動：F = M (a − g)·u、回転：τ = I_軸 α − Σ (r × m g)·k。モータ：T = F·k/η（回生は ×η）＋ J_m α_m、k＝出力の 1 rad あたりの送り。
+///   ロボット（IJointProbe）は関節を少し動かしてヤコビアンを測り、仮想仕事で関節ごとに出す。
+///   摩擦・外力は入れていない。減速機の慣性は Datas/ReducerSpecs.json にある型式だけ入れる。
+/// - 値と波形はユニットのサイクル時間ごとの 1 サイクル分（拡張機構は次の段階）。
+/// </summary>
+[DefaultExecutionOrder(10000)]   // 各ユニット・ロボットが FixedUpdate で位置を決めた後に読む
+public class MotorLoadMonitor : MonoBehaviour
+{
+    private const string PropMass = "KSSSW質量";
+    private static readonly string[] PropCog = { "KSSSW重心X", "KSSSW重心Y", "KSSSW重心Z" };
+    private static readonly string[] PropInertia =
+    {
+        "KSSSW慣性モーメントXX", "KSSSW慣性モーメントXY", "KSSSW慣性モーメントYY",
+        "KSSSW慣性モーメントYZ", "KSSSW慣性モーメントZX", "KSSSW慣性モーメントZZ",
+    };
+    private const string PropBuyName = "KSS購入品品名";
+    private const string PropBuyCode = "KSS購入品型式";
+
+    /// <summary>モータを探す段数（ユニットの元の親から上へ）</summary>
+    private const int SearchLevels = 3;
+
+    /// <summary>速度・加速度を出す点数（2 次式の当てはめ・7 点）</summary>
+    private const int Window = 7;
+
+    private static MotorLoadMonitor instance;
+
+    /// <summary>動く部分のかたまり（質量のある 1 つの節）</summary>
+    private class Blob
+    {
+        public Transform node;
+        /// <summary>質量 [kg]</summary>
+        public float mass;
+        /// <summary>重心（部品の CAD 座標）[m]</summary>
+        public Vector3 cogCad;
+        /// <summary>重心まわりの慣性 XX,XY,YY,YZ,ZX,ZZ（部品の CAD 座標）[kg·m²]</summary>
+        public float[] inertia;
+        /// <summary>+1＝足す、−1＝別の所へ移された分を引く</summary>
+        public float sign = 1;
+    }
+
+    /// <summary>1 本のサーボの軸</summary>
+    private class Track
+    {
+        public UnitSetting unit;
+        public string name;
+        public bool rotary;
+        public Transform move;
+        public Vector3 axisLocal;
+        public Quaternion rot0;
+        public float prevAngle;
+        public float angleSum;
+
+        public string motorCode;
+        public DriveCatalog.MotorSpec motor;
+        public float ratio = 1;
+        public float leadMm;
+        /// <summary>減速機の慣性（モータ軸換算 [kg·m²]。表に無ければ 0）</summary>
+        public float reducerInertia;
+        public string reducerCode;
+        /// <summary>減速機の表の値（無ければ null）</summary>
+        public DriveCatalog.ReducerSpec reducer;
+        /// <summary>減速機の効率（摩擦トルクに使う。減速機なしは 1、表に無ければ 0.9）</summary>
+        public float reducerEta = 1f;
+        /// <summary>送りの効率（ボールねじ 0.9・台形ねじ 0.4。ベルトとプーリは計算シートと同じく 1）</summary>
+        public float feedEta = 1f;
+        /// <summary>回転部の慣性（減速機の出力軸と同じ速さで回るプーリ・ねじの軸など。出力軸まわり [kg·m²]。計算シートの「回転部慣性モーメント」）</summary>
+        public float jRotOut;
+        /// <summary>回転部の説明（ログ用）</summary>
+        public string rotNote;
+        /// <summary>回転数の上限（モータの最高と減速機の最大入力の小さい方）</summary>
+        public float speedLimit;
+        /// <summary>ピークトルクの許容（定格の何倍か。min(3, 減速機の瞬間最大÷減速比, モータ最大)。判定はこの 70%）</summary>
+        public float peakLimitRatio;
+        /// <summary>伝達機構の説明（型式つき。ログ用）</summary>
+        public string drive;
+        /// <summary>送り機構の短い説明（表用。プーリ 30T 300mm/rev・ボールねじ リード 10mm・直結）</summary>
+        public string feed = "直結";
+        /// <summary>ロボットの関節の時、そのロボット（関節の計算はロボットごとにまとめて行う）</summary>
+        public RobotGroup robot;
+        public int joint = -1;
+        /// <summary>内部動作（動作設定から 1 サイクル分を 1 ms 刻みで作る元）</summary>
+        public MotionInternal motion;
+        /// <summary>動作設定から 1 ms 刻みで作った 1 サイクルの値を持っている（動かした時の値は拾わない）</summary>
+        public bool offline;
+        /// <summary>モータ 1 rad あたりの出力（直動 m・回転 rad）</summary>
+        public float k;
+
+        public List<Blob> blobs = new();
+        public float massKg;
+
+        public readonly float[] q = new float[Window];
+        public readonly Vector3[] p = new Vector3[Window];
+        /// <summary>各点の時刻 [s]（動作と同じ時計 SimClock。点の間隔は一定とは限らない）</summary>
+        public readonly double[] tw = new double[Window];
+        public int samples;
+
+        // 今の値
+        public float rpm;
+        public float torque;
+        public float load;       // 直動 N・回転 N·m（出力側）
+        public float jRatio;
+
+        // 1 サイクル（ユニットのサイクル時間。サイクルの切れ目から次の切れ目まで）ごとの記録
+        /// <summary>サイクル時間 [ms]（ユニットに無ければ NoCycleMs）</summary>
+        public int cycleMs;
+        public bool cycleFromUnit;
+        /// <summary>記録中のサイクルの番号（内部処理の時刻 ÷ サイクル時間）</summary>
+        public long cycleIndex = -1;
+        /// <summary>記録中のサイクルを始まりから記録しているか（最初の途中からのサイクルは使わない）</summary>
+        public bool cycleFromStart;
+        public readonly List<float> curRpm = new();
+        public readonly List<float> curTorque = new();
+        /// <summary>出力の位置（直動 mm・回転 °）</summary>
+        public readonly List<float> curPos = new();
+        public float[] cyclePos;
+        /// <summary>各点のサイクルの中の位置（0〜1）と、その点が受け持つ時間 [s]</summary>
+        public readonly List<float> curPhase = new();
+        public readonly List<float> curDt = new();
+        public float[] cyclePhase;
+        public float curMaxJ;
+
+        // 直近の 1 サイクルの値と波形（サイクルが終わるたびに写し取る）
+        public bool hasCycle;
+        public int cycleCount;
+        public float[] cycleRpm;
+        public float[] cycleTorque;
+        public float maxRpm;
+        public float peakTorque;
+        public float rmsTorque;
+        public float maxJRatio;
+
+        /// <summary>
+        /// 動作設定から 1 ms 刻みで作った 1 サイクルの値を持たせる（等間隔なので、実効トルクは 2 乗の平均の平方根）
+        /// </summary>
+        public void SetCycle(float[] rpmArr, float[] torqueArr, float[] jr, float[] posArr)
+        {
+            var n = rpmArr.Length;
+            cycleRpm = rpmArr;
+            cycleTorque = torqueArr;
+            cyclePos = posArr;
+            cyclePhase = new float[n];
+            maxRpm = 0;
+            peakTorque = 0;
+            maxJRatio = 0;
+            double sum = 0;
+            for (var i = 0; i < n; i++)
+            {
+                cyclePhase[i] = (float)i / n;
+                maxRpm = Mathf.Max(maxRpm, Mathf.Abs(rpmArr[i]));
+                peakTorque = Mathf.Max(peakTorque, Mathf.Abs(torqueArr[i]));
+                maxJRatio = Mathf.Max(maxJRatio, jr[i]);
+                sum += (double)torqueArr[i] * torqueArr[i];
+            }
+            rmsTorque = (n > 0) ? (float)Math.Sqrt(sum / n) : 0f;
+            cycleMs = n;
+            hasCycle = true;
+            cycleCount = 1;
+            offline = true;
+        }
+
+        /// <summary>
+        /// 記録中のサイクルを、直近の 1 サイクルとして写し取る
+        /// </summary>
+        public void CloseCycle()
+        {
+            if (!cycleFromStart || (curRpm.Count < 3))
+            {
+                return;
+            }
+            cycleRpm = curRpm.ToArray();
+            cycleTorque = curTorque.ToArray();
+            cyclePhase = curPhase.ToArray();
+            cyclePos = curPos.ToArray();
+            maxRpm = 0;
+            peakTorque = 0;
+            double sum = 0, wsum = 0;
+            for (var i = 0; i < cycleRpm.Length; i++)
+            {
+                maxRpm = Mathf.Max(maxRpm, Mathf.Abs(cycleRpm[i]));
+                peakTorque = Mathf.Max(peakTorque, Mathf.Abs(cycleTorque[i]));
+                sum += (double)cycleTorque[i] * cycleTorque[i] * curDt[i];
+                wsum += curDt[i];
+            }
+            // 1 サイクルの実効トルク（点の間隔はそろっていないので、時間の重み付きの 2 乗の平均の平方根）
+            rmsTorque = (wsum > 0) ? (float)Math.Sqrt(sum / wsum) : 0f;
+            maxJRatio = curMaxJ;
+            hasCycle = true;
+            cycleCount++;
+        }
+    }
+
+    /// <summary>サイクル時間が無いユニット（外部入力など）を 1 サイクルとみなす長さ [ms]</summary>
+    private const int NoCycleMs = 10000;
+
+    /// <summary>内部処理（サイクルの時刻のもと。無ければ実行の時刻）</summary>
+    private ComInner comInner;
+
+    private readonly List<Track> tracks = new();
+    private readonly List<string> skipped = new();
+    private bool wasLoading;
+    private bool built;
+    private bool keyRegistered;
+    private static bool showTable;
+    private bool showSkipped;
+    private bool tableDirty = true;
+
+    /// <summary>
+    /// 表を出しているか（アプリケーションの設定の「Motor Load」のボタン・Ctrl+Shift+T で切り替える）
+    /// </summary>
+    public static bool TableVisible
+    {
+        get => showTable;
+        set => showTable = value;
+    }
+
+    // 重心の向き（CAD 座標 → Unity の部品の座標）。0〜7：Y と Z を入れ替えるか × どの軸を反転するか
+    private static int cogMap;
+    private static string cogMapNote = "";
+
+    // CSV の記録
+    private StringBuilder csv;
+    private int csvRows;
+    private const int CsvRowMax = 500000;
+    private float csvStartTime;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void Boot()
+    {
+        if (instance != null)
+        {
+            return;
+        }
+        var go = new GameObject(nameof(MotorLoadMonitor));
+        DontDestroyOnLoad(go);
+        instance = go.AddComponent<MotorLoadMonitor>();
+    }
+
+    private void Update()
+    {
+        if (!keyRegistered && (InputManager.Instance != null))
+        {
+            InputManager.Instance.RegisterKey(Key.T, HandleKey);
+            keyRegistered = true;
+        }
+        // ロード（F5・Shift+F5）が終わったら作り直す。表は閉じない（ほかのメニューと同じく、開いたまま中身だけ新しくする）
+        var loading = GlobalScript.isLoading;
+        if ((wasLoading && !loading && GlobalScript.isLoaded) || (!built && GlobalScript.isLoaded && !loading))
+        {
+            built = true;
+            try
+            {
+                Rebuild();
+            }
+            catch (Exception ex)
+            {
+                Debug.LogException(ex);
+            }
+        }
+        wasLoading = loading;
+        UpdatePanel();
+    }
+
+    private void OnDestroy()
+    {
+        if (keyRegistered && (InputManager.Instance != null))
+        {
+            InputManager.Instance.UnregisterKey(Key.T, HandleKey);
+        }
+    }
+
+    private void HandleKey(Key key, bool value, bool isCtrl, bool isShift)
+    {
+        if (value && (key == Key.T) && isCtrl && isShift)
+        {
+            showTable = !showTable;
+        }
+    }
+
+    #region 作り直し
+    private Dictionary<GameObject, Dictionary<string, string>> props;
+    private string[] massPaths;
+    private GameObject[] massObjs;
+    /// <summary>購入品（モータ・減速機・プーリ・ねじ）の CAD のパス → 節</summary>
+    private readonly Dictionary<string, GameObject> buyObjs = new();
+
+    private Dictionary<string, string> PropsOf(GameObject go)
+    {
+        if ((go == null) || (props == null))
+        {
+            return null;
+        }
+        return props.TryGetValue(go, out var p) ? p : null;
+    }
+
+    /// <summary>
+    /// ユニットとモータの組を作り直す（ロードのたび）
+    /// </summary>
+    private void Rebuild()
+    {
+        StopCsv();
+        tracks.Clear();
+        skipped.Clear();
+        DriveCatalog.Reload();
+
+        // CAD の部品のプロパティ（元の prefab の全部の節）
+        props = new Dictionary<GameObject, Dictionary<string, string>>();
+        buyObjs.Clear();
+        var buys = new List<(string path, DriveCatalog.Kind kind, string code)>();
+        var mass = new List<(string path, GameObject go)>();
+        foreach (var kv in GlobalScript.designPaths)
+        {
+            if (kv.Key == null)
+            {
+                continue;
+            }
+            var md = kv.Key.GetComponent<PixyzMetadata>();
+            if (md == null)
+            {
+                continue;
+            }
+            Dictionary<string, string> p;
+            try
+            {
+                p = md.getProperties();
+            }
+            catch
+            {
+                continue;
+            }
+            if (p == null)
+            {
+                continue;
+            }
+            props[kv.Key] = p;
+            var path = kv.Value.Replace('\\', '/');
+            if (TryFloat(p, PropMass, out var m) && (m > 0))
+            {
+                mass.Add((path, kv.Key));
+            }
+            p.TryGetValue(PropBuyName, out var name);
+            p.TryGetValue(PropBuyCode, out var code);
+            var kind = DriveCatalog.Classify(name, code);
+            if (kind != DriveCatalog.Kind.None)
+            {
+                buys.Add((path, kind, code ?? ""));
+                buyObjs[path] = kv.Key;
+            }
+        }
+        // 同じ部品の下の節にも同じプロパティが付くことがあるので、型式ごとに一番上の節だけにする
+        buys.Sort((a, b) => a.path.Length.CompareTo(b.path.Length));
+        var topBuys = new List<(string path, DriveCatalog.Kind kind, string code)>();
+        foreach (var b in buys)
+        {
+            if (!topBuys.Exists(t => (t.code == b.code) && b.path.StartsWith(t.path + "/", StringComparison.Ordinal)))
+            {
+                topBuys.Add(b);
+            }
+        }
+        mass.Sort((a, b) => string.CompareOrdinal(a.path, b.path));
+        massPaths = mass.Select(d => d.path).ToArray();
+        massObjs = mass.Select(d => d.go).ToArray();
+
+        DetectCogMap(mass.Select(d => d.go).ToList());
+
+        var unitPaths = GlobalScript.unitSettings.Where(d => !string.IsNullOrEmpty(d.path)).Select(d => d.path.Replace('\\', '/')).ToList();
+        var noServo = 0;
+        robots.Clear();
+        foreach (var us in GlobalScript.unitSettings)
+        {
+            try
+            {
+                if (us.robotSetting != null)
+                {
+                    // ロボット：関節ごとの行（関節の計算はロボットごとにまとめる）
+                    var reasonRobot = TryMakeRobot(us, topBuys);
+                    if (reasonRobot != null)
+                    {
+                        skipped.Add($"{us.mechId} {us.name}：{reasonRobot}");
+                    }
+                    continue;
+                }
+                if (!TryMakeTrack(us, topBuys, unitPaths, out var track, out var reason))
+                {
+                    if (reason == null)
+                    {
+                        noServo++;
+                    }
+                    else
+                    {
+                        skipped.Add($"{us.mechId} {us.name}：{reason}");
+                    }
+                    continue;
+                }
+                ApplyReducer(track);
+                tracks.Add(track);
+            }
+            catch (Exception ex)
+            {
+                skipped.Add($"{us.mechId} {us.name}：例外 {ex.Message}");
+            }
+        }
+
+        var sb = new StringBuilder();
+        sb.AppendLine($"[MotorLoad] サーボの軸 {tracks.Count} 本（重心の向き {cogMapNote}）");
+        foreach (var t in tracks)
+        {
+            sb.AppendLine($"  {t.unit.mechId} {t.name}：{(t.rotary ? "回転" : "直動")} {t.motorCode}（定格 {t.motor.ratedTorque} N·m・最大 {t.motor.maxTorque} N·m・J {t.motor.rotorInertia * 1e4f:0.###}×10⁻⁴）" +
+                $" {t.drive} → モータ 1 回転 {(t.rotary ? $"{t.k * 2 * Mathf.PI * Mathf.Rad2Deg:0.###}°" : $"{t.k * 2 * Mathf.PI * 1000:0.###}mm")}・減速機 η {t.reducerEta:0.###}・J {t.reducerInertia * 1e4f:0.###}×10⁻⁴{((t.reducerCode != null) && (t.reducer == null) ? "（表に無い）" : "")}・送り η {t.feedEta:0.##}" +
+                $"・上限 {t.speedLimit:0} r/min・ピーク許容 {t.peakLimitRatio * 70:0}%" +
+                $"・回転部 J {t.jRotOut * 1e4f:0.###}×10⁻⁴（{t.rotNote ?? "なし"}）" +
+                $"・動く部分 {t.massKg:0.###} kg（{t.blobs.Count(d => d.sign > 0)} 節、引いた {t.blobs.Count(d => d.sign < 0)} 節）");
+        }
+        if (skipped.Count > 0)
+        {
+            sb.AppendLine($"  対象外の軸 {skipped.Count} 本：");
+            foreach (var s in skipped)
+            {
+                sb.AppendLine("    " + s);
+            }
+        }
+        sb.Append($"  サーボの見つからないユニット {noServo} 個（エアシリンダなど）");
+        Debug.Log(sb.ToString());
+        selected = -1;
+        tableDirty = true;
+        shownGraphTrack = null;
+        comInner = FindAnyObjectByType<ComInner>();
+        if (simRoutine != null)
+        {
+            StopCoroutine(simRoutine);
+        }
+        simRoutine = StartCoroutine(SimulateAll());
+    }
+
+    /// <summary>
+    /// 1 つのユニットのサーボの軸を作る（サーボが無ければ reason＝null で false、決められなければ理由つきで false）
+    /// </summary>
+    private bool TryMakeTrack(UnitSetting us, List<(string path, DriveCatalog.Kind kind, string code)> buys, List<string> unitPaths, out Track track, out string reason)
+    {
+        track = null;
+        reason = null;
+        if ((us.moveObject == null) || (us.actionSetting == null) || string.IsNullOrEmpty(us.path))
+        {
+            return false;
+        }
+        var path = us.path.Replace('\\', '/');
+
+        // ほかのユニットの動く部分の中の部品は除く（自分の親のユニットの中は使う＝親に載ったモータ）
+        var excl = unitPaths.Where(d => (d == path) || !path.StartsWith(d + "/", StringComparison.Ordinal)).ToList();
+        var segs = path.Split('/');
+        List<(string path, DriveCatalog.Kind kind, string code)> found = null;
+        for (var level = 1; (level <= SearchLevels) && (segs.Length - level > 0); level++)
+        {
+            var anc = string.Join("/", segs.Take(segs.Length - level)) + "/";
+            var c = buys.Where(b => b.path.StartsWith(anc, StringComparison.Ordinal)
+                && !excl.Exists(x => (b.path == x) || b.path.StartsWith(x + "/", StringComparison.Ordinal))).ToList();
+            if (c.Exists(d => d.kind == DriveCatalog.Kind.Servo))
+            {
+                found = c;
+                break;
+            }
+        }
+        if (found == null)
+        {
+            return false;
+        }
+        string List(DriveCatalog.Kind k) => string.Join(", ", found.Where(d => d.kind == k).GroupBy(d => d.code).Select(g => g.Count() > 1 ? $"{g.Key}×{g.Count()}" : g.Key));
+
+        var ex = us.exMechSetting;
+        if ((ex != null) && (ex.type > 0))
+        {
+            reason = $"拡張機構（次の段階で対応）。見つかったモータ {List(DriveCatalog.Kind.Servo)}";
+            return false;
+        }
+        if ((us.robotSetting != null) || (us.linearSetting != null) || (us.backetSetting != null))
+        {
+            reason = $"ロボット・リニア・バケット（次の段階で対応）。見つかったモータ {List(DriveCatalog.Kind.Servo)}";
+            return false;
+        }
+        var servos = found.Where(d => d.kind == DriveCatalog.Kind.Servo).ToList();
+        if (servos.Count > 1)
+        {
+            reason = $"モータが {servos.Count} 台あり決められない（{List(DriveCatalog.Kind.Servo)}）";
+            return false;
+        }
+        var motorCode = servos[0].code;
+        var motor = DriveCatalog.FindMotor(motorCode);
+        if (motor == null)
+        {
+            reason = $"モータ {motorCode} の値が表に無い（Datas/MotorSpecs.json に足す）";
+            return false;
+        }
+        var reducers = found.Where(d => d.kind == DriveCatalog.Kind.Reducer).ToList();
+        if (reducers.Count > 1)
+        {
+            reason = $"減速機が {reducers.Count} 台あり決められない（{List(DriveCatalog.Kind.Reducer)}）";
+            return false;
+        }
+        var ratio = 1f;
+        var feedEta = 1f;
+        var drive = new List<string>();
+        string reducerCodeFound = null;
+        DriveCatalog.ReducerSpec reducerSpec = null;
+        if (reducers.Count == 1)
+        {
+            reducerSpec = DriveCatalog.FindReducer(reducers[0].code, motorCode);
+            ratio = ((reducerSpec != null) && (reducerSpec.ratio > 0)) ? reducerSpec.ratio : DriveCatalog.ReducerRatio(reducers[0].code);
+            if (ratio <= 0)
+            {
+                reason = $"減速機 {reducers[0].code} の減速比が読めない";
+                return false;
+            }
+            drive.Add($"減速 1/{ratio:0.##}（{reducers[0].code}{((reducerSpec != null) ? "" : "・表に無い")}）");
+            reducerCodeFound = reducers[0].code;
+        }
+        var pulleys = found.Where(d => d.kind == DriveCatalog.Kind.Pulley).ToList();
+        var screws = found.Where(d => d.kind == DriveCatalog.Kind.Screw).ToList();
+        var rotary = (us.actionSetting.mode == 1) || (us.actionSetting.mode == 3);
+        var leadMm = 0f;
+        var feed = "直結";
+        if (pulleys.Select(d => d.code).Distinct().Count() > 1)
+        {
+            reason = $"プーリが何種類もあり、比が決められない（{List(DriveCatalog.Kind.Pulley)}）";
+            return false;
+        }
+        if (screws.Select(d => d.code).Distinct().Count() > 1)
+        {
+            reason = $"ねじが何種類もあり決められない（{List(DriveCatalog.Kind.Screw)}）";
+            return false;
+        }
+        if (!rotary)
+        {
+            if ((pulleys.Count > 0) && (screws.Count > 0))
+            {
+                reason = $"プーリとねじの両方があり決められない（{List(DriveCatalog.Kind.Pulley)} / {List(DriveCatalog.Kind.Screw)}）";
+                return false;
+            }
+            if (pulleys.Count > 0)
+            {
+                leadMm = DriveCatalog.PulleyLead(pulleys[0].code, out var teeth);
+                if (leadMm <= 0)
+                {
+                    reason = $"プーリ {pulleys[0].code} の歯数・ピッチが読めない";
+                    return false;
+                }
+                drive.Add($"プーリ {teeth} 歯 {leadMm:0.##}mm/回転（{pulleys[0].code}）");
+                feed = $"プーリ {teeth}T（{leadMm:0.##}mm/rev）";
+            }
+            else if (screws.Count > 0)
+            {
+                leadMm = DriveCatalog.ScrewLead(screws[0].code);
+                if (leadMm <= 0)
+                {
+                    reason = $"ねじ {screws[0].code} のリードが読めない";
+                    return false;
+                }
+                // 台形ねじは効率が低い（すべりねじ）。ボールねじ・アクチュエータは 0.9
+                var trapezoid = DriveCatalog.Normalize(screws[0].code).StartsWith("MTS");
+                feedEta = trapezoid ? 0.4f : 0.9f;
+                drive.Add($"{(trapezoid ? "台形ねじ" : "ねじ")} リード {leadMm:0.##}mm（{screws[0].code}）");
+                feed = $"{(trapezoid ? "台形ねじ" : "ボールねじ")} リード {leadMm:0.##}mm";
+            }
+            else
+            {
+                reason = $"直動に変える部品（プーリ・ねじ）が CAD の購入品に無い。モータ {motorCode}・{string.Join(" ", drive)}";
+                return false;
+            }
+        }
+        else if (screws.Count > 0)
+        {
+            reason = $"回転の軸にねじがあり決められない（{List(DriveCatalog.Kind.Screw)}）";
+            return false;
+        }
+        else if (pulleys.Count > 0)
+        {
+            // 同じプーリ 2 つなら 1:1
+            drive.Add($"プーリ 1:1（{pulleys[0].code}）");
+            feed = "プーリ 1:1";
+        }
+
+        var axisLocal = us.actionSetting.axis switch
+        {
+            0 => Vector3.right,
+            1 => Vector3.up,
+            _ => Vector3.forward,
+        };
+        var move = us.moveObject.transform;
+        track = new Track
+        {
+            unit = us,
+            name = us.name,
+            rotary = rotary,
+            move = move,
+            axisLocal = axisLocal,
+            rot0 = move.localRotation,
+            motorCode = motorCode,
+            motor = motor,
+            ratio = ratio,
+            leadMm = leadMm,
+            drive = string.Join("・", drive),
+            feed = feed,
+            feedEta = feedEta,
+            reducerCode = reducerCodeFound,
+        };
+        // モータ 1 rad あたりの出力
+        track.k = rotary ? 1f / ratio : (leadMm / 1000f) / ratio / (2 * Mathf.PI);
+        // 回転部の慣性：プーリ（全部同じ型式＝同じ速さで回る）と台形ねじの軸。ボールねじ（アクチュエータ）は本体ごとの値なので入れない
+        var rotParts = new List<string>();
+        foreach (var pl in pulleys)
+        {
+            // ピッチ円の半径＝1 回転の送り ÷ 2π（回転の軸の 1:1 プーリは送りが無いので半径は分からない）
+            var r = (leadMm > 0) ? leadMm / 1000f / (2 * Mathf.PI) : 0f;
+            track.jRotOut += PartSpinInertia(pl.path, r, true, out var how);
+            rotParts.Add($"プーリ {pl.code} {how}");
+        }
+        foreach (var sc in screws.Where(d => DriveCatalog.Normalize(d.code).StartsWith("MTS")))
+        {
+            track.jRotOut += PartSpinInertia(sc.path, 0f, false, out var how);
+            rotParts.Add($"台形ねじ {sc.code} {how}");
+        }
+        track.rotNote = (rotParts.Count > 0) ? string.Join("、", rotParts) : "なし";
+        CollectBlobs(move, track.blobs);
+        track.massKg = track.blobs.Sum(d => d.sign * d.mass);
+        track.motion = ((us.unitObject != null) ? us.unitObject.GetComponent<MotionInternal>() : null) ?? us.moveObject.GetComponent<MotionInternal>();
+        track.cycleFromUnit = us.actionSetting.cycle > 0;
+        track.cycleMs = track.cycleFromUnit ? us.actionSetting.cycle : NoCycleMs;
+        return true;
+    }
+
+    /// <summary>
+    /// 動く部分のかたまりを集める（質量のある節はそこで止める）
+    /// </summary>
+    private void CollectBlobs(Transform t, List<Blob> list, HashSet<Transform> articulated = null)
+    {
+        var p = PropsOf(t.gameObject);
+        // 下に関節で動く部品がある組立は、組立の質量で 1 つにまとめず、下を部品ごとに数える
+        var hasMoving = (articulated != null) && articulated.Any(d => (d != t) && d.IsChildOf(t));
+        if (!hasMoving && (p != null) && TryFloat(p, PropMass, out var g) && (g > 0))
+        {
+            list.Add(MakeBlob(t, p, 1));
+            SubtractMovedOut(t, list);
+            return;
+        }
+        foreach (Transform c in t)
+        {
+            CollectBlobs(c, list, articulated);
+        }
+    }
+
+    /// <summary>
+    /// 質量のある組立から別の所へ移された、質量のある部品を引く（組立の質量に入っているので）
+    /// </summary>
+    private void SubtractMovedOut(Transform node, List<Blob> list)
+    {
+        if (!GlobalScript.designPaths.TryGetValue(node.gameObject, out var dp))
+        {
+            return;
+        }
+        var prefix = dp.Replace('\\', '/') + "/";
+        var i = Array.BinarySearch(massPaths, prefix, StringComparer.Ordinal);
+        if (i < 0)
+        {
+            i = ~i;
+        }
+        var taken = new List<string>();
+        for (; (i < massPaths.Length) && massPaths[i].StartsWith(prefix, StringComparison.Ordinal); i++)
+        {
+            var go = massObjs[i];
+            if ((go == null) || go.transform.IsChildOf(node))
+            {
+                continue;
+            }
+            // 一番上の物だけ（その下は、その物の質量に入っている）
+            if (taken.Exists(d => massPaths[i].StartsWith(d + "/", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+            taken.Add(massPaths[i]);
+            list.Add(MakeBlob(go.transform, PropsOf(go), -1));
+        }
+    }
+
+    /// <summary>
+    /// 購入品の、自分の回転の軸まわりの慣性 [kg·m²]。CAD の慣性モーメント（重心まわり）の主軸の値から、
+    /// 円盤（プーリ）は一番大きい値、細長い軸（ねじ）は一番小さい値を使う。慣性が無く質量と半径 r があれば m r²/2
+    /// </summary>
+    private float PartSpinInertia(string path, float r, bool disc, out string how)
+    {
+        how = "値なし";
+        if (!buyObjs.TryGetValue(path, out var go) || (go == null))
+        {
+            return 0f;
+        }
+        // 質量はその節、無ければ下の一番上の節
+        var p = PropsOf(go);
+        if ((p == null) || !TryFloat(p, PropMass, out var g0) || (g0 <= 0))
+        {
+            p = null;
+            var prefix = path + "/";
+            var i = Array.BinarySearch(massPaths, prefix, StringComparer.Ordinal);
+            if (i < 0)
+            {
+                i = ~i;
+            }
+            if ((i < massPaths.Length) && massPaths[i].StartsWith(prefix, StringComparison.Ordinal))
+            {
+                p = PropsOf(massObjs[i]);
+            }
+        }
+        if (p == null)
+        {
+            return 0f;
+        }
+        var b = MakeBlob(go.transform, p, 1);
+        var pm = PrincipalMoments(b.inertia);
+        var j = disc ? pm.z : pm.x;
+        if (j > 0)
+        {
+            how = $"{b.mass:0.###}kg J {j * 1e4f:0.####}×10⁻⁴";
+            return j;
+        }
+        if ((b.mass > 0) && (r > 0))
+        {
+            j = 0.5f * b.mass * r * r;
+            how = $"{b.mass:0.###}kg J {j * 1e4f:0.####}×10⁻⁴（m r²/2）";
+            return j;
+        }
+        how = $"{b.mass:0.###}kg・慣性なし";
+        return 0f;
+    }
+
+    /// <summary>重心まわりの慣性 XX,XY,YY,YZ,ZX,ZZ の主軸の値（小さい順に x・y・z）</summary>
+    private static Vector3 PrincipalMoments(float[] i6)
+    {
+        double a = i6[0], d = i6[1], b = i6[2], e = i6[3], f = i6[4], c = i6[5];
+        // 対称 3×3 [[a,d,f],[d,b,e],[f,e,c]] の固有値（三角関数の式）
+        var p1 = d * d + e * e + f * f;
+        double l1, l2, l3;
+        if (p1 < 1e-30)
+        {
+            l1 = a;
+            l2 = b;
+            l3 = c;
+        }
+        else
+        {
+            var q = (a + b + c) / 3;
+            var p2 = (a - q) * (a - q) + (b - q) * (b - q) + (c - q) * (c - q) + 2 * p1;
+            var pp = Math.Sqrt(p2 / 6);
+            if (pp < 1e-30)
+            {
+                return new Vector3((float)q, (float)q, (float)q);
+            }
+            double B00 = (a - q) / pp, B11 = (b - q) / pp, B22 = (c - q) / pp, B01 = d / pp, B12 = e / pp, B02 = f / pp;
+            var detB = B00 * (B11 * B22 - B12 * B12) - B01 * (B01 * B22 - B12 * B02) + B02 * (B01 * B12 - B11 * B02);
+            var rr = Math.Max(-1, Math.Min(1, detB / 2));
+            var phi = Math.Acos(rr) / 3;
+            l1 = q + 2 * pp * Math.Cos(phi);
+            l3 = q + 2 * pp * Math.Cos(phi + 2 * Math.PI / 3);
+            l2 = 3 * q - l1 - l3;
+        }
+        var arr = new[] { l1, l2, l3 };
+        Array.Sort(arr);
+        return new Vector3((float)arr[0], (float)arr[1], (float)arr[2]);
+    }
+
+    private static Blob MakeBlob(Transform t, Dictionary<string, string> p, float sign)
+    {
+        TryFloat(p, PropMass, out var g);
+        var cog = new Vector3(
+            TryFloat(p, PropCog[0], out var x) ? x : 0,
+            TryFloat(p, PropCog[1], out var y) ? y : 0,
+            TryFloat(p, PropCog[2], out var z) ? z : 0) / 1000f;
+        var inertia = new float[6];
+        for (var i = 0; i < 6; i++)
+        {
+            inertia[i] = TryFloat(p, PropInertia[i], out var v) ? v * 1e-9f : 0;   // g·mm² → kg·m²
+        }
+        return new Blob { node = t, mass = g / 1000f, cogCad = cog, inertia = inertia, sign = sign };
+    }
+
+    private static bool TryFloat(Dictionary<string, string> p, string key, out float v)
+    {
+        v = 0;
+        return (p != null) && p.TryGetValue(key, out var s) && float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out v);
+    }
+    #endregion
+
+    #region ロボット
+    /// <summary>ロボット 1 台分（関節の計算を関節ごとではなくロボットごとにまとめて行う）</summary>
+    private class RobotGroup
+    {
+        public UnitSetting unit;
+        public IJointProbe probe;
+        public Track[] joints;
+        public List<Blob> blobs = new();
+        public float[][] qWin;
+        public Vector3[][] pWin;
+        public readonly double[] tWin = new double[Window];
+        /// <summary>目標を受けているロボット（時間割の軸から 1 ms 刻みで作る時に使う）</summary>
+        public Kinematics3D kin;
+        public bool offline;
+        public int samples;
+        public bool failed;
+    }
+
+    private readonly List<RobotGroup> robots = new();
+
+    /// <summary>関節の値を少しだけ動かす量（回転は度・直動は mm）</summary>
+    private const float ProbeStep = 0.5f;
+
+    /// <summary>
+    /// ロボットの関節ごとの行を作る（作れなければ理由。作れたら null）。
+    /// モータ・減速機はロボットの中の購入品から探す。関節を回す部品が減速機の回転部ならその減速機を当て、
+    /// 残りは同じ型の組（モータ＋減速機）が関節の数だけあれば順に当てる（同じ型なので値は同じ）
+    /// </summary>
+    private string TryMakeRobot(UnitSetting us, List<(string path, DriveCatalog.Kind kind, string code)> buys)
+    {
+        if ((us.moveObject == null) || string.IsNullOrEmpty(us.path))
+        {
+            return null;
+        }
+        var probe = us.moveObject.GetComponent<IJointProbe>() ?? us.unitObject?.GetComponent<IJointProbe>();
+        if (probe == null)
+        {
+            return "この型のロボットは、まだ関節の計算に対応していません";
+        }
+        var count = probe.JointCount;
+        if (count == 0)
+        {
+            return "ロボットが組み立てられていない（部品が見つからない）";
+        }
+        var path = us.path.Replace('\\', '/');
+        var inside = buys.Where(b => b.path.StartsWith(path + "/", StringComparison.Ordinal)).ToList();
+        var servos = inside.Where(b => b.kind == DriveCatalog.Kind.Servo).ToList();
+        var reducers = inside.Where(b => b.kind == DriveCatalog.Kind.Reducer).ToList();
+        if (servos.Count < count)
+        {
+            return $"関節 {count} 個に対してロボットの中のサーボモータが {servos.Count} 台（{string.Join(", ", servos.Select(d => d.code))}）";
+        }
+        // 関節 → 減速機
+        var jointReducer = new (string path, DriveCatalog.Kind kind, string code)?[count];
+        var freeReducers = new List<(string path, DriveCatalog.Kind kind, string code)>(reducers);
+        for (var j = 0; j < count; j++)
+        {
+            var partPath = DesignPathOf(probe.JointPart(j));
+            if (partPath == null)
+            {
+                continue;
+            }
+            var hit = freeReducers.FindIndex(r => partPath.StartsWith(r.path + "/", StringComparison.Ordinal) || (partPath == r.path));
+            if (hit >= 0)
+            {
+                jointReducer[j] = freeReducers[hit];
+                freeReducers.RemoveAt(hit);
+            }
+        }
+        var rest = Enumerable.Range(0, count).Where(j => jointReducer[j] == null).ToList();
+        if (rest.Count > 0)
+        {
+            if ((freeReducers.Count < rest.Count) || (freeReducers.Select(r => r.code).Distinct().Count() > 1))
+            {
+                return $"関節と減速機の組を決められない（残りの関節 {string.Join("・", rest.Select(probe.JointName))}、減速機 {string.Join(", ", freeReducers.Select(r => r.code))}）";
+            }
+            for (var i = 0; i < rest.Count; i++)
+            {
+                jointReducer[rest[i]] = freeReducers[i];
+            }
+        }
+        // 減速機 → モータ（CAD の中で一番近い所にあるモータ。同じ組立の中）
+        var freeServos = new List<(string path, DriveCatalog.Kind kind, string code)>(servos);
+        var robot = new RobotGroup { unit = us, probe = probe, joints = new Track[count], kin = probe as Kinematics3D };
+        for (var j = 0; j < count; j++)
+        {
+            var red = jointReducer[j].Value;
+            var best = freeServos.OrderByDescending(m => CommonPrefix(m.path, red.path)).First();
+            freeServos.Remove(best);
+            var motor = DriveCatalog.FindMotor(best.code);
+            if (motor == null)
+            {
+                return $"モータ {best.code} の値が表に無い（Datas/MotorSpecs.json に足す）";
+            }
+            var redSpec = DriveCatalog.FindReducer(red.code, best.code);
+            var ratio = ((redSpec != null) && (redSpec.ratio > 0)) ? redSpec.ratio : DriveCatalog.ReducerRatio(red.code);
+            if (ratio <= 0)
+            {
+                return $"減速機 {red.code} の減速比が読めない";
+            }
+            var rotary = probe.IsRotary(j);
+            var t = new Track
+            {
+                unit = us,
+                name = $"{us.name} {probe.JointName(j)}",
+                rotary = rotary,
+                move = probe.JointPart(j) ?? us.moveObject.transform,
+                motorCode = best.code,
+                motor = motor,
+                ratio = ratio,
+                drive = $"減速 1/{ratio:0.##}（{red.code}）",
+                feed = "直結",
+                reducerCode = red.code,
+                robot = robot,
+                joint = j,
+                // 関節の値は減速機の出力側。モータ 1 rad あたりの出力（回転 rad・直動 m）
+                k = rotary ? 1f / ratio : 0.001f / ratio,
+            };
+            t.cycleFromUnit = (us.actionSetting != null) && (us.actionSetting.cycle > 0);
+            t.cycleMs = t.cycleFromUnit ? us.actionSetting.cycle : NoCycleMs;
+            ApplyReducer(t);
+            robot.joints[j] = t;
+        }
+        // 動く部分：関節で動く部品の下は部品ごとに分けて数える
+        var articulated = new HashSet<Transform>(probe.MovingParts.Where(d => d != null));
+        CollectBlobs(us.moveObject.transform, robot.blobs, articulated);
+        foreach (var t in robot.joints)
+        {
+            t.blobs = robot.blobs;
+            t.massKg = robot.blobs.Sum(d => d.sign * d.mass);
+            tracks.Add(t);
+        }
+        robot.qWin = Enumerable.Range(0, Window).Select(_ => new float[count]).ToArray();
+        robot.pWin = Enumerable.Range(0, Window).Select(_ => new Vector3[robot.blobs.Count]).ToArray();
+        robots.Add(robot);
+        return null;
+    }
+
+    private static int CommonPrefix(string a, string b)
+    {
+        var n = Math.Min(a.Length, b.Length);
+        var i = 0;
+        while ((i < n) && (a[i] == b[i]))
+        {
+            i++;
+        }
+        return i;
+    }
+
+    /// <summary>
+    /// 物の元の CAD のパス（組み立てで作った入れ物なら、その下の部品のパス。無ければ null）
+    /// </summary>
+    private static string DesignPathOf(Transform t)
+    {
+        if (t == null)
+        {
+            return null;
+        }
+        if (GlobalScript.designPaths.TryGetValue(t.gameObject, out var p))
+        {
+            return p.Replace('\\', '/');
+        }
+        foreach (Transform c in t)
+        {
+            if (GlobalScript.designPaths.TryGetValue(c.gameObject, out var cp))
+            {
+                return cp.Replace('\\', '/');
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// ロボット 1 台分を計算する。関節の値を 1 つずつ少し動かして、各かたまりの重心がどれだけ動くか（並進）・
+    /// どれだけ回るか（回転）を測り（ヤコビアン）、仮想仕事で関節ごとに要るトルク（または力）を出す。
+    ///   Q_j = Σ m (a − g)·∂p/∂q_j ＋ Σ (I α)·∂θ/∂q_j
+    /// 平行リンクのように関節と部品の関係が込み入っていても、KMX の組み立て（PoseJoints）どおりに求まる
+    /// </summary>
+    private void StepRobot(RobotGroup r, float dt, Vector3 g)
+    {
+        var probe = r.probe;
+        var count = probe.JointCount;
+        if ((count == 0) || (count != r.joints.Length))
+        {
+            return;
+        }
+        var nb = r.blobs.Count;
+        var qNow = new float[count];
+        for (var j = 0; j < count; j++)
+        {
+            qNow[j] = probe.GetJoint(j);
+        }
+        // 窓をずらして今の値を入れる
+        var firstQ = r.qWin[0];
+        var firstP = r.pWin[0];
+        Array.Copy(r.qWin, 1, r.qWin, 0, Window - 1);
+        Array.Copy(r.pWin, 1, r.pWin, 0, Window - 1);
+        r.qWin[Window - 1] = firstQ;
+        r.pWin[Window - 1] = firstP;
+        Array.Copy(r.tWin, 1, r.tWin, 0, Window - 1);
+        r.tWin[Window - 1] = NowSec();
+        for (var j = 0; j < count; j++)
+        {
+            firstQ[j] = probe.IsRotary(j) ? qNow[j] * Mathf.Deg2Rad : qNow[j] / 1000f;
+        }
+        for (var b = 0; b < nb; b++)
+        {
+            firstP[b] = (r.blobs[b].node != null) ? WorldCog(r.blobs[b], cogMap) : Vector3.zero;
+        }
+        r.samples++;
+        if (r.samples < Window)
+        {
+            return;
+        }
+
+        // 関節の速度・加速度と、かたまりの加速度（時刻つきの点に 2 次式を当てはめる）
+        if (!FitWeights(r.tWin, fitW1, fitW2))
+        {
+            return;
+        }
+        var v = new float[count];
+        var a = new float[count];
+        for (var i = 0; i < Window; i++)
+        {
+            for (var j = 0; j < count; j++)
+            {
+                v[j] += fitW1[i] * r.qWin[i][j];
+                a[j] += fitW2[i] * r.qWin[i][j];
+            }
+        }
+        var ab = new Vector3[nb];
+        for (var b = 0; b < nb; b++)
+        {
+            var s = Vector3.zero;
+            for (var i = 0; i < Window; i++)
+            {
+                s += fitW2[i] * r.pWin[i][b];
+            }
+            ab[b] = s;
+        }
+
+        // ヤコビアン（関節を 1 つずつ少し動かして測り、最後に今の値へ戻す）
+        var basePos = new Vector3[nb];
+        var baseRot = new Quaternion[nb];
+        for (var b = 0; b < nb; b++)
+        {
+            var node = r.blobs[b].node;
+            if (node == null)
+            {
+                continue;
+            }
+            basePos[b] = WorldCog(r.blobs[b], cogMap);
+            baseRot[b] = node.rotation;
+        }
+        var jp = new Vector3[nb, count];
+        var jw = new Vector3[nb, count];
+        var qp = (float[])qNow.Clone();
+        try
+        {
+            for (var j = 0; j < count; j++)
+            {
+                qp[j] = qNow[j] + ProbeStep;
+                probe.PoseJoints(qp);
+                var dq = probe.IsRotary(j) ? ProbeStep * Mathf.Deg2Rad : ProbeStep / 1000f;
+                for (var b = 0; b < nb; b++)
+                {
+                    var node = r.blobs[b].node;
+                    if (node == null)
+                    {
+                        continue;
+                    }
+                    jp[b, j] = (WorldCog(r.blobs[b], cogMap) - basePos[b]) / dq;
+                    (node.rotation * Quaternion.Inverse(baseRot[b])).ToAngleAxis(out var ang, out var axis);
+                    if (ang > 180f)
+                    {
+                        ang -= 360f;
+                    }
+                    jw[b, j] = (Mathf.Abs(ang) < 1e-6f) ? Vector3.zero : axis * (ang * Mathf.Deg2Rad / dq);
+                }
+                qp[j] = qNow[j];
+            }
+        }
+        finally
+        {
+            probe.PoseJoints(qNow);
+        }
+
+        // 関節ごとの仮想仕事
+        for (var j = 0; j < count; j++)
+        {
+            float load = 0, jSum = 0;
+            for (var b = 0; b < nb; b++)
+            {
+                var blob = r.blobs[b];
+                if (blob.node == null)
+                {
+                    continue;
+                }
+                var alphaB = Vector3.zero;
+                for (var k = 0; k < count; k++)
+                {
+                    alphaB += jw[b, k] * a[k];
+                }
+                load += blob.sign * (blob.mass * Vector3.Dot(ab[b] - g, jp[b, j]) + Vector3.Dot(InertiaTimes(blob, alphaB, cogMap), jw[b, j]));
+                jSum += blob.sign * (blob.mass * jp[b, j].sqrMagnitude + Vector3.Dot(InertiaTimes(blob, jw[b, j], cogMap), jw[b, j]));
+            }
+            var t = r.joints[j];
+            Finish(t, r.qWin[Center][j], v[j], a[j], load, jSum * t.k * t.k, r.tWin);
+        }
+    }
+
+    /// <summary>重心まわりの慣性（ワールド）× ベクトル [kg·m²]</summary>
+    private static Vector3 InertiaTimes(Blob b, Vector3 w, int map)
+    {
+        var local = MapInv(Quaternion.Inverse(b.node.rotation) * w, map);
+        var i = b.inertia;
+        var r = new Vector3(
+            i[0] * local.x + i[1] * local.y + i[4] * local.z,
+            i[1] * local.x + i[2] * local.y + i[3] * local.z,
+            i[4] * local.x + i[3] * local.y + i[5] * local.z);
+        return b.node.rotation * Map(r, map);
+    }
+    #endregion
+
+    #region 重心の向き
+    /// <summary>CAD 座標 → Unity の部品の座標（向きだけ）</summary>
+    private static Vector3 Map(Vector3 v, int map)
+    {
+        var w = (map >= 4) ? new Vector3(v.x, v.z, v.y) : v;
+        switch (map % 4)
+        {
+            case 1: w.x = -w.x; break;
+            case 2: w.y = -w.y; break;
+            case 3: w.z = -w.z; break;
+        }
+        return w;
+    }
+
+    /// <summary>Unity の部品の座標 → CAD 座標（Map の逆）</summary>
+    private static Vector3 MapInv(Vector3 w, int map)
+    {
+        switch (map % 4)
+        {
+            case 1: w.x = -w.x; break;
+            case 2: w.y = -w.y; break;
+            case 3: w.z = -w.z; break;
+        }
+        return (map >= 4) ? new Vector3(w.x, w.z, w.y) : w;
+    }
+
+    private static Vector3 WorldCog(Blob b, int map)
+    {
+        var s = Mathf.Abs(b.node.lossyScale.x);
+        if (s < 1e-9f)
+        {
+            s = 1;
+        }
+        return b.node.TransformPoint(Map(b.cogCad, map) / s);
+    }
+
+    /// <summary>重心まわりの、ワールドの軸 k まわりの慣性 [kg·m²]</summary>
+    private static float AxisInertia(Blob b, Vector3 k, int map)
+    {
+        var kc = MapInv(Quaternion.Inverse(b.node.rotation) * k, map);
+        var i = b.inertia;
+        // [[xx,xy,zx],[xy,yy,yz],[zx,yz,zz]]
+        return kc.x * (i[0] * kc.x + i[1] * kc.y + i[4] * kc.z)
+             + kc.y * (i[1] * kc.x + i[2] * kc.y + i[3] * kc.z)
+             + kc.z * (i[4] * kc.x + i[3] * kc.y + i[5] * kc.z);
+    }
+
+    /// <summary>
+    /// CAD の重心の座標を Unity の部品の座標へ直す向きを、描画の範囲の中心と比べて決める
+    /// （Pixyz の取り込みで軸の反転・入れ替えが入るため。部品ごとの差は中央値でならす）
+    /// </summary>
+    private void DetectCogMap(List<GameObject> massNodes)
+    {
+        var errs = Enumerable.Range(0, 8).Select(_ => new List<float>()).ToArray();
+        var used = 0;
+        foreach (var go in massNodes)
+        {
+            if (used >= 400)
+            {
+                break;
+            }
+            if ((go == null) || !go.activeInHierarchy)
+            {
+                continue;
+            }
+            var rs = go.GetComponentsInChildren<Renderer>(false).Where(r => r.enabled).ToList();
+            if (rs.Count == 0)
+            {
+                continue;
+            }
+            var bounds = rs[0].bounds;
+            foreach (var r in rs.Skip(1))
+            {
+                bounds.Encapsulate(r.bounds);
+            }
+            var size = bounds.extents.magnitude;
+            if (size < 1e-4f)
+            {
+                continue;
+            }
+            var b = MakeBlob(go.transform, PropsOf(go), 1);
+            if (b.cogCad.sqrMagnitude < 1e-12f)
+            {
+                continue;
+            }
+            for (var m = 0; m < 8; m++)
+            {
+                errs[m].Add((WorldCog(b, m) - bounds.center).magnitude / size);
+            }
+            used++;
+        }
+        if (used < 10)
+        {
+            cogMap = 0;
+            cogMapNote = $"判定できる部品が {used} 個しか無いのでそのまま";
+            return;
+        }
+        var med = errs.Select(l => { l.Sort(); return l[l.Count / 2]; }).ToArray();
+        cogMap = Array.IndexOf(med, med.Min());
+        string Name(int m) => ((m >= 4) ? "YZ入替" : "") + (new[] { "そのまま", "X反転", "Y反転", "Z反転" }[m % 4]);
+        cogMapNote = $"{Name(cogMap)}（部品 {used} 個で、描画の中心からのずれの中央値 {med[cogMap]:0.###}。" +
+            string.Join(" ", Enumerable.Range(0, 8).Select(m => $"{Name(m)}={med[m]:0.###}")) + "）";
+    }
+    #endregion
+
+    #region 計算
+    private void FixedUpdate()
+    {
+        if (tracks.Count == 0)
+        {
+            return;
+        }
+        var dt = Time.fixedDeltaTime;
+        if (dt <= 0)
+        {
+            return;
+        }
+        var g = Physics.gravity;
+        if (g.sqrMagnitude < 1e-6f)
+        {
+            g = new Vector3(0, -9.80665f, 0);
+        }
+        foreach (var t in tracks)
+        {
+            if ((t.move == null) || (t.robot != null) || t.offline)
+            {
+                continue;
+            }
+            try
+            {
+                Step(t, dt, g);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[MotorLoad] {t.name}：{ex.Message}");
+                t.move = null;
+            }
+        }
+        foreach (var r in robots)
+        {
+            if (r.failed || r.offline || (simRoutine != null))
+            {
+                continue;
+            }
+            try
+            {
+                StepRobot(r, dt, g);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"[MotorLoad] {r.unit.name}（ロボット）：{ex.Message}");
+                r.failed = true;
+            }
+        }
+    }
+
+    private void Step(Track t, float dt, Vector3 g)
+    {
+        // 出力の位置（直動 m・回転 rad）
+        float q;
+        var parent = t.move.parent;
+        if (t.rotary)
+        {
+            var rel = Quaternion.Inverse(t.rot0) * t.move.localRotation;
+            rel.ToAngleAxis(out var ang, out var ax);
+            if (ang > 180)
+            {
+                ang -= 360;
+            }
+            var signed = (Vector3.Dot(ax, t.axisLocal) >= 0) ? ang : -ang;
+            if (t.samples == 0)
+            {
+                t.prevAngle = signed;
+                t.angleSum = signed;
+            }
+            else
+            {
+                t.angleSum += Mathf.DeltaAngle(t.prevAngle, signed);
+                t.prevAngle = signed;
+            }
+            q = t.angleSum * Mathf.Deg2Rad;
+        }
+        else
+        {
+            var s = (parent != null) ? Mathf.Abs(parent.lossyScale.x) : 1;
+            q = Vector3.Dot(t.move.localPosition, t.axisLocal) * s;
+        }
+        Array.Copy(t.q, 1, t.q, 0, Window - 1);
+        Array.Copy(t.p, 1, t.p, 0, Window - 1);
+        Array.Copy(t.tw, 1, t.tw, 0, Window - 1);
+        t.q[Window - 1] = q;
+        t.p[Window - 1] = t.move.position;
+        t.tw[Window - 1] = NowSec();
+        t.samples++;
+        if (t.samples < Window)
+        {
+            return;
+        }
+        // 時刻つきの点に 2 次式を当てはめて、真ん中の点の速度・加速度を出す
+        // （FixedUpdate はまとめて呼ばれることがあり、点の間隔は一定ではない。一定とみなすと加速度にとげが出る）
+        if (!FitWeights(t.tw, fitW1, fitW2))
+        {
+            return;
+        }
+        float v = 0, a = 0;
+        var av = Vector3.zero;
+        for (var i = 0; i < Window; i++)
+        {
+            v += fitW1[i] * t.q[i];
+            a += fitW2[i] * t.q[i];
+            av += fitW2[i] * t.p[i];
+        }
+        q = t.q[Center];
+
+        var axisWorld = ((parent != null) ? parent.TransformDirection(t.axisLocal) : t.axisLocal).normalized;
+        float load, jLoad;
+        if (t.rotary)
+        {
+            // 軸まわりの慣性と、重力のトルク（今の姿勢）
+            var o = t.move.position;
+            float inertia = 0, tg = 0;
+            foreach (var b in t.blobs)
+            {
+                if (b.node == null)
+                {
+                    continue;
+                }
+                var r = WorldCog(b, cogMap) - o;
+                inertia += b.sign * (b.mass * Vector3.Cross(axisWorld, r).sqrMagnitude + AxisInertia(b, axisWorld, cogMap));
+                tg += b.sign * Vector3.Dot(Vector3.Cross(r, b.mass * g), axisWorld);
+            }
+            load = inertia * a - tg;
+            jLoad = inertia * t.k * t.k;
+        }
+        else
+        {
+            // 親ごと動く時の加速度も入るよう、ワールドの加速度の軸の向きの成分を使う
+            load = t.massKg * Vector3.Dot(av - g, axisWorld);
+            jLoad = t.massKg * t.k * t.k;
+        }
+        Finish(t, q, v, a, load, jLoad, t.tw);
+    }
+
+    /// <summary>
+    /// 出力側の速度 v・加速度 a（直動 m・回転 rad）と、出力側に要る力 load・モータ軸に換算した負荷の慣性 jLoad から、
+    /// モータの回転数・トルク・慣性比を出す。直動ユニット原動計算シート（原動計算）と同じ式：
+    /// T = 負荷トルク（load·k。ねじは ÷η、回生は ×η）＋ (J_m＋J_減速機) α_m ＋ 摩擦トルク。
+    /// 摩擦トルク = sign(N)·(1−η減速機)·(1/3＋2/3·|N|/N定格)·T定格（止まっている時は 0）
+    /// </summary>
+    private static void MotorFromLoad(Track t, float v, float a, float load, float jLoad, out float rpm, out float torque, out float jRatio)
+    {
+        var omega = v / t.k;     // モータ [rad/s]
+        var alpha = a / t.k;     // モータ [rad/s²]
+        var tLoad = load * t.k;
+        if (t.feedEta < 1f)
+        {
+            tLoad = (tLoad * omega >= 0) ? tLoad / t.feedEta : tLoad * t.feedEta;
+        }
+        rpm = omega * 60 / (2 * Mathf.PI);
+        var friction = 0f;
+        if ((Mathf.Abs(rpm) > 0.01f) && (t.reducerEta < 1f) && (t.motor.ratedSpeed > 0))
+        {
+            friction = Mathf.Sign(rpm) * (1f - t.reducerEta) * (1f / 3f + 2f / 3f * Mathf.Abs(rpm) / t.motor.ratedSpeed) * t.motor.ratedTorque;
+        }
+        // 回転部（プーリ・ねじの軸。減速機の出力軸と同じ速さ）の慣性をモータ軸へ換算（÷減速比²）。計算シートでは負荷の慣性に入る
+        var jRot = (t.ratio > 0) ? t.jRotOut / (t.ratio * t.ratio) : 0f;
+        // 減速機の慣性（モータ軸換算）もモータが回す。慣性比では負荷の側に数える
+        torque = tLoad + jRot * alpha + (t.motor.rotorInertia + t.reducerInertia) * alpha + friction;
+        jRatio = (t.motor.rotorInertia > 0) ? (jLoad + jRot + t.reducerInertia) / t.motor.rotorInertia : 0;
+    }
+
+    /// <summary>
+    /// 減速機の表の値から、慣性・効率・回転数の上限・ピークトルクの許容を決める（計算シートの判定と同じ）
+    /// </summary>
+    private static void ApplyReducer(Track t)
+    {
+        t.reducer = (t.reducerCode != null) ? DriveCatalog.FindReducer(t.reducerCode, t.motorCode) : null;
+        t.reducerInertia = t.reducer?.inertia ?? 0f;
+        t.reducerEta = (t.reducerCode == null) ? 1f : ((t.reducer != null) && (t.reducer.efficiency > 0) ? t.reducer.efficiency : 0.9f);
+        t.speedLimit = t.motor.maxSpeed;
+        if ((t.reducer != null) && (t.reducer.maxInputSpeed > 0))
+        {
+            t.speedLimit = Mathf.Min(t.speedLimit, t.reducer.maxInputSpeed);
+        }
+        var rated = Mathf.Max(t.motor.ratedTorque, 1e-6f);
+        t.peakLimitRatio = Mathf.Min(3f, t.motor.maxTorque / rated);
+        if ((t.reducer != null) && (t.reducer.maxOutputTorque > 0) && (t.ratio > 0))
+        {
+            t.peakLimitRatio = Mathf.Min(t.peakLimitRatio, t.reducer.maxOutputTorque / t.ratio / rated);
+        }
+    }
+
+    #region 動作設定から 1 ms 刻みで 1 サイクル分を作る
+    private Coroutine simRoutine;
+    /// <summary>1 フレームに使ってよい計算の時間 [ms]（読み込みの後にフレームを分けて計算する）</summary>
+    private const double SimBudgetMs = 6;
+    /// <summary>速度・加速度を出す差分の幅 [ms]（位置の丸めの影響を小さくするため 1 ms より広く取る）</summary>
+    private const int DiffStep = 2;
+    private int simDone;
+    private int simTotal;
+
+    private static Vector3 Gravity()
+    {
+        var g = Physics.gravity;
+        return (g.sqrMagnitude < 1e-6f) ? new Vector3(0, -9.80665f, 0) : g;
+    }
+
+    /// <summary>
+    /// 内部動作の軸・時間割で動くロボットを、動作設定から 1 ms 刻みで 1 サイクル分作って計算する。
+    /// 動かした時の値を拾うと、処理が重い時に点の間隔が乱れたり動作が欠けたりして値が毎回変わるため
+    /// </summary>
+    private IEnumerator SimulateAll()
+    {
+        yield return null;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var started = Time.realtimeSinceStartup;
+        var singles = tracks.Where(d => (d.robot == null) && (d.motion != null)).ToList();
+        var robotList = robots.Where(d => (d.kin != null) && d.kin.UsesTimeChartAxes).ToList();
+        simTotal = singles.Count + robotList.Count;
+        simDone = 0;
+        var made = 0;
+        foreach (var t in singles)
+        {
+            if (t.motion.TryBuildCycle(out var pos, out var n) && (n > DiffStep * 2))
+            {
+                yield return SimulateTrack(t, pos, n, sw);
+                made++;
+            }
+            simDone++;
+        }
+        foreach (var r in robotList)
+        {
+            yield return SimulateRobot(r, sw);
+            if (r.offline)
+            {
+                made++;
+            }
+            simDone++;
+        }
+        Debug.Log($"[MotorLoad] 動作設定から 1 ms 刻みで 1 サイクル分を作りました：{made} 個（{Time.realtimeSinceStartup - started:0.0} 秒）。残りの軸は動かした時の値を使います");
+        shownGraphTrack = null;
+        simRoutine = null;
+    }
+
+    /// <summary>1 本の軸（直動・回転）</summary>
+    private IEnumerator SimulateTrack(Track t, Vector3[] pos, int n, System.Diagnostics.Stopwatch sw)
+    {
+        var parent = t.move.parent;
+        var scale = (parent != null) ? Mathf.Abs(parent.lossyScale.x) : 1f;
+        var q = new double[n];
+        for (var i = 0; i < n; i++)
+        {
+            q[i] = Vector3.Dot(pos[i], t.axisLocal) * (t.rotary ? 1.0 : scale);
+        }
+        var axisWorld = ((parent != null) ? parent.TransformDirection(t.axisLocal) : t.axisLocal).normalized;
+        var g = Gravity();
+        var rpm = new float[n];
+        var torque = new float[n];
+        var jr = new float[n];
+        var posOut = new float[n];
+        var h = DiffStep / 1000.0;
+        for (var i = 0; i < n; i++)
+        {
+            posOut[i] = (float)(t.rotary ? q[i] : q[i] * 1000.0);
+            var prev = q[(i - DiffStep + n) % n];
+            var cur = q[i];
+            var next = q[(i + DiffStep) % n];
+            double d1, d2;
+            if (t.rotary)
+            {
+                d1 = Mathf.DeltaAngle((float)prev, (float)next) * Mathf.Deg2Rad;
+                d2 = (Mathf.DeltaAngle((float)cur, (float)next) - Mathf.DeltaAngle((float)prev, (float)cur)) * Mathf.Deg2Rad;
+            }
+            else
+            {
+                d1 = next - prev;
+                d2 = next - 2 * cur + prev;
+            }
+            var v = (float)(d1 / (2 * h));
+            var a = (float)(d2 / (h * h));
+            float load, jLoad;
+            if (t.rotary)
+            {
+                // その姿勢での軸まわりの慣性と重力のトルク
+                t.motion.PoseAt(pos[i]);
+                var o = t.move.position;
+                float inertia = 0, tg = 0;
+                foreach (var b in t.blobs)
+                {
+                    if (b.node == null)
+                    {
+                        continue;
+                    }
+                    var r = WorldCog(b, cogMap) - o;
+                    inertia += b.sign * (b.mass * Vector3.Cross(axisWorld, r).sqrMagnitude + AxisInertia(b, axisWorld, cogMap));
+                    tg += b.sign * Vector3.Dot(Vector3.Cross(r, b.mass * g), axisWorld);
+                }
+                load = inertia * a - tg;
+                jLoad = inertia * t.k * t.k;
+            }
+            else
+            {
+                load = t.massKg * (a - Vector3.Dot(g, axisWorld));
+                jLoad = t.massKg * t.k * t.k;
+            }
+            MotorFromLoad(t, v, a, load, jLoad, out rpm[i], out torque[i], out jr[i]);
+            if (sw.Elapsed.TotalMilliseconds > SimBudgetMs)
+            {
+                if (t.rotary)
+                {
+                    t.motion.RestorePose();
+                }
+                yield return null;
+                sw.Restart();
+            }
+        }
+        if (t.rotary)
+        {
+            t.motion.RestorePose();
+        }
+        t.SetCycle(rpm, torque, jr, posOut);
+    }
+
+    /// <summary>
+    /// 時間割の軸（X・Y・Z）から目標を受けるロボット。1 ms ごとに目標を当てて関節を決め、
+    /// 前後（±DiffStep ms）の姿勢との差から部品の加速度、関節を少し動かしてヤコビアンを測り、仮想仕事で関節のトルクを出す
+    /// </summary>
+    private IEnumerator SimulateRobot(RobotGroup r, System.Diagnostics.Stopwatch sw)
+    {
+        var kin = r.kin;
+        var probe = r.probe;
+        var axes = kin.TimeChartAxes;
+        var keep = kin.CurrentTarget;
+        var axisPos = new Vector3[3][];
+        var axisCyc = new int[3];
+        var n = 0;
+        for (var k = 0; k < 3; k++)
+        {
+            if ((axes[k] != null) && axes[k].TryBuildCycle(out axisPos[k], out axisCyc[k]))
+            {
+                n = Math.Max(n, axisCyc[k]);
+            }
+            else
+            {
+                axisPos[k] = null;
+            }
+        }
+        var count = probe.JointCount;
+        if ((n <= DiffStep * 2) || (count == 0) || (count != r.joints.Length))
+        {
+            yield break;
+        }
+        Vector3 TargetAt(int i)
+        {
+            i = ((i % n) + n) % n;
+            float V(int k, float fallback) => (axisPos[k] != null) ? axes[k].ValueOf(axisPos[k][i % axisCyc[k]]) * 1000f : fallback;
+            return new Vector3(V(0, keep.x), V(1, keep.y), V(2, keep.z));
+        }
+        var nb = r.blobs.Count;
+        var g = Gravity();
+        var h = DiffStep / 1000.0;
+        var rpm = new float[count][];
+        var torque = new float[count][];
+        var jr = new float[count][];
+        var posOut = new float[count][];
+        for (var j = 0; j < count; j++)
+        {
+            rpm[j] = new float[n];
+            torque[j] = new float[n];
+            jr[j] = new float[n];
+            posOut[j] = new float[n];
+        }
+        var pPlus = new Vector3[nb];
+        var pMinus = new Vector3[nb];
+        var p0 = new Vector3[nb];
+        var rot0 = new Quaternion[nb];
+        var qPlus = new float[count];
+        var qMinus = new float[count];
+        var q0 = new float[count];
+        var jp = new Vector3[nb, count];
+        var jw = new Vector3[nb, count];
+        var ab = new Vector3[nb];
+        void Read(Vector3[] pos, float[] qv)
+        {
+            for (var b = 0; b < nb; b++)
+            {
+                pos[b] = (r.blobs[b].node != null) ? WorldCog(r.blobs[b], cogMap) : Vector3.zero;
+            }
+            for (var j = 0; j < count; j++)
+            {
+                qv[j] = probe.GetJoint(j);
+            }
+        }
+        try
+        {
+            for (var i = 0; i < n; i++)
+            {
+                kin.setTarget(TargetAt(i + DiffStep));
+                Read(pPlus, qPlus);
+                kin.setTarget(TargetAt(i - DiffStep));
+                Read(pMinus, qMinus);
+                kin.setTarget(TargetAt(i));
+                Read(p0, q0);
+                for (var j = 0; j < count; j++)
+                {
+                    posOut[j][i] = q0[j];
+                }
+                for (var b = 0; b < nb; b++)
+                {
+                    rot0[b] = (r.blobs[b].node != null) ? r.blobs[b].node.rotation : Quaternion.identity;
+                    ab[b] = (pPlus[b] - 2 * p0[b] + pMinus[b]) / (float)(h * h);
+                }
+                // ヤコビアン（関節を 1 つずつ少し動かして測り、今の姿勢へ戻す）
+                var qp = (float[])q0.Clone();
+                for (var j = 0; j < count; j++)
+                {
+                    qp[j] = q0[j] + ProbeStep;
+                    probe.PoseJoints(qp);
+                    var dq = probe.IsRotary(j) ? ProbeStep * Mathf.Deg2Rad : ProbeStep / 1000f;
+                    for (var b = 0; b < nb; b++)
+                    {
+                        var node = r.blobs[b].node;
+                        if (node == null)
+                        {
+                            continue;
+                        }
+                        jp[b, j] = (WorldCog(r.blobs[b], cogMap) - p0[b]) / dq;
+                        (node.rotation * Quaternion.Inverse(rot0[b])).ToAngleAxis(out var ang, out var axis);
+                        if (ang > 180f)
+                        {
+                            ang -= 360f;
+                        }
+                        jw[b, j] = (Mathf.Abs(ang) < 1e-6f) ? Vector3.zero : axis * (ang * Mathf.Deg2Rad / dq);
+                    }
+                    qp[j] = q0[j];
+                }
+                probe.PoseJoints(q0);
+                // 関節の速度・加速度（出力側 rad・m）
+                var v = new float[count];
+                var a = new float[count];
+                for (var j = 0; j < count; j++)
+                {
+                    double d1, d2;
+                    if (probe.IsRotary(j))
+                    {
+                        d1 = Mathf.DeltaAngle(qMinus[j], qPlus[j]) * Mathf.Deg2Rad;
+                        d2 = (Mathf.DeltaAngle(q0[j], qPlus[j]) - Mathf.DeltaAngle(qMinus[j], q0[j])) * Mathf.Deg2Rad;
+                    }
+                    else
+                    {
+                        d1 = (qPlus[j] - qMinus[j]) / 1000.0;
+                        d2 = (qPlus[j] - 2.0 * q0[j] + qMinus[j]) / 1000.0;
+                    }
+                    v[j] = (float)(d1 / (2 * h));
+                    a[j] = (float)(d2 / (h * h));
+                }
+                for (var j = 0; j < count; j++)
+                {
+                    float load = 0, jSum = 0;
+                    for (var b = 0; b < nb; b++)
+                    {
+                        var blob = r.blobs[b];
+                        if (blob.node == null)
+                        {
+                            continue;
+                        }
+                        var alphaB = Vector3.zero;
+                        for (var k = 0; k < count; k++)
+                        {
+                            alphaB += jw[b, k] * a[k];
+                        }
+                        load += blob.sign * (blob.mass * Vector3.Dot(ab[b] - g, jp[b, j]) + Vector3.Dot(InertiaTimes(blob, alphaB, cogMap), jw[b, j]));
+                        jSum += blob.sign * (blob.mass * jp[b, j].sqrMagnitude + Vector3.Dot(InertiaTimes(blob, jw[b, j], cogMap), jw[b, j]));
+                    }
+                    var t = r.joints[j];
+                    MotorFromLoad(t, v[j], a[j], load, jSum * t.k * t.k, out rpm[j][i], out torque[j][i], out jr[j][i]);
+                }
+                if (sw.Elapsed.TotalMilliseconds > SimBudgetMs)
+                {
+                    kin.setTarget(keep);
+                    yield return null;
+                    sw.Restart();
+                }
+            }
+        }
+        finally
+        {
+            kin.setTarget(keep);
+        }
+        for (var j = 0; j < count; j++)
+        {
+            r.joints[j].SetCycle(rpm[j], torque[j], jr[j], posOut[j]);
+        }
+        r.offline = true;
+    }
+    #endregion
+
+    /// <summary>今の時刻 [s]（動作と同じ時計）</summary>
+    private static double NowSec() => (double)SimClock.Now / SimClock.Frequency;
+
+    /// <summary>当てはめの真ん中の点</summary>
+    private const int Center = Window / 2;
+    private readonly float[] fitW1 = new float[Window];
+    private readonly float[] fitW2 = new float[Window];
+
+    /// <summary>
+    /// 時刻 t の点に 2 次式 q = c0 + c1 x + c2 x²（x は真ん中の点からの時間）を最小二乗で当てはめた時の、
+    /// 速度（c1）と加速度（2 c2）を点の値から出す重み。点の間隔はそろっていなくてよい。点が近すぎて決まらなければ false
+    /// </summary>
+    private static bool FitWeights(double[] t, float[] w1, float[] w2)
+    {
+        var x = new double[Window];
+        double s0 = Window, s1 = 0, s2 = 0, s3 = 0, s4 = 0;
+        for (var i = 0; i < Window; i++)
+        {
+            x[i] = t[i] - t[Center];
+            var x2 = x[i] * x[i];
+            s1 += x[i];
+            s2 += x2;
+            s3 += x2 * x[i];
+            s4 += x2 * x2;
+        }
+        // 正規方程式 [[s0,s1,s2],[s1,s2,s3],[s2,s3,s4]] の逆行列（2 行目・3 行目だけ使う）
+        var c00 = s2 * s4 - s3 * s3;
+        var c01 = -(s1 * s4 - s3 * s2);
+        var c02 = s1 * s3 - s2 * s2;
+        var det = s0 * c00 + s1 * c01 + s2 * c02;
+        if (Math.Abs(det) < 1e-18)
+        {
+            return false;
+        }
+        var c11 = s0 * s4 - s2 * s2;
+        var c12 = -(s0 * s3 - s1 * s2);
+        var c22 = s0 * s2 - s1 * s1;
+        for (var i = 0; i < Window; i++)
+        {
+            w1[i] = (float)((c01 + c11 * x[i] + c12 * x[i] * x[i]) / det);
+            w2[i] = (float)(2 * (c02 + c12 * x[i] + c22 * x[i] * x[i]) / det);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 出力側の動き（q・v・a：直動 m・回転 rad）と、出力側に要る力（load：直動 N・回転 N·m）・慣性（jLoad：モータ軸に換算）から、
+    /// モータの回転数・トルクを出し、サイクルの記録と CSV に入れる（普通の軸とロボットの関節で共通）
+    /// </summary>
+    private void Finish(Track t, float q, float v, float a, float load, float jLoad, double[] times)
+    {
+        MotorFromLoad(t, v, a, load, jLoad, out var rpmNow, out var torque, out var jRatioNow);
+        t.rpm = rpmNow;
+        t.torque = torque;
+        t.load = load;
+        t.jRatio = jRatioNow;
+        // サイクルの切れ目（内部処理の時刻 ÷ サイクル時間 が変わった所）で、記録したサイクルを写し取る。
+        // 値は当てはめの真ん中の点の物なので、その点の時刻で見る
+        var lagMs = (long)Math.Round((NowSec() - times[Center]) * 1000);
+        var nowMs = ((comInner != null) ? comInner.time : (long)(Time.fixedTime * 1000)) - lagMs;
+        if (nowMs < 0)
+        {
+            return;
+        }
+        var index = nowMs / t.cycleMs;
+        if (index != t.cycleIndex)
+        {
+            // 前のサイクルの続き（番号が 1 進んだ）なら、始まりから記録した 1 サイクル
+            if (index == t.cycleIndex + 1)
+            {
+                t.CloseCycle();
+                t.cycleFromStart = true;
+            }
+            else
+            {
+                // 最初・時刻が戻った（読み直し）・飛んだ時は、途中からなので使わない
+                t.cycleFromStart = false;
+            }
+            t.cycleIndex = index;
+            t.curRpm.Clear();
+            t.curTorque.Clear();
+            t.curPos.Clear();
+            t.curPhase.Clear();
+            t.curDt.Clear();
+            t.curMaxJ = 0;
+        }
+        t.curRpm.Add(t.rpm);
+        t.curTorque.Add(torque);
+        t.curPos.Add(t.rotary ? q * Mathf.Rad2Deg : q * 1000f);
+        t.curPhase.Add((float)(nowMs % t.cycleMs) / t.cycleMs);
+        // この点が受け持つ時間（前後の点との間の半分ずつ）
+        t.curDt.Add((float)((times[Center + 1] - times[Center - 1]) * 0.5));
+        t.curMaxJ = Mathf.Max(t.curMaxJ, t.jRatio);
+
+        if (csv != null)
+        {
+            if (csvRows < CsvRowMax)
+            {
+                csv.AppendLine(string.Join(",",
+                    (Time.fixedTime - csvStartTime).ToString("0.0000", CultureInfo.InvariantCulture),
+                    Csv(t.unit.mechId), Csv(t.name),
+                    F(t.rotary ? q * Mathf.Rad2Deg : q * 1000), F(t.rotary ? v * Mathf.Rad2Deg : v * 1000), F(t.rotary ? a * Mathf.Rad2Deg : a * 1000),
+                    F(load), F(t.rpm), F(torque), F(t.jRatio)));
+                csvRows++;
+            }
+            else
+            {
+                StopCsv();
+            }
+        }
+    }
+
+    private static string F(float v) => v.ToString("0.#####", CultureInfo.InvariantCulture);
+    private static string Csv(string s) => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"";
+
+
+    private void StartCsv()
+    {
+        csv = new StringBuilder();
+        csv.AppendLine("時刻[s],機番,ユニット,位置[mm|°],速度[mm/s|°/s],加速度[mm/s²|°/s²],出力側の力[N|N·m],モータ回転数[r/min],モータトルク[N·m],慣性比");
+        csvRows = 0;
+        csvStartTime = Time.fixedTime;
+    }
+
+    private void StopCsv()
+    {
+        if (csv == null)
+        {
+            return;
+        }
+        var path = Path.Combine(Application.streamingAssetsPath, "Datas", $"MotorLoad_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
+        try
+        {
+            File.WriteAllText(path, csv.ToString(), new UTF8Encoding(true));
+            Debug.Log($"[MotorLoad] {csvRows} 行を {path} に書き出しました");
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[MotorLoad] {path} に書けませんでした：{ex.Message}");
+        }
+        csv = null;
+    }
+    #endregion
+
+    #region 表
+    // ほかのメニューと同じ見た目のパネル（ComRos2PlanPanel と同じ作り：Overlay の Canvas・タイトルバーでドラッグ・閉じるボタン・見出しの帯・行の縞）
+
+    private const string CanvasName = "MotorLoadPanelCanvas";
+    private const float Pad = 8f;
+    private const float RowHeight = 24f;
+    private const float HeaderHeight = 44f;
+    private const float ButtonHeight = 26f;
+
+    /// <summary>表の列（見出し・幅・右寄せか）</summary>
+    private static readonly (string head, float width, bool right)[] Columns =
+    {
+        ("ユニット", 210f, false),
+        ("モータ型式", 105f, false),
+        ("減速比", 60f, true),
+        ("送り機構", 190f, false),
+        ("負荷質量\n[kg]", 72f, true),
+        ("現在回転数\n[r/min]", 88f, true),
+        ("最大回転数\n[r/min]", 88f, true),
+        ("定格回転数\n[r/min]", 88f, true),
+        ("現在トルク\n[N·m]", 84f, true),
+        ("ピークトルク\n[N·m]", 92f, true),
+        ("実効トルク\n[N·m]", 84f, true),
+        ("実効負荷率\n[%]", 84f, true),
+        ("ピーク負荷率\n[%]", 92f, true),
+        ("負荷慣性比", 84f, true),
+    };
+
+    private GameObject canvasGo;
+    private RectTransform panel;
+    private RectTransform body;
+    private RectTransform collapseIcon;
+    private TMP_Text titleText;
+    private bool collapsed;
+    private float expandedHeight = 200f;
+    private const float TitleTextX = 28f;
+    private const string WindowKey = "MotorLoadMonitor";
+    private RectTransform tableRoot;
+    private TMP_Text csvLabel;
+    private TMP_Text skippedLabel;
+    private TMP_Text skippedText;
+    private TMP_Text noteText;
+    private readonly List<TMP_Text[]> rowCells = new();
+    private float refreshTimer;
+
+    /// <summary>波形を出している軸（表の行。-1＝出していない）</summary>
+    private int selected = -1;
+    private const float GraphHeight = 130f;
+    private const float GraphLeft = 80f;
+    private MotorLoadGraph posGraph;
+    private MotorLoadGraph speedGraph;
+    private MotorLoadGraph torqueGraph;
+    private TMP_Text posMaxText;
+    private TMP_Text posMinText;
+    private TMP_Text speedMaxText;
+    private TMP_Text speedMinText;
+    private TMP_Text torqueMaxText;
+    private TMP_Text torqueMinText;
+    private TMP_Text graphTitle;
+
+    private static float TableWidth => Columns.Sum(d => d.width);
+    private static float PanelWidth => TableWidth + Pad * 2;
+
+    /// <summary>
+    /// 表の表示・非表示と中身を合わせる（Update から）
+    /// </summary>
+    private void UpdatePanel()
+    {
+        if (!showTable)
+        {
+            if ((panel != null) && panel.gameObject.activeSelf)
+            {
+                KmxWindows.SavePosition(panel, WindowKey);
+                panel.gameObject.SetActive(false);
+            }
+            return;
+        }
+        if (canvasGo == null)
+        {
+            BuildPanel();
+        }
+        if (tableDirty)
+        {
+            BuildRows();
+            tableDirty = false;
+        }
+        if (!panel.gameObject.activeSelf)
+        {
+            panel.gameObject.SetActive(true);
+            // 前に置いた位置へ（初めては他のメニューと重ならない位置へ）。開いた窓は前面に出す
+            if (!KmxWindows.RestorePosition(panel, WindowKey))
+            {
+                KmxPanelLayout.PlaceWithoutOverlap(panel);
+            }
+            KmxWindows.BringToFront(panel);
+            refreshTimer = 0;
+        }
+        refreshTimer -= Time.unscaledDeltaTime;
+        if (refreshTimer <= 0)
+        {
+            refreshTimer = 0.25f;
+            RefreshValues();
+        }
+    }
+
+    private void BuildPanel()
+    {
+        foreach (var c in FindObjectsByType<Canvas>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if ((c != null) && (c.gameObject.name == CanvasName))
+            {
+                Destroy(c.gameObject);
+            }
+        }
+        canvasGo = new GameObject(CanvasName);
+        canvasGo.transform.SetParent(transform, false);
+        var canvas = canvasGo.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 4990;
+        var scaler = canvasGo.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ConstantPixelSize;
+        scaler.scaleFactor = 1f;
+        scaler.dynamicPixelsPerUnit = 1f;
+        canvasGo.AddComponent<GraphicRaycaster>();
+
+        panel = new GameObject("Panel", typeof(RectTransform), typeof(Image)).GetComponent<RectTransform>();
+        panel.SetParent(canvasGo.transform, false);
+        panel.anchorMin = new Vector2(0f, 1f);
+        panel.anchorMax = new Vector2(0f, 1f);
+        panel.pivot = new Vector2(0f, 1f);
+        panel.anchoredPosition = new Vector2(16f, -16f);
+        panel.sizeDelta = new Vector2(PanelWidth, 200f);
+        panel.GetComponent<Image>().color = KmxUiStyle.PanelBackground;
+
+        // タイトルバー（ドラッグで移動・右端に閉じるボタン）
+        var title = new GameObject("TitleBar", typeof(RectTransform), typeof(Image)).GetComponent<RectTransform>();
+        title.SetParent(panel, false);
+        title.anchorMin = new Vector2(0f, 1f);
+        title.anchorMax = new Vector2(1f, 1f);
+        title.pivot = new Vector2(0f, 1f);
+        title.anchoredPosition = Vector2.zero;
+        title.sizeDelta = new Vector2(0f, KmxUiStyle.MenuTitleHeight);
+        title.GetComponent<Image>().color = KmxUiStyle.TitleBar;
+        var drag = title.gameObject.AddComponent<Ros2PanelDrag>();
+        drag.target = panel;
+        drag.onDragEnd = () => KmxWindows.SavePosition(panel, WindowKey);
+        drag.onDoubleClick = ToggleCollapsed;
+        // 最小化（▼。最小化中は右向き）
+        var collapse = KmxUiStyle.AddButton(title, "CollapseButton", new Vector2(2f, 0f), new Vector2(24f, KmxUiStyle.MenuTitleHeight), KmxUiStyle.CollapseGlyph, ToggleCollapsed);
+        collapse.transition = Selectable.Transition.None;
+        if (collapse.targetGraphic is Image collapseImg)
+        {
+            collapseImg.color = new Color(1f, 1f, 1f, 0f);
+        }
+        var collapseLabel = collapse.GetComponentInChildren<TMP_Text>(true);
+        if (collapseLabel != null)
+        {
+            collapseLabel.fontSize = 16;
+            collapseIcon = collapseLabel.rectTransform;
+            collapseIcon.anchorMin = new Vector2(0.5f, 0.5f);
+            collapseIcon.anchorMax = new Vector2(0.5f, 0.5f);
+            collapseIcon.pivot = new Vector2(0.5f, 0.5f);
+            collapseIcon.anchoredPosition = Vector2.zero;
+        }
+        titleText = KmxUiStyle.AddText(title, "TitleText", new Vector2(TitleTextX, 0f), new Vector2(400f, KmxUiStyle.MenuTitleHeight), "モータ負荷", TextAlignmentOptions.MidlineLeft);
+        titleText.fontSize = KmxUiStyle.TitleFontSize;
+        var close = KmxUiStyle.AddButton(title, "CloseButton", Vector2.zero,
+            new Vector2(KmxUiStyle.CloseButtonWidth, KmxUiStyle.MenuTitleHeight), KmxUiStyle.CloseGlyph, () => showTable = false);
+        // 右端に付ける（最小化で幅が変わっても右端）
+        var closeRt = (RectTransform)close.transform;
+        closeRt.anchorMin = new Vector2(1f, 0.5f);
+        closeRt.anchorMax = new Vector2(1f, 0.5f);
+        closeRt.pivot = new Vector2(1f, 0.5f);
+        closeRt.anchoredPosition = new Vector2(-2f, 0f);
+        close.transition = Selectable.Transition.None;
+        if (close.targetGraphic is Image closeImg)
+        {
+            closeImg.color = new Color(1f, 1f, 1f, 0f);
+        }
+        var closeLabel = close.GetComponentInChildren<TMP_Text>(true);
+        if (closeLabel != null)
+        {
+            closeLabel.fontSize = 22;
+        }
+
+        // 本体（最小化で丸ごと隠す）
+        body = new GameObject("Body", typeof(RectTransform)).GetComponent<RectTransform>();
+        body.SetParent(panel, false);
+        body.anchorMin = new Vector2(0f, 1f);
+        body.anchorMax = new Vector2(0f, 1f);
+        body.pivot = new Vector2(0f, 1f);
+        body.anchoredPosition = Vector2.zero;
+        body.sizeDelta = new Vector2(PanelWidth, 0f);
+
+        // 操作のボタン
+        var y = -KmxUiStyle.MenuTitleHeight - 6f;
+        var csvBtn = KmxUiStyle.AddButton(body, "BtnCsv", new Vector2(Pad, y), new Vector2(200f, ButtonHeight), "CSV 記録開始", () =>
+        {
+            if (csv == null)
+            {
+                StartCsv();
+            }
+            else
+            {
+                StopCsv();
+            }
+            RefreshValues();
+        });
+        csvLabel = csvBtn.GetComponentInChildren<TMP_Text>(true);
+        var skipBtn = KmxUiStyle.AddButton(body, "BtnSkipped", new Vector2(Pad + 206f, y), new Vector2(180f, ButtonHeight), "対象外の軸", () =>
+        {
+            showSkipped = !showSkipped;
+            tableDirty = true;
+        });
+        skippedLabel = skipBtn.GetComponentInChildren<TMP_Text>(true);
+
+        tableRoot = new GameObject("Table", typeof(RectTransform)).GetComponent<RectTransform>();
+        tableRoot.SetParent(body, false);
+        tableRoot.anchorMin = new Vector2(0f, 1f);
+        tableRoot.anchorMax = new Vector2(0f, 1f);
+        tableRoot.pivot = new Vector2(0f, 1f);
+        tableRoot.anchoredPosition = new Vector2(0f, y - ButtonHeight - 6f);
+        tableRoot.sizeDelta = new Vector2(PanelWidth, 0f);
+
+        KmxPanelLayout.Register(panel);
+        // 窓として登録する（クリックで前面に・Esc で閉じる）
+        KmxWindows.Register(panel, WindowKey, () => showTable = false);
+        panel.gameObject.SetActive(false);
+        tableDirty = true;
+    }
+
+    /// <summary>最小化・展開を切り替える（▼・タイトルバーのダブルクリック）</summary>
+    private void ToggleCollapsed()
+    {
+        collapsed = !collapsed;
+        ApplyCollapsed();
+    }
+
+    /// <summary>
+    /// 最小化の状態を当てる（最小化中はタイトルバーだけ）
+    /// </summary>
+    private void ApplyCollapsed()
+    {
+        if ((panel == null) || (body == null))
+        {
+            return;
+        }
+        body.gameObject.SetActive(!collapsed);
+        KmxUiStyle.SetCollapseIcon(collapseIcon, collapsed);
+        panel.sizeDelta = collapsed
+            ? new Vector2(Mathf.Ceil(TitleTextX + ((titleText != null) ? titleText.preferredWidth : 100f) + 10f + KmxUiStyle.CloseButtonWidth), KmxUiStyle.MenuTitleHeight)
+            : new Vector2(PanelWidth, expandedHeight);
+    }
+
+    /// <summary>
+    /// 表の行を作り直す（軸の数が変わった時・対象外の軸の表示を切り替えた時）
+    /// </summary>
+    private void BuildRows()
+    {
+        if (tableRoot == null)
+        {
+            return;
+        }
+        foreach (Transform c in tableRoot)
+        {
+            Destroy(c.gameObject);
+        }
+        rowCells.Clear();
+
+        // 見出し（帯の上に 2 行。単位は下の行）
+        var y = 0f;
+        var header = new GameObject("Header", typeof(RectTransform)).GetComponent<RectTransform>();
+        header.SetParent(tableRoot, false);
+        header.anchorMin = new Vector2(0f, 1f);
+        header.anchorMax = new Vector2(0f, 1f);
+        header.pivot = new Vector2(0f, 1f);
+        header.anchoredPosition = new Vector2(0f, y);
+        header.sizeDelta = new Vector2(PanelWidth, HeaderHeight);
+        KmxUiStyle.AddBand(header, "Band", 0f, HeaderHeight, KmxUiStyle.HeaderBand);
+        var x = Pad;
+        foreach (var col in Columns)
+        {
+            var t = KmxUiStyle.AddText(header, "H", new Vector2(x, 0f), new Vector2(col.width - 6f, HeaderHeight), col.head,
+                col.right ? TextAlignmentOptions.MidlineRight : TextAlignmentOptions.MidlineLeft);
+            t.color = KmxUiStyle.HeaderText;
+            // 見出しは「名前」と「[単位]」の 2 行に収める（本文の大きさだと名前が折り返して 3 行になる）
+            t.fontSize = KmxUiStyle.SmallFontSize;
+            t.textWrappingMode = TextWrappingModes.NoWrap;
+            t.overflowMode = TextOverflowModes.Overflow;
+            t.lineSpacing = -10;
+            x += col.width;
+        }
+        y -= HeaderHeight;
+
+        for (var r = 0; r < tracks.Count; r++)
+        {
+            var row = new GameObject("Row" + r, typeof(RectTransform)).GetComponent<RectTransform>();
+            row.SetParent(tableRoot, false);
+            row.anchorMin = new Vector2(0f, 1f);
+            row.anchorMax = new Vector2(0f, 1f);
+            row.pivot = new Vector2(0f, 1f);
+            row.anchoredPosition = new Vector2(0f, y);
+            row.sizeDelta = new Vector2(PanelWidth, RowHeight);
+            if (r == selected)
+            {
+                KmxUiStyle.AddBand(row, "Selected", 0f, RowHeight, new Color(KmxUiStyle.ButtonActive.r, KmxUiStyle.ButtonActive.g, KmxUiStyle.ButtonActive.b, 0.35f));
+            }
+            else if (r % 2 == 1)
+            {
+                KmxUiStyle.AddBand(row, "Stripe", 0f, RowHeight, KmxUiStyle.RowStripe);
+            }
+            // 行をクリックすると、その軸の波形を出す（もう一度クリックで閉じる）
+            var hit = row.gameObject.AddComponent<Image>();
+            hit.color = new Color(1f, 1f, 1f, 0f);
+            var rowBtn = row.gameObject.AddComponent<Button>();
+            rowBtn.transition = Selectable.Transition.None;
+            var index = r;
+            rowBtn.onClick.AddListener(() =>
+            {
+                selected = (selected == index) ? -1 : index;
+                tableDirty = true;
+            });
+            var cells = new TMP_Text[Columns.Length];
+            x = Pad;
+            for (var c = 0; c < Columns.Length; c++)
+            {
+                cells[c] = KmxUiStyle.AddText(row, "C" + c, new Vector2(x, 0f), new Vector2(Columns[c].width - 6f, RowHeight), "",
+                    Columns[c].right ? TextAlignmentOptions.MidlineRight : TextAlignmentOptions.MidlineLeft);
+                x += Columns[c].width;
+            }
+            rowCells.Add(cells);
+            y -= RowHeight;
+        }
+        if (tracks.Count == 0)
+        {
+            KmxUiStyle.AddText(tableRoot, "Empty", new Vector2(Pad, y - 4f), new Vector2(TableWidth, RowHeight),
+                "対象のサーボ軸がありません。対象外の軸を確認してください。", TextAlignmentOptions.MidlineLeft);
+            y -= RowHeight + 4f;
+        }
+
+        // 選んだ軸の波形（モータ回転数・モータトルク）。グラフは作り直すので、次の RefreshGraphs で必ず描く
+        posGraph = null;
+        speedGraph = null;
+        torqueGraph = null;
+        shownGraphTrack = null;
+        shownGraphCycle = -1;
+        if ((selected >= 0) && (selected < tracks.Count))
+        {
+            y -= 6f;
+            graphTitle = KmxUiStyle.AddText(tableRoot, "GraphTitle", new Vector2(Pad, y), new Vector2(TableWidth, RowHeight), "", TextAlignmentOptions.MidlineLeft);
+            y -= RowHeight;
+            // 時間-位置（直動 mm・回転と関節 °）
+            posGraph = AddGraph("PosGraph", tracks[selected].rotary ? "位置\n[°]" : "位置\n[mm]", ref y, out posMaxText, out posMinText);
+            y -= 6f;
+            speedGraph = AddGraph("SpeedGraph", "モータ回転数\n[r/min]", ref y, out speedMaxText, out speedMinText);
+            y -= 6f;
+            torqueGraph = AddGraph("TorqueGraph", "モータトルク\n[%]（定格=100）", ref y, out torqueMaxText, out torqueMinText);
+            var legend = KmxUiStyle.AddText(tableRoot, "Legend", new Vector2(Pad + GraphLeft, y), new Vector2(TableWidth - GraphLeft, RowHeight),
+                "横軸：1 サイクル（左端がサイクルの始まり）　橙：定格　赤：最大", TextAlignmentOptions.MidlineLeft);
+            legend.fontSize = KmxUiStyle.BodyFontSize - 2;
+            y -= RowHeight;
+        }
+
+        // 対象外の軸（理由つき）
+        y -= 6f;
+        skippedText = null;
+        if (showSkipped)
+        {
+            skippedText = KmxUiStyle.AddText(tableRoot, "Skipped", new Vector2(Pad, y), new Vector2(TableWidth, 10f),
+                skipped.Count > 0 ? string.Join("\n", skipped) : "対象外の軸はありません。", TextAlignmentOptions.TopLeft);
+            skippedText.textWrappingMode = TextWrappingModes.Normal;
+            skippedText.overflowMode = TextOverflowModes.Overflow;
+            skippedText.fontSize = KmxUiStyle.BodyFontSize - 2;
+            var h = skippedText.GetPreferredValues(skippedText.text, TableWidth, 0f).y;
+            skippedText.rectTransform.sizeDelta = new Vector2(TableWidth, h);
+            y -= h + 6f;
+        }
+
+        // 注記
+        noteText = KmxUiStyle.AddText(tableRoot, "Note", new Vector2(Pad, y), new Vector2(TableWidth, 10f),
+            "最大回転数・ピークトルク・実効トルク・負荷率・負荷慣性比は 1 サイクル（ユニットのサイクル時間）の値です。内部動作の軸とロボットは動作設定から 1 ms 刻みで作った動き、"
+            + "それ以外（直接通信など）は動かした時の値（サイクル時間が無いユニットは 10 秒）で計算しています。"
+            + "トルクは直動ユニット原動計算シートと同じ式です（負荷＋モータと減速機の慣性＋減速機の効率から出す摩擦）。減速機の慣性・効率は計算シートの減速機リスト（無い型式は慣性 0・効率 0.9）、"
+            + "送りの効率はボールねじ 0.9・台形ねじ 0.4・ベルト 1 です。回転部の慣性はプーリと台形ねじの軸を CAD の慣性モーメント（無ければ質量からピッチ円で m r²/2）で入れています。外力は含みません。"
+            + "負荷率は定格トルクに対する % で、実効 70%・ピークは許容（定格の 3 倍・減速機の瞬間最大・モータ最大の小さい方）の 70% を超えると赤です。",
+            TextAlignmentOptions.TopLeft);
+        noteText.textWrappingMode = TextWrappingModes.Normal;
+        noteText.fontSize = KmxUiStyle.BodyFontSize - 2;
+        noteText.color = KmxUiStyle.Placeholder;
+        var nh = noteText.GetPreferredValues(noteText.text, TableWidth, 0f).y;
+        noteText.rectTransform.sizeDelta = new Vector2(TableWidth, nh);
+        y -= nh + Pad;
+
+        expandedHeight = -tableRoot.anchoredPosition.y - y;
+        ApplyCollapsed();
+        RefreshValues();
+    }
+
+    /// <summary>
+    /// 波形のグラフを 1 つ足す（左に見出しと縦軸の上下の値）
+    /// </summary>
+    private MotorLoadGraph AddGraph(string name, string label, ref float y, out TMP_Text maxText, out TMP_Text minText)
+    {
+        var head = KmxUiStyle.AddText(tableRoot, name + "Label", new Vector2(Pad, y - GraphHeight * 0.5f + 22f), new Vector2(GraphLeft - 6f, 44f), label, TextAlignmentOptions.MidlineLeft);
+        head.textWrappingMode = TextWrappingModes.Normal;
+        head.overflowMode = TextOverflowModes.Overflow;
+        head.fontSize = KmxUiStyle.BodyFontSize - 2;
+        head.color = KmxUiStyle.HeaderText;
+        maxText = KmxUiStyle.AddText(tableRoot, name + "Max", new Vector2(Pad, y), new Vector2(GraphLeft - 6f, 18f), "", TextAlignmentOptions.TopRight);
+        maxText.fontSize = KmxUiStyle.BodyFontSize - 3;
+        minText = KmxUiStyle.AddText(tableRoot, name + "Min", new Vector2(Pad, y - GraphHeight + 18f), new Vector2(GraphLeft - 6f, 18f), "", TextAlignmentOptions.BottomRight);
+        minText.fontSize = KmxUiStyle.BodyFontSize - 3;
+        var rt = new GameObject(name, typeof(RectTransform)).GetComponent<RectTransform>();
+        rt.SetParent(tableRoot, false);
+        rt.anchorMin = new Vector2(0f, 1f);
+        rt.anchorMax = new Vector2(0f, 1f);
+        rt.pivot = new Vector2(0f, 1f);
+        rt.anchoredPosition = new Vector2(Pad + GraphLeft, y);
+        rt.sizeDelta = new Vector2(TableWidth - GraphLeft, GraphHeight);
+        var g = rt.gameObject.AddComponent<MotorLoadGraph>();
+        y -= GraphHeight;
+        return g;
+    }
+
+    /// <summary>
+    /// 選んだ軸の波形を今の値にする（縦は、波形と目安の線が入る大きさに合わせる）
+    /// </summary>
+    private void RefreshGraphs()
+    {
+        if ((speedGraph == null) || (torqueGraph == null) || (selected < 0) || (selected >= tracks.Count))
+        {
+            return;
+        }
+        var t = tracks[selected];
+        var cycleText = $"1 サイクル {t.cycleMs / 1000f:0.##} 秒{(t.cycleFromUnit ? "" : "（サイクル時間が無いので 10 秒で区切っています）")}";
+        if (graphTitle != null)
+        {
+            graphTitle.text = t.offline
+                ? $"{t.unit.mechId} {t.name}　{t.motorCode}　{cycleText}（動作設定から 1 ms 刻みで作った動き）"
+                : t.hasCycle
+                    ? $"{t.unit.mechId} {t.name}　{t.motorCode}　{cycleText}（動かした時の値。{t.cycleCount} サイクル目まで記録）"
+                    : $"{t.unit.mechId} {t.name}　{t.motorCode}　{cycleText}：{(simRoutine != null ? "1 ms 刻みで計算中" : "1 サイクル分の記録を待っています")}";
+        }
+        // 写し取ったサイクルが変わった時だけ描き直す（波形はサイクルごとに変わる）
+        if (shownGraphTrack == t && shownGraphCycle == t.cycleCount)
+        {
+            return;
+        }
+        shownGraphTrack = t;
+        shownGraphCycle = t.cycleCount;
+        var orange = new Color32(204, 128, 26, 220);
+        var red = new Color32(230, 51, 51, 220);
+        SetPositionGraph(posGraph, t.cyclePos, t.cyclePhase, posMaxText, posMinText);
+        SetGraph(speedGraph, t.cycleRpm, t.cyclePhase, t.motor.ratedSpeed, t.motor.maxSpeed, orange, red, speedMaxText, speedMinText, "0");
+        // トルクは定格を 100% とした %
+        var rated = (t.motor.ratedTorque > 0) ? t.motor.ratedTorque : 1f;
+        var percent = (t.cycleTorque != null) ? Array.ConvertAll(t.cycleTorque, d => d / rated * 100f) : null;
+        SetGraph(torqueGraph, percent, t.cyclePhase, 100f, t.motor.maxTorque / rated * 100f, orange, red, torqueMaxText, torqueMinText, "0");
+    }
+
+    /// <summary>
+    /// 位置の波形を描く（縦の範囲は 1 サイクルの最小〜最大に少し余白を足す）
+    /// </summary>
+    private static void SetPositionGraph(MotorLoadGraph g, float[] data, float[] phase, TMP_Text maxText, TMP_Text minText)
+    {
+        if (g == null)
+        {
+            return;
+        }
+        var n = (data != null) ? data.Length : 0;
+        var lo = 0f;
+        var hi = 0f;
+        for (var i = 0; i < n; i++)
+        {
+            lo = (i == 0) ? data[i] : Mathf.Min(lo, data[i]);
+            hi = (i == 0) ? data[i] : Mathf.Max(hi, data[i]);
+        }
+        var margin = Mathf.Max((hi - lo) * 0.05f, 1f);
+        g.data = data;
+        g.xs = phase;
+        g.start = 0;
+        g.count = n;
+        g.useRange = true;
+        g.rangeMin = lo - margin;
+        g.rangeMax = hi + margin;
+        g.references.Clear();
+        g.Redraw();
+        maxText.text = hi.ToString("0.#");
+        minText.text = lo.ToString("0.#");
+    }
+
+    private Track shownGraphTrack;
+    private int shownGraphCycle = -1;
+
+    /// <summary>
+    /// 波形を描く。縦の範囲はモータで決まる一定の幅（±最大×1.1）。橙＝定格、赤＝最大。
+    /// 横は、点のサイクルの中の位置（phase、0〜1）
+    /// </summary>
+    private static void SetGraph(MotorLoadGraph g, float[] data, float[] phase, float rated, float max, Color32 ratedColor, Color32 maxColor, TMP_Text maxText, TMP_Text minText, string format)
+    {
+        var n = (data != null) ? data.Length : 0;
+        var yMax = Mathf.Max(max, rated) * 1.1f;
+        if (yMax <= 0f)
+        {
+            yMax = 1f;
+        }
+        g.data = data;
+        g.xs = phase;
+        g.start = 0;
+        g.count = n;
+        g.yMax = yMax;
+        g.references.Clear();
+        g.references.Add((rated, ratedColor));
+        g.references.Add((max, maxColor));
+        g.Redraw();
+        maxText.text = "+" + yMax.ToString(format);
+        minText.text = "-" + yMax.ToString(format);
+    }
+
+    /// <summary>
+    /// 表の数値を今の値にする
+    /// </summary>
+    private void RefreshValues()
+    {
+        if (csvLabel != null)
+        {
+            csvLabel.text = (csv == null) ? "CSV 記録開始" : $"CSV 記録停止（{csvRows} 行）";
+        }
+        if (skippedLabel != null)
+        {
+            skippedLabel.text = showSkipped ? "対象外の軸を隠す" : $"対象外の軸（{skipped.Count}）";
+        }
+        if (titleText != null)
+        {
+            titleText.text = (simRoutine != null) ? $"モータ負荷（1 ms 刻みで計算中 {simDone}/{simTotal}）" : "モータ負荷";
+        }
+        for (var r = 0; (r < rowCells.Count) && (r < tracks.Count); r++)
+        {
+            var t = tracks[r];
+            var c = rowCells[r];
+            if (t.offline && (t.cycleRpm != null) && (t.cycleRpm.Length > 0))
+            {
+                var nowMs = (comInner != null) ? comInner.time : (long)(Time.time * 1000);
+                var idx = (int)(((nowMs % t.cycleRpm.Length) + t.cycleRpm.Length) % t.cycleRpm.Length);
+                t.rpm = t.cycleRpm[idx];
+                t.torque = t.cycleTorque[idx];
+            }
+            var rms = t.rmsTorque;
+            c[0].text = $"{t.unit.mechId} {t.name}";
+            c[1].text = t.motorCode;
+            c[2].text = (t.ratio > 1) ? $"1/{t.ratio:0.##}" : "—";
+            c[3].text = t.feed;
+            c[4].text = $"{t.massKg:0.00}";
+            c[5].text = $"{t.rpm:0}";
+            c[6].text = t.hasCycle ? $"{t.maxRpm:0}" : "—";
+            c[7].text = $"{t.motor.ratedSpeed:0}";
+            c[8].text = $"{t.torque:0.000}";
+            c[9].text = t.hasCycle ? $"{t.peakTorque:0.000}" : "—";
+            c[10].text = t.hasCycle ? $"{rms:0.000}" : "—";
+            c[11].text = t.hasCycle ? $"{rms / t.motor.ratedTorque * 100:0}" : "—";
+            c[12].text = t.hasCycle ? $"{t.peakTorque / t.motor.ratedTorque * 100:0}" : "—";
+            c[13].text = t.hasCycle ? $"{t.maxJRatio:0.0}" : "—";
+            // 原動計算シートの判定を超えたら色を変える（回転数 ≦ モータ最高と減速機の最大入力の小さい方、実効 ≦ 定格の 70%、ピーク ≦ 許容の 70%）
+            c[6].color = (t.maxRpm > t.speedLimit) ? KmxUiStyle.ButtonActive : KmxUiStyle.Text;
+            c[11].color = (rms > t.motor.ratedTorque * 0.7f) ? KmxUiStyle.ButtonActive : KmxUiStyle.Text;
+            c[12].color = (t.peakTorque > t.motor.ratedTorque * t.peakLimitRatio * 0.7f) ? KmxUiStyle.ButtonActive : KmxUiStyle.Text;
+        }
+        RefreshGraphs();
+    }
+    #endregion
+}
