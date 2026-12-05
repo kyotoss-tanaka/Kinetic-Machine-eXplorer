@@ -47,6 +47,15 @@ public class ComInner : ComBaseScript, ITagCom
         /// タイミング
         /// </summary>
         public List<ActionTimingData> timings = new();
+        /// <summary>
+        /// 今のタイミング（no）を始める予定の時刻（内部処理の通しの時刻 ms。-1＝まだ決めていない）。
+        /// 前の動作の完了が遅れて予定を過ぎても、空いたらすぐ始める（飛ばさない）。次の予定は遅れと関係なく元の時刻で進める
+        /// </summary>
+        [NonSerialized]
+        public long due = -1;
+        /// <summary>遅れをログに出したか（同じ遅れを何度も出さない）</summary>
+        [NonSerialized]
+        public bool lateLogged;
     }
 
     [Serializable]
@@ -92,6 +101,11 @@ public class ComInner : ComBaseScript, ITagCom
         /// タグ
         /// </summary>
         public string tag;
+        /// <summary>
+        /// ON の間をフレームの間に丸ごと飛び越した時に、ON を保っている（FixedUpdate が 1 回進むまで）
+        /// </summary>
+        public bool latched;
+        public float latchFixedTime;
     }
 
     /// <summary>
@@ -185,6 +199,41 @@ public class ComInner : ComBaseScript, ITagCom
     /// 現在の時間
     /// </summary>
     private long elapsedMilliseconds = 0;
+
+    /// <summary>前回の RenewData の時刻（ms。-1＝まだ無い）。時間割の時刻を通り過ぎたかの判定に使う</summary>
+    private long prevRenewTime = -1;
+
+    /// <summary>
+    /// 通しの時刻 now 以降で、サイクルの中の位置が trg になる最初の時刻
+    /// </summary>
+    private static long NextOccurrence(long now, int trg, int cycle)
+    {
+        if (cycle <= 0)
+        {
+            return now;
+        }
+        var baseTime = now - (now % cycle);
+        var t = baseTime + trg;
+        return (t < now) ? t + cycle : t;
+    }
+
+    /// <summary>
+    /// 前回から今回までの間（prev, now]に、サイクルの中の位置 on を通り過ぎたか
+    /// </summary>
+    private static bool Crossed(long prev, long now, int on, int cycle)
+    {
+        if ((cycle <= 0) || (prev < 0) || (now <= prev))
+        {
+            return false;
+        }
+        return FloorDiv(now - on, cycle) > FloorDiv(prev - on, cycle);
+    }
+
+    private static long FloorDiv(long a, long b)
+    {
+        var q = a / b;
+        return ((a % b != 0) && ((a < 0) != (b < 0))) ? q - 1 : q;
+    }
 
     /// <summary>
     /// 前回の時間
@@ -351,6 +400,24 @@ public class ComInner : ComBaseScript, ITagCom
                         value = 1;
                     }
                 }
+                // 処理が重くて ON の間をフレームの間に丸ごと飛び越した時も、ON を落とさない
+                // （FixedUpdate で読むユニットが 1 回は見られるよう、FixedUpdate が 1 回進むまで ON を保つ）
+                if ((value == 0) && Crossed(prevRenewTime, elapsedMilliseconds, timing.on, timing.cycle))
+                {
+                    timing.latched = true;
+                    timing.latchFixedTime = Time.fixedTime;
+                }
+                if (timing.latched)
+                {
+                    if ((value == 1) || (Time.fixedTime > timing.latchFixedTime))
+                    {
+                        timing.latched = false;
+                    }
+                    else
+                    {
+                        value = 1;
+                    }
+                }
                 tagDb[timing.mechId][timing.tag].Value = value;
             }
             }
@@ -376,48 +443,52 @@ public class ComInner : ComBaseScript, ITagCom
                     act.prvCycle = act.nowCycle;
                     continue;
                 }
+                // 今のタイミングを始める予定の時刻（初め・時刻が戻った時は、今の時刻から決め直す）
+                if ((act.due < 0) || (elapsedMilliseconds < prevRenewTime))
+                {
+                    act.due = NextOccurrence(elapsedMilliseconds, act.timings[act.no].trg, act.cycle);
+                    act.lateLogged = false;
+                }
                 if (mechTags[input].Value == 1)
                 {
                     // ON中完了信号待ち
                     if (mechTags[output].Value == 1)
                     {
                         offTags.Add(mechTags[input]);
-                        act.no = (act.no + 1) % act.timings.Count;
+                        AdvanceTiming(act);
                     }
                 }
                 else
                 {
-                    // OFF中であれば通過判定
+                    // OFF中であれば、予定の時刻を過ぎたら始める。
+                    // 以前は「前回から今回までの間に予定の時刻を通り過ぎたか」だけを見ていたため、
+                    // 処理が重くて前の動作の完了が遅れ、その間に予定の時刻を過ぎると、その動作をサイクルごと飛ばしていた
                     bool isContinue = act.timings[act.no].isContinue;
                     if (isContinue)
                     {
                         // 連続動作の場合は次のポイントへ
-                        act.no = (act.no + 1) % act.timings.Count;
+                        AdvanceTiming(act);
                     }
-                    else
+                    else if (elapsedMilliseconds >= act.due)
                     {
-                        var trg = act.timings[act.no].trg;
-                        if (act.prvCycle <= act.nowCycle)
+                        var late = elapsedMilliseconds - act.due;
+                        if ((late > act.cycle) && (act.cycle > 0))
                         {
-                            // 通常処理
-                            if (trg >= act.prvCycle && trg < act.nowCycle)
+                            // 1 サイクル以上遅れた時は、遅れを持ち越さないよう、予定を今のサイクルに合わせる（遅れたことはログに出す）
+                            if (!act.lateLogged)
                             {
-                                onTags.Add(mechTags[input]);
+                                act.lateLogged = true;
+                                UnityEngine.Debug.LogWarning($"[ComInner] {act.mechId} {act.name}：動作の開始が {late} ms 遅れたため、予定を今のサイクルに合わせ直しました");
                             }
+                            act.due = elapsedMilliseconds - (elapsedMilliseconds - act.due) % act.cycle;
                         }
-                        else
-                        {
-                            // 反転処理
-                            if ((trg >= act.prvCycle) || (trg <= act.nowCycle))
-                            {
-                                onTags.Add(mechTags[input]);
-                            }
-                        }
+                        onTags.Add(mechTags[input]);
                     }
                 }
                 act.prvCycle = act.nowCycle;
             }
             }
+            prevRenewTime = elapsedMilliseconds;
             // 一括出力
             foreach (var tag in onTags)
             {
@@ -458,6 +529,24 @@ public class ComInner : ComBaseScript, ITagCom
             UnityEngine.Debug.Log("ComInner : " + ex.Message);
         }
         processTime = swProcess.ElapsedMilliseconds;
+    }
+
+    /// <summary>
+    /// 次のタイミングへ進める。次の予定の時刻は、今の予定から元の時間割どおりに進める（遅れて始まっても、次は元の時刻）
+    /// </summary>
+    private static void AdvanceTiming(ActionTiming act)
+    {
+        var oldTrg = act.timings[act.no].trg;
+        act.no = (act.no + 1) % act.timings.Count;
+        var delta = (long)act.timings[act.no].trg - oldTrg;
+        if ((delta <= 0) && (act.cycle > 0))
+        {
+            delta += act.cycle;
+        }
+        if (act.due >= 0)
+        {
+            act.due += delta;
+        }
     }
 
     /// <summary>
