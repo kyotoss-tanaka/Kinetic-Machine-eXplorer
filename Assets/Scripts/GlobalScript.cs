@@ -454,6 +454,23 @@ public static class GlobalScript
     public static List<TimeChartData> timeChartDatas { get; set; } = new List<TimeChartData>();
 
     /// <summary>
+    /// 機番のマスターサイクル [ms]（タイムチャート設定のサイクル。無ければ 0）
+    /// </summary>
+    public static int MasterCycle(string mechId)
+    {
+        var d = timeChartDatas?.Find(x => (x != null) && (x.mechId == mechId));
+        return (d != null) ? d.cycle : 0;
+    }
+
+    /// <summary>
+    /// ユニットの動作のサイクル [ms]。ユニットのサイクルが 0 なら機番のマスターサイクル（それも無ければ 0）
+    /// </summary>
+    public static int UnitCycle(string mechId, int unitCycle)
+    {
+        return (unitCycle > 0) ? unitCycle : MasterCycle(mechId);
+    }
+
+    /// <summary>
     /// タイムチャート操作中
     /// </summary>
     public static bool IsInTimeChart;

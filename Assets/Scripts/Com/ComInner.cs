@@ -662,12 +662,14 @@ public class ComInner : ComBaseScript, ITagCom
         acts = new();
         foreach (var actionSetting in actionSettings)
         {
+            // ユニットのサイクルが 0 なら、機番のマスターサイクル（タイムチャート設定のサイクル）で回す
+            var cycle = GlobalScript.UnitCycle(actionSetting.mechId, actionSetting.cycle);
             var act = new ActionTiming
             {
                 name = actionSetting.name,
                 index = actionSettings.IndexOf(actionSetting),
                 mechId = actionSetting.mechId,
-                cycle = actionSetting.cycle,
+                cycle = cycle,
                 timings = new()
             };
             foreach (var action in actionSetting.actions)
@@ -694,7 +696,12 @@ public class ComInner : ComBaseScript, ITagCom
                 }
                 act.timings.Add(timing);
             }
-            if (act.timings.Count > 0)
+            if ((act.timings.Count > 0) && (act.cycle <= 0))
+            {
+                // 0 で割らないよう時間割には入れない（タグは上で作ってある）
+                UnityEngine.Debug.LogWarning($"[ComInner] {act.mechId} {act.name}：ユニットのサイクルもマスターサイクルも 0 なので、内部処理では動かしません");
+            }
+            else if (act.timings.Count > 0)
             {
                 acts.Add(act);
             }

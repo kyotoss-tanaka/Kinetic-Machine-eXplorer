@@ -615,6 +615,14 @@ public class AxisMotionBase : KinematicsBase
     /// <summary>
     /// チャック設定を行う
     /// </summary>
+    /// <summary>
+    /// この軸に合わせて動く同期ユニット（ChuckUnitInfo の子。動作オブジェクトのある物）
+    /// </summary>
+    public IEnumerable<UnitSetting> ChuckChildUnits =>
+        (chuckSetting?.children == null)
+            ? Enumerable.Empty<UnitSetting>()
+            : chuckSetting.children.Where(c => (c?.setting != null) && (c.setting.moveObject != null)).Select(c => c.setting);
+
     public void RenewChuckSetting(ChuckUnitSetting chuckSetting)
     {
         if ((chuckSetting != null) && (this.chuckSetting != null))

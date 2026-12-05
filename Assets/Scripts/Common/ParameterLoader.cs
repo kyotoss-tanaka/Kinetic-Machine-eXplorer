@@ -904,30 +904,13 @@ namespace Parameters
                 }
                 else
                 {
-                    // ★重い MeshCollider(SAColliderBuilder・凹Raw)は廃止し、メッシュ直読みの軽量干渉チェッカで機械干渉を可視化。
-                    //   チェック対象(a側)=「isCollision かつ 動作する(actionSetting!=null)」ユニット。
-                    //   ＝ROS2障害物(isCollisionの実体箱)とは独立。相手(b側)=機械全体。ON/OFF は GlobalScript.isCollision。
-                    var movingRoots = new List<GameObject>();
-                    var checkedRoots = new HashSet<GameObject>();
-                    foreach (var obj in movableObjs)
-                    {
-                        if (obj == null || obj.obj == null) { continue; }
-                        movingRoots.Add(obj.obj);
-                        if (unitSettings.Exists(u => u.mechId == obj.key && u.isCollision && u.actionSetting != null))
-                        {
-                            checkedRoots.Add(obj.obj);
-                        }
-                    }
-                    if (checkedRoots.Count > 0)
-                    {
-                        SetProgressLabel("Preparing Interference Checker");
-                        yield return null; // 1フレーム待
-                        var checker = globalSetting.GetComponent<MachineInterferenceChecker>();
-                        if (checker == null) { checker = globalSetting.AddComponent<MachineInterferenceChecker>(); }
-                        checker.Setup(movingRoots, checkedRoots, prefabObj);
-                        // 新チェッカ稼働中は旧 WorkCollisionScript(BoxColliderトリガ判定)を無効化(二重赤/誤検知防止)
-                        GlobalScript.useMeshInterference = true;
-                    }
+                    // 機械の干渉は KMX.Interference.InterferenceMonitor（1 周を 1 ms ごとに凸包で調べる）に任せる。
+                    //   ON/OFF は Use Collision Detection（GlobalScript.isCollision）。ロードが終わると InterferenceMonitor が自分で作り直す。
+                    //   以前のメッシュ直読みのチェッカ（MachineInterferenceChecker）と、BoxCollider のトリガで赤くする判定
+                    //   （WorkCollisionScript）は使わない（二重の判定・誤検知を防ぐ）
+                    var oldChecker = globalSetting.GetComponent<MachineInterferenceChecker>();
+                    if (oldChecker != null) { Destroy(oldChecker); }
+                    GlobalScript.useMeshInterference = true;
                 }
             }
             // 全てのマテリアル更新
@@ -999,7 +982,15 @@ namespace Parameters
                 {
                     continue;
                 }
-                loadCulledCameras.Add(new KeyValuePair<Camera, int>(cam, cam.cullingMask));
+                // 前のロードが途中で止まった（再生中にスクリプトを読み直したなど）時は、UI だけのまま残っている。
+                // それを元の値として控えると、ロードが終わっても 3D が映らなくなるので、全部を映す値に戻す
+                var org = cam.cullingMask;
+                if (org == uiMask)
+                {
+                    Debug.LogWarning($"[FrameRate] カメラ {cam.name} が UI だけを映すままだったので、全部を映すように戻します（前のロードが途中で止まった）");
+                    org = ~0;
+                }
+                loadCulledCameras.Add(new KeyValuePair<Camera, int>(cam, org));
                 cam.cullingMask = uiMask;
             }
         }

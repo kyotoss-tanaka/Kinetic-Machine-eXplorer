@@ -644,7 +644,8 @@ public class MotionInternal : AxisMotionBase
     /// 動作設定どおりに動いたとして、1 サイクル分の位置（innerPosition と同じ表し方）を 1 ms 刻みで作る。
     /// 各動作は開始時刻 trg で始まり、前の動作が終わっていなければ終わってから始める（ComInner と同じ決まり）。
     /// 動きは Generate_ST_Curve・Tick と同じ作り方。周期的な動きなので 2 サイクル分作り、2 サイクル目を返す。
-    /// 実際の動作の状態は変えない。回り続ける軸・バケット・拡張機構のモード変更・動作の無いユニットは作らない（false）
+    /// 実際の動作の状態は変えない。回り続ける軸・バケット・拡張機構のモード変更・動作の無いユニットは作らない（false）。
+    /// サイクルは ComInner と同じく、ユニットのサイクルが 0 なら機番のマスターサイクル（それも 0 なら内部処理で動かないので false）
     /// </summary>
     public bool TryBuildCycle(out Vector3[] positions, out int cycleMs)
     {
@@ -657,14 +658,7 @@ public class MotionInternal : AxisMotionBase
             return false;
         }
         var actions = setting.actions;
-        cycleMs = setting.cycle;
-        if (cycleMs <= 0)
-        {
-            foreach (var a in actions)
-            {
-                cycleMs = Math.Max(cycleMs, a.trg + (int)Math.Round((a.time + a.stop) * Thousand));
-            }
-        }
+        cycleMs = GlobalScript.UnitCycle(setting.mechId, setting.cycle);
         if (cycleMs <= 0)
         {
             return false;

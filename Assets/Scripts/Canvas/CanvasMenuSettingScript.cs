@@ -3,6 +3,7 @@ using Parameters;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using KMX.Interference;
 using TMPro;
 using Unity.VisualScripting;
 using UnityEngine;
@@ -58,6 +59,8 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         // HMX 用の書き出し（RobotAssembly.json・ExMechTable.json）と、モータの負荷の表の行を足す
         AddHmxExportRow();
         AddMotorLoadRow();
+        // 干渉チェック（Use Collision Detection）の設定と、計算し直すボタンの行を足す
+        AddInterferenceRows();
 
         base.Awake();
 
@@ -70,6 +73,16 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
             emuSyncText.fontSizeMin = 9f;
             emuSyncText.fontSizeMax = KmxUiStyle.BodyFontSize;
         }
+        if (recalcText != null)
+        {
+            // 「Recalc  Hit 2 / Warn 1」のように長くなるので、幅に収まるよう縮める
+            recalcText.enableAutoSizing = true;
+            recalcText.fontSizeMin = 9f;
+            recalcText.fontSizeMax = KmxUiStyle.BodyFontSize;
+        }
+        RenewRecalcButton();
+        // 干渉チェックの行は Use Collision Detection が ON の時だけ出す
+        SetInterferenceGroupVisible(AppSettings.UseCollision);
 
         fpsText = GetComponentsInChildren<TextMeshProUGUI>().Where(d => d.name == "FpsText").ToList()[0];
         timeText = GetComponentsInChildren<TextMeshProUGUI>().Where(d => d.name == "TimeText").ToList()[0];
@@ -239,23 +252,285 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
     /// </summary>
     private Button AddButtonRow(Button above, string name, string label, string text, UnityEngine.Events.UnityAction onClick)
     {
-        if (above == null)
+        return (above == null) ? null : AddButtonRow((RectTransform)above.transform, name, label, text, onClick);
+    }
+
+    private Button AddButtonRow(RectTransform above, string name, string label, string text, UnityEngine.Events.UnityAction onClick)
+    {
+        var y = NextRow(above, name, label, out var contents, out var rowHeight);
+        if (contents == null)
         {
             return null;
         }
-        var lastRt = (RectTransform)above.transform;
-        var contents = lastRt.parent as RectTransform;
-        var rowHeight = lastRt.sizeDelta.y + 6f;
-        var y = lastRt.anchoredPosition.y + 3f - rowHeight;
-        KmxUiStyle.AddText(contents, name + "Label", new Vector2(KmxUiStyle.PanelPadding, y), new Vector2(105f, rowHeight), label, TextAlignmentOptions.MidlineLeft);
-        var btn = KmxUiStyle.AddButton(contents, "Btn" + name, new Vector2(115f, y - 3f), new Vector2(lastRt.sizeDelta.x, rowHeight - 6f), text, onClick);
-        if (contents != null)
-        {
-            contents.sizeDelta += new Vector2(0f, rowHeight);
-        }
-        ((RectTransform)transform).sizeDelta += new Vector2(0f, rowHeight);
-        return btn;
+        return KmxUiStyle.AddButton(contents, "Btn" + name, new Vector2(115f, y - 3f), new Vector2(above.sizeDelta.x, rowHeight - 6f), text, onClick);
     }
+
+    /// <summary>
+    /// 直前の行の下に 1 行分の場所を取ってラベルを置き、中身の入れ物とパネルを伸ばす（戻り値は行の上端の y）
+    /// </summary>
+    private float NextRow(RectTransform above, string name, string label, out RectTransform contents, out float rowHeight)
+    {
+        contents = above?.parent as RectTransform;
+        rowHeight = (above != null) ? above.sizeDelta.y + 6f : 0f;
+        if (contents == null)
+        {
+            return 0f;
+        }
+        var y = above.anchoredPosition.y + 3f - rowHeight;
+        KmxUiStyle.AddText(contents, name + "Label", new Vector2(KmxUiStyle.PanelPadding, y), new Vector2(105f, rowHeight), label, TextAlignmentOptions.MidlineLeft);
+        contents.sizeDelta += new Vector2(0f, rowHeight);
+        ((RectTransform)transform).sizeDelta += new Vector2(0f, rowHeight);
+        return y;
+    }
+
+    #region 干渉チェック（Use Collision Detection）
+    /// <summary>画面で変える干渉チェックの設定（保存してある値から始める。計算に使うのは Recalc・F5 の時）</summary>
+    private InterferenceSetting interferenceEdit;
+    private TMP_InputField marginInput;
+    private TMP_InputField minPartInput;
+    private TMP_InputField maxPiecesInput;
+    private TMP_InputField minPieceInput;
+    private Button gizmoButton;
+    private Button recalcButton;
+    private TMP_Text recalcText;
+    private Button reportButton;
+    private int summaryVersion = -1;
+    private int summaryHit;
+    private int summaryWarn;
+
+    /// <summary>Use Collision Detection の下にまとめた干渉チェックの行（ON の時だけ出す）</summary>
+    private RectTransform interferenceGroup;
+    private float interferenceGroupHeight;
+    private bool interferenceGroupShown;
+    /// <summary>まとめの下にある行（まとめを出す・隠す時に上下へずらす）</summary>
+    private readonly List<RectTransform> belowInterferenceGroup = new();
+
+    private static readonly string[] GizmoLabels = { "Off", "Hit / Warn", "Near pairs", "All" };
+
+    /// <summary>
+    /// 干渉チェックの行を、Use Collision Detection のすぐ下に、字下げしてまとめて足す
+    /// （余裕代・小さい部品・凹んだ部品の分け方・凸包の表示・計算し直すボタン）。下にある行はその分ずらす
+    /// </summary>
+    private void AddInterferenceRows()
+    {
+        var col = GetComponentsInChildren<Toggle>(true).FirstOrDefault(d => d.name == "UseColliderToggle");
+        var refBtn = motorLoadButton ?? hmxExportButton ?? emuClockButton;
+        if ((col == null) || (refBtn == null))
+        {
+            return;
+        }
+        var colRt = (RectTransform)col.transform;
+        var contents = colRt.parent as RectTransform;
+        if (contents == null)
+        {
+            return;
+        }
+        var refRt = (RectTransform)refBtn.transform;
+        var rowH = refRt.sizeDelta.y + 6f;
+        var ctrlW = refRt.sizeDelta.x;
+        // まとめより下にある行（この時点で足し終えている行を含む）
+        foreach (Transform c in contents)
+        {
+            if ((c != colRt) && (c is RectTransform rt) && (rt.localPosition.y < colRt.localPosition.y - 0.5f))
+            {
+                belowInterferenceGroup.Add(rt);
+            }
+        }
+        interferenceGroup = new GameObject("InterferenceGroup", typeof(RectTransform)).GetComponent<RectTransform>();
+        interferenceGroup.SetParent(contents, false);
+        interferenceGroup.anchorMin = new Vector2(0f, 1f);
+        interferenceGroup.anchorMax = new Vector2(0f, 1f);
+        interferenceGroup.pivot = new Vector2(0f, 1f);
+        interferenceGroup.anchoredPosition = new Vector2(0f, colRt.anchoredPosition.y - colRt.sizeDelta.y);
+
+        interferenceEdit = InterferenceSetting.Load();
+        var s = interferenceEdit;
+        var row = 0;
+        // 字下げした行の、ラベルと入れる部品の位置
+        const float indent = 14f;
+        float RowY() => -rowH * row;
+        void Label(string name, string label)
+        {
+            KmxUiStyle.AddText(interferenceGroup, name + "Label", new Vector2(KmxUiStyle.PanelPadding + indent, RowY()), new Vector2(105f - indent, rowH), label, TextAlignmentOptions.MidlineLeft);
+        }
+        TMP_InputField Input(string name, string label, string text, bool integer, UnityEngine.Events.UnityAction<string> onEnd)
+        {
+            Label(name, label);
+            var input = KmxUiStyle.AddInputField(interferenceGroup, "Input" + name, new Vector2(115f, RowY() - 3f), new Vector2(ctrlW, rowH - 6f), text);
+            input.contentType = integer ? TMP_InputField.ContentType.IntegerNumber : TMP_InputField.ContentType.DecimalNumber;
+            input.onEndEdit.AddListener(onEnd);
+            row++;
+            return input;
+        }
+        Button Btn(string name, string label, string text, UnityEngine.Events.UnityAction onClick)
+        {
+            Label(name, label);
+            var btn = KmxUiStyle.AddButton(interferenceGroup, "Btn" + name, new Vector2(115f, RowY() - 3f), new Vector2(ctrlW, rowH - 6f), text, onClick);
+            row++;
+            return btn;
+        }
+
+        // 計算は押した時だけ（Use Collision Detection を入れても計算しない。結果は F5 まで残り、ON/OFF で表示だけ切り替える）
+        recalcButton = Btn("Interference", "Result", "Calculate", () =>
+        {
+            InterferenceMonitor.Instance?.Recalculate();
+            RenewRecalcButton();
+        });
+        recalcText = recalcButton.GetComponentInChildren<TMP_Text>(true);
+        reportButton = Btn("InterferenceReport", "Report", "Show", () =>
+        {
+            InterferencePanel.Visible = !InterferencePanel.Visible;
+            RenewRecalcButton();
+        });
+        marginInput = Input("ClearanceMargin", "Margin mm", Num(s.marginMm), false, v => SetInterferenceValue(v, x => s.marginMm = x, () => s.marginMm, marginInput));
+        minPartInput = Input("MinPart", "Min Part mm", Num(s.minPartMm), false, v => SetInterferenceValue(v, x => s.minPartMm = x, () => s.minPartMm, minPartInput));
+        maxPiecesInput = Input("MaxPieces", "Max Pieces", Num(s.maxPiecesPerPart), true, v => SetInterferenceValue(v, x => s.maxPiecesPerPart = Mathf.RoundToInt(x), () => s.maxPiecesPerPart, maxPiecesInput));
+        minPieceInput = Input("MinPiece", "Min Piece mm", Num(s.minPieceMm), false, v => SetInterferenceValue(v, x => s.minPieceMm = x, () => s.minPieceMm, minPieceInput));
+        gizmoButton = Btn("HullView", "Hull View", GizmoLabels[s.gizmoMode], () =>
+        {
+            // 描く物は計算し直さなくても変わる（Use Collision Detection が ON の間、画面に線で描く）
+            s.gizmoMode = (s.gizmoMode + 1) % GizmoLabels.Length;
+            s.Save();
+            if (InterferenceMonitor.Instance != null)
+            {
+                InterferenceMonitor.Instance.Setting.gizmoMode = s.gizmoMode;
+            }
+            var text = gizmoButton.GetComponentInChildren<TMP_Text>(true);
+            if (text != null)
+            {
+                text.text = GizmoLabels[s.gizmoMode];
+            }
+        });
+
+        // 出している状態で作る（枠の組み立てで色・フォントをそろえるため）。隠すのは枠の組み立ての後
+        interferenceGroupHeight = rowH * row;
+        interferenceGroup.sizeDelta = new Vector2(115f + ctrlW, interferenceGroupHeight);
+        foreach (var rt in belowInterferenceGroup)
+        {
+            rt.anchoredPosition -= new Vector2(0f, interferenceGroupHeight);
+        }
+        contents.sizeDelta += new Vector2(0f, interferenceGroupHeight);
+        ((RectTransform)transform).sizeDelta += new Vector2(0f, interferenceGroupHeight);
+        interferenceGroupShown = true;
+    }
+
+    /// <summary>
+    /// 干渉チェックのまとめを出す・隠す（下の行をずらし、パネルの高さを変える）
+    /// </summary>
+    private void SetInterferenceGroupVisible(bool show)
+    {
+        if ((interferenceGroup == null) || (show == interferenceGroupShown))
+        {
+            return;
+        }
+        var dh = show ? interferenceGroupHeight : -interferenceGroupHeight;
+        foreach (var rt in belowInterferenceGroup)
+        {
+            if (rt != null)
+            {
+                rt.anchoredPosition -= new Vector2(0f, dh);
+            }
+        }
+        if (interferenceGroup.parent is RectTransform contents)
+        {
+            contents.sizeDelta += new Vector2(0f, dh);
+        }
+        SetPanelSize(PanelSize + new Vector2(0f, dh));
+        interferenceGroup.gameObject.SetActive(show);
+        interferenceGroupShown = show;
+    }
+
+    private static string Num(float v) => v.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// 入力を設定に入れて保存し、範囲に収めた値を欄に戻す（読めない時は元の値に戻す）
+    /// </summary>
+    private void SetInterferenceValue(string text, Action<float> set, Func<float> get, TMP_InputField input)
+    {
+        if (float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v))
+        {
+            set(v);
+            interferenceEdit.Save();
+        }
+        // Save で範囲に収めた値
+        input?.SetTextWithoutNotify(Num(get()));
+        RenewRecalcButton();
+    }
+
+    /// <summary>
+    /// 計算し直すボタンの文字と色を今の状態にする（OFF・計算中の進み・結果・設定を変えたか）
+    /// </summary>
+    private void RenewRecalcButton()
+    {
+        if (recalcButton == null)
+        {
+            return;
+        }
+        var mon = InterferenceMonitor.Instance;
+        string text;
+        var active = false;
+        if (mon == null)
+        {
+            text = "-";
+        }
+        else if (mon.IsRunning)
+        {
+            text = $"Calculating {mon.Progress * 100f:0}%";
+            active = true;
+        }
+        else if (mon.IsReady && InterferenceChanged(mon.Setting))
+        {
+            text = "Recalc (changed)";
+            active = true;
+        }
+        else if (mon.IsReady)
+        {
+            // ユニットの組の数（表と同じ数え方）
+            if (summaryVersion != mon.ResultVersion)
+            {
+                var sum = mon.SummarizeCycle();
+                summaryHit = sum.Count(d => d.Kind == Severity.Interference);
+                summaryWarn = sum.Count - summaryHit;
+                summaryVersion = mon.ResultVersion;
+            }
+            text = $"Recalc  Hit {summaryHit} / Warn {summaryWarn}";
+        }
+        else
+        {
+            text = "Calculate";
+        }
+        if (reportButton != null)
+        {
+            var rt = reportButton.GetComponentInChildren<TMP_Text>(true);
+            if (rt != null)
+            {
+                rt.text = InterferencePanel.Visible ? "Hide" : "Show";
+            }
+            if (reportButton.targetGraphic is UnityEngine.UI.Image rimg)
+            {
+                rimg.color = InterferencePanel.Visible ? KmxUiStyle.ButtonActive : KmxUiStyle.Button;
+            }
+        }
+        if (recalcText != null)
+        {
+            recalcText.text = text;
+        }
+        recalcButton.interactable = (mon != null) && GlobalScript.isLoaded && !GlobalScript.isLoading;
+        if (recalcButton.targetGraphic is UnityEngine.UI.Image img)
+        {
+            img.color = active ? KmxUiStyle.ButtonActive : KmxUiStyle.Button;
+        }
+    }
+
+    /// <summary>画面の値が、最後に計算した時の値と違うか</summary>
+    private bool InterferenceChanged(InterferenceSetting used)
+    {
+        var s = interferenceEdit;
+        return (s != null) && (used != null)
+            && (!Mathf.Approximately(s.marginMm, used.marginMm) || !Mathf.Approximately(s.minPartMm, used.minPartMm)
+                || (s.maxPiecesPerPart != used.maxPiecesPerPart) || !Mathf.Approximately(s.minPieceMm, used.minPieceMm));
+    }
+    #endregion
 
     /// <summary>
     /// HMX 用の書き出しの行を足す（ロボットの組み立ての値を Datas/RobotAssembly.json に、拡張機構の動きの表を Datas/ExMechTable.json に）
@@ -284,6 +559,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         {
             MotorLoadMonitor.TableVisible = !MotorLoadMonitor.TableVisible;
             RenewMotorLoadButton();
+            RenewRecalcButton();
         });
         motorLoadText = motorLoadButton?.GetComponentInChildren<TMP_Text>(true);
     }
@@ -438,6 +714,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
             RenewEmuSyncButton();
             RenewEmuClockButton();
             RenewMotorLoadButton();
+            RenewRecalcButton();
         }
     }
 
@@ -482,6 +759,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
     public void useColliderToggle_onValueChanged(bool value)
     {
         AppSettings.UseCollision = value;
+        SetInterferenceGroupVisible(value);
     }
 
     /// <summary>

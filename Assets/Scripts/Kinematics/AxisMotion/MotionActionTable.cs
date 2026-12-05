@@ -111,6 +111,34 @@ public class MotionActionTable : AxisMotionBase
         };
     }
 
+    /// <summary>テーブルの 1 サイクルの長さ [ms]（0 の時は 1000。MyFixedUpdate と同じ）</summary>
+    public int TableCycle => unitSetting.actionSetting.cycle == 0 ? 1000 : unitSetting.actionSetting.cycle;
+
+    /// <summary>動作テーブルを持っているか</summary>
+    public bool HasTable => (actionTableData != null) && (actionTableData.datas.Count > 0);
+
+    /// <summary>
+    /// サイクルの中の時刻 [ms] での、動作オブジェクトのローカルの位置（直動）か角度（回転）（MyFixedUpdate と同じ計算）
+    /// </summary>
+    public Vector3 LocalAt(int t, ref int index)
+    {
+        decimal v = 0;
+        CommonFunction.FindActionSpan(actionTableData.datas, t, ref index, out var before, out var after);
+        if (before != null && after != null && before.time != after.time)
+        {
+            v = before.value + (after.value - before.value) * (t - before.time) / (after.time - before.time);
+        }
+        else
+        {
+            v = before != null ? before.value : (after != null ? after.value : v);
+        }
+        var p = ((float)v / (rate == 0 ? 1000f : rate) + offset) * unitSetting.actionSetting.dir;
+        return moveDir * p;
+    }
+
+    /// <summary>テーブルで動かす物（MyFixedUpdate と同じ物）</summary>
+    public Transform MovingTransform => (moveObject != null) ? moveObject.transform : null;
+
     protected override void MyFixedUpdate()
     {
         time = GlobalScript.GetTagData(cycleTag);
