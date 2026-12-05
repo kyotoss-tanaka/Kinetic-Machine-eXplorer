@@ -1,4 +1,4 @@
-using Parameters;
+﻿using Parameters;
 using System.Collections.Generic;
 using System.Globalization;
 using TMPro;
@@ -14,8 +14,13 @@ using UnityEngine.UI;
 /// </summary>
 public class UnitManualPanel : MonoBehaviour
 {
-    private const float Width = 280f;
-    private const float RowHeight = 26f;
+    private const float Width = 360f;
+    private const float RowHeight = 28f;
+    private const float TitleTextX = 28f;
+    /// <summary>位置を覚える時の名前</summary>
+    private const string WindowKey = "UnitManualPanel";
+    /// <summary>本文（マニュアルのチェック・注記・軸の行）の始まり</summary>
+    private const float BodyTop = -KmxUiStyle.MenuTitleHeight - 6f;
 
     /// <summary>
     /// 名前をドラッグした時の変化量の倍率（軸ごとの刻み × この倍率 が 1ピクセルあたりの変化量）
@@ -23,6 +28,10 @@ public class UnitManualPanel : MonoBehaviour
     private const float DragGain = 10f;
 
     private RectTransform panel;
+    private RectTransform body;
+    private RectTransform collapseIcon;
+    private bool collapsed;
+    private float expandedHeight = 120f;
     private RectTransform anchorPanel;
     private TMP_Text titleText;
     private Toggle manualToggle;
@@ -78,14 +87,64 @@ public class UnitManualPanel : MonoBehaviour
         title.gameObject.AddComponent<Image>().color = KmxUiStyle.TitleBar;
         var drag = title.gameObject.AddComponent<Ros2PanelDrag>();
         drag.target = panel;
+        drag.onDragEnd = () => KmxWindows.SavePosition(panel, WindowKey);
+        drag.onDoubleClick = ToggleCollapsed;
         title.gameObject.AddComponent<MovedFlag>().owner = this;
-        titleText = MakeLabel(title, "Title", "マニュアル操作", 14, new Vector2(8f, 0f), Width - 16f, KmxUiStyle.MenuTitleHeight);
+        // 最小化（▼）・タイトル・閉じる（×）。ほかのパネルと同じ並び
+        var collapse = KmxUiStyle.AddButton(title, "CollapseButton", new Vector2(2f, 0f), new Vector2(24f, KmxUiStyle.MenuTitleHeight), KmxUiStyle.CollapseGlyph, ToggleCollapsed);
+        collapse.transition = Selectable.Transition.None;
+        collapse.targetGraphic.color = new Color(1f, 1f, 1f, 0f);
+        var collapseLabel = collapse.GetComponentInChildren<TMP_Text>(true);
+        collapseLabel.fontSize = 16;
+        collapseIcon = collapseLabel.rectTransform;
+        collapseIcon.anchorMin = new Vector2(0.5f, 0.5f);
+        collapseIcon.anchorMax = new Vector2(0.5f, 0.5f);
+        collapseIcon.pivot = new Vector2(0.5f, 0.5f);
+        collapseIcon.anchoredPosition = Vector2.zero;
+        titleText = MakeLabel(title, "Title", "マニュアル操作", (int)KmxUiStyle.TitleFontSize, new Vector2(TitleTextX, 0f), Width - TitleTextX - KmxUiStyle.CloseButtonWidth - 8f, KmxUiStyle.MenuTitleHeight);
         titleText.raycastTarget = false;
+        var close = KmxUiStyle.AddButton(title, "CloseButton", Vector2.zero, new Vector2(KmxUiStyle.CloseButtonWidth, KmxUiStyle.MenuTitleHeight), KmxUiStyle.CloseGlyph, Hide);
+        var closeRt = (RectTransform)close.transform;
+        closeRt.anchorMin = new Vector2(1f, 0.5f);
+        closeRt.anchorMax = new Vector2(1f, 0.5f);
+        closeRt.pivot = new Vector2(1f, 0.5f);
+        closeRt.anchoredPosition = new Vector2(-2f, 0f);
+        close.transition = Selectable.Transition.None;
+        close.targetGraphic.color = new Color(1f, 1f, 1f, 0f);
+        close.GetComponentInChildren<TMP_Text>(true).fontSize = 22;
 
-        manualToggle = MakeToggle(panel, "TogManual", "マニュアル（タグを無視してここの値で動かす）", new Vector2(8f, -KmxUiStyle.MenuTitleHeight - 6f), OnManualChanged);
-        noteText = MakeLabel(panel, "Note", "", 12, new Vector2(8f, -KmxUiStyle.MenuTitleHeight - 32f), Width - 16f, 20f);
-        noteText.color = new Color(1f, 1f, 1f, 0.6f);
+        // 本文（最小化で丸ごと隠す）
+        body = MakeRect("Body", panel);
+        body.anchorMin = new Vector2(0f, 1f);
+        body.anchorMax = new Vector2(0f, 1f);
+        body.pivot = new Vector2(0f, 1f);
+        body.anchoredPosition = Vector2.zero;
+        body.sizeDelta = new Vector2(Width, 0f);
+        manualToggle = MakeToggle(body, "TogManual", "マニュアル（タグを無視してここの値で動かす）", new Vector2(8f, BodyTop), OnManualChanged);
+        noteText = MakeLabel(body, "Note", "", (int)KmxUiStyle.SmallFontSize, new Vector2(8f, BodyTop - 26f), Width - 16f, 36f);
+        noteText.color = KmxUiStyle.Placeholder;
+        noteText.textWrappingMode = TextWrappingModes.Normal;
+        noteText.alignment = TextAlignmentOptions.TopLeft;
         noteText.raycastTarget = false;
+
+        // 窓として登録する（クリックで前面に・Esc で閉じる）
+        KmxWindows.Register(panel, WindowKey, Hide);
+    }
+
+    /// <summary>最小化・展開を切り替える（▼・タイトルバーのダブルクリック）</summary>
+    private void ToggleCollapsed()
+    {
+        collapsed = !collapsed;
+        ApplyCollapsed();
+    }
+
+    private void ApplyCollapsed()
+    {
+        body.gameObject.SetActive(!collapsed);
+        KmxUiStyle.SetCollapseIcon(collapseIcon, collapsed);
+        panel.sizeDelta = collapsed
+            ? new Vector2(Mathf.Ceil(TitleTextX + titleText.preferredWidth + 10f + KmxUiStyle.CloseButtonWidth), KmxUiStyle.MenuTitleHeight)
+            : new Vector2(Width, expandedHeight);
     }
 
     /// <summary>
@@ -112,32 +171,43 @@ public class UnitManualPanel : MonoBehaviour
         rows.Clear();
 
         titleText.text = $"マニュアル操作：{unitSetting.name}";
-        var y = -KmxUiStyle.MenuTitleHeight - 56f;
+        float y;
         if (axes == null)
         {
             manualToggle.gameObject.SetActive(false);
             noteText.text = script == null ? "動かすユニットではありません" : "このユニットはマニュアルに対応していません";
-            noteText.rectTransform.anchoredPosition = new Vector2(8f, -KmxUiStyle.MenuTitleHeight - 8f);
-            y = -KmxUiStyle.MenuTitleHeight - 36f;
+            noteText.rectTransform.anchoredPosition = new Vector2(8f, BodyTop);
+            y = BodyTop - NoteHeight();
         }
         else
         {
             manualToggle.gameObject.SetActive(true);
             manualToggle.SetIsOnWithoutNotify(script.ManualMode);
-            noteText.text = "名前を左右にドラッグでも変わります（Shift×10 / Ctrl×0.1）";
-            noteText.rectTransform.anchoredPosition = new Vector2(8f, -KmxUiStyle.MenuTitleHeight - 32f);
+            noteText.text = "軸の名前を左右にドラッグしても値を変えられます（Shift で 10 倍、Ctrl で 1/10）";
+            noteText.rectTransform.anchoredPosition = new Vector2(8f, BodyTop - 26f);
+            y = BodyTop - 26f - NoteHeight() - 4f;
             for (var i = 0; i < axes.Count; i++)
             {
                 rows.Add(MakeRow(axes[i], i, y));
                 y -= RowHeight;
             }
         }
-        panel.sizeDelta = new Vector2(Width, -y + 8f);
+        expandedHeight = -y + 8f;
         gameObject.SetActive(true);
+        ApplyCollapsed();
         if (!userMoved)
         {
-            PlaceNextToAnchor();
+            // 前に置いた位置があればそこへ（無ければ ActUnitInfo の横）
+            if (KmxWindows.RestorePosition(panel, WindowKey))
+            {
+                userMoved = true;
+            }
+            else
+            {
+                PlaceNextToAnchor();
+            }
         }
+        KmxWindows.BringToFront(panel);
         Refresh(true);
     }
 
@@ -150,8 +220,20 @@ public class UnitManualPanel : MonoBehaviour
         script = null;
         if (gameObject.activeSelf)
         {
+            if (userMoved)
+            {
+                KmxWindows.SavePosition(panel, WindowKey);
+            }
             gameObject.SetActive(false);
         }
+    }
+
+    /// <summary>注記の高さ（折り返した行数で変わる）</summary>
+    private float NoteHeight()
+    {
+        var h = noteText.GetPreferredValues(noteText.text, Width - 16f, 0f).y;
+        noteText.rectTransform.sizeDelta = new Vector2(Width - 16f, h);
+        return h;
     }
 
     /// <summary>
@@ -264,14 +346,14 @@ public class UnitManualPanel : MonoBehaviour
     private Row MakeRow(KssBaseScript.ManualAxis axis, int index, float y)
     {
         var row = new Row { axis = axis };
-        var label = MakeLabel(panel, $"Lbl{index}", "↔ " + axis.name, 14, new Vector2(8f, y), 70f, 22f);
+        var label = MakeLabel(body, $"Lbl{index}", "↔ " + axis.name, (int)KmxUiStyle.BodyFontSize, new Vector2(8f, y), 100f, 24f);
         rowObjects.Add(label.gameObject);
         row.label = label;
         var drag = label.gameObject.AddComponent<DragLabel>();
         drag.owner = this;
         drag.row = row;
 
-        var input = MakeInput(panel, $"Inp{index}", new Vector2(82f, y), 130f, 22f);
+        var input = MakeInput(body, $"Inp{index}", new Vector2(114f, y), 170f, 24f);
         input.contentType = axis.integer ? TMP_InputField.ContentType.IntegerNumber : TMP_InputField.ContentType.DecimalNumber;
         input.onEndEdit.AddListener(text =>
         {
@@ -284,7 +366,7 @@ public class UnitManualPanel : MonoBehaviour
         rowObjects.Add(input.gameObject);
         row.input = input;
 
-        var unitLabel = MakeLabel(panel, $"Unit{index}", axis.unit, 13, new Vector2(218f, y), 50f, 22f);
+        var unitLabel = MakeLabel(body, $"Unit{index}", axis.unit, (int)KmxUiStyle.SmallFontSize, new Vector2(292f, y), 60f, 24f);
         unitLabel.raycastTarget = false;
         rowObjects.Add(unitLabel.gameObject);
         return row;
@@ -365,7 +447,7 @@ public class UnitManualPanel : MonoBehaviour
         textRt.offsetMax = Vector2.zero;
         var text = textRt.gameObject.AddComponent<TextMeshProUGUI>();
         text.font = KmxUiStyle.BodyFont;
-        text.fontSize = 14;
+        text.fontSize = KmxUiStyle.BodyFontSize;
         text.color = Color.white;
         text.alignment = TextAlignmentOptions.MidlineRight;
         text.richText = false;
@@ -412,7 +494,7 @@ public class UnitManualPanel : MonoBehaviour
         toggle.isOn = false;
         toggle.onValueChanged.AddListener(onChange);
 
-        var lbl = MakeLabel(rt, "Label", label, 13, new Vector2(26f, 0f), Width - 50f, 22f);
+        var lbl = MakeLabel(rt, "Label", label, (int)KmxUiStyle.BodyFontSize, new Vector2(26f, 0f), Width - 50f, 22f);
         lbl.raycastTarget = false;
         return toggle;
     }

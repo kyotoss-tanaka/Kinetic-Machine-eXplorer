@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using TMPro;
 using UnityEngine;
 using UnityEngine.UI;
@@ -8,14 +8,32 @@ using UnityEngine.EventSystems;
 /// タイトルバーをドラッグして親パネル(target)を移動する（overlay・等倍前提でdelta=1:1）。
 /// 他のメニューと同じく画面の外へ出さない（target は左上基準のアンカー・ピボット前提）。
 /// </summary>
-public sealed class Ros2PanelDrag : MonoBehaviour, IDragHandler
+public sealed class Ros2PanelDrag : MonoBehaviour, IDragHandler, IEndDragHandler, IPointerClickHandler
 {
     public RectTransform target;
+    /// <summary>ドラッグを終えた時（位置を覚える）</summary>
+    public System.Action onDragEnd;
+    /// <summary>タイトルバーをダブルクリックした時（最小化・展開）</summary>
+    public System.Action onDoubleClick;
+
     public void OnDrag(PointerEventData e)
     {
         if (target != null)
         {
             target.anchoredPosition = Clamp(target.anchoredPosition + e.delta);
+        }
+    }
+
+    public void OnEndDrag(PointerEventData e)
+    {
+        onDragEnd?.Invoke();
+    }
+
+    public void OnPointerClick(PointerEventData e)
+    {
+        if ((e.button == PointerEventData.InputButton.Left) && (e.clickCount == 2))
+        {
+            onDoubleClick?.Invoke();
         }
     }
 
@@ -166,9 +184,17 @@ public class ComRos2PlanPanel : MonoBehaviour
         if (registry != null) { registry.Changed += OnRegistryChanged; }
         BuildUI();
         RefreshButtons(planner.State);
-        SetVisible(false);   // 初期は非表示。InfoMenu の BtnRoboPath で表示する（他メニューと同様）
+        // F5 で作り直した時は、前に開いていればそのまま開く（他のメニューと同じく、読み込みで閉じない）。
+        // 開いた時のカメラの移動は、作り直しでは行わない
+        ApplyVisible(lastVisible, false);
 #endif
     }
+
+    /// <summary>開いているか（F5 でパネルを作り直しても残す）</summary>
+    private static bool lastVisible;
+
+    /// <summary>位置を覚える時の名前</summary>
+    private const string WindowKey = "ComRos2PlanPanel";
 
     private void OnDestroy()
     {
@@ -221,19 +247,38 @@ public class ComRos2PlanPanel : MonoBehaviour
     /// <summary>パネル本体の表示/非表示（Canvas と EventSystem は常時活性のまま＝他UIの入力を止めない）。</summary>
     public void SetVisible(bool v)
     {
+        ApplyVisible(v, true);
+    }
+
+    /// <summary>
+    /// 表示・非表示の本体。focusCamera＝開いた時にカメラをロボットへ寄せるか（F5 の作り直しでは寄せない）
+    /// </summary>
+    private void ApplyVisible(bool v, bool focusCamera)
+    {
+        lastVisible = v;
         if (panelRootGo != null)
         {
+            if (!v && panelRootGo.activeSelf && (panelRect != null))
+            {
+                KmxWindows.SavePosition(panelRect, WindowKey);
+            }
             panelRootGo.SetActive(v);
-            // 開いた時に他のメニューと重なっていれば空いている位置へ移す
+            // 開いた時は前に置いた位置へ（初めては他のメニューと重ならない位置へ）。開いた窓は前面に出す
             if (v && (panelRect != null))
             {
-                KmxPanelLayout.PlaceWithoutOverlap(panelRect);
+                if (!KmxWindows.RestorePosition(panelRect, WindowKey))
+                {
+                    KmxPanelLayout.PlaceWithoutOverlap(panelRect);
+                }
+                KmxWindows.BringToFront(panelRect);
             }
         }
+
         // パネルを開いたら DCS安全ゾーンを読み直す。F5直後のバインドでは base(crx) 未確定で MatchZone が
         // 成立せず結線できないため、ロード後のこのタイミングで確実に受信・再描画する（非破壊：取れなければ既存維持）。
-        // あわせて対象ロボットの正面へカメラを寄せ、回転中心を TCP にする（表示時・機種切替の再表示時とも）。
-        if (v) { ReceiveDcsZones(); FocusCameraOnRobot(); }
+        // 視点は動かさない（一般的なアプリと同じく、パネルを開いただけでは視点を変えない）。
+        // ロボットの正面へ寄せる時は「ロボットへ移動」のボタン（FocusCameraOnRobot）
+        if (v) { ReceiveDcsZones(); }
     }
 
     /// <summary>パネルが表示中か。</summary>
@@ -470,7 +515,10 @@ public class ComRos2PlanPanel : MonoBehaviour
         title.sizeDelta = new Vector2(W, KmxUiStyle.MenuTitleHeight);
         var titleImg = title.gameObject.AddComponent<Image>();
         titleImg.color = KmxUiStyle.TitleBar;
-        title.gameObject.AddComponent<Ros2PanelDrag>().target = panel;
+        var drag = title.gameObject.AddComponent<Ros2PanelDrag>();
+        drag.target = panel;
+        drag.onDragEnd = () => KmxWindows.SavePosition(panel, WindowKey);
+        drag.onDoubleClick = ToggleCollapsed;
         titleRect = title;
         // 文言は ApplyCollapsed で状態に合わせて入れる（▼=展開 / ▶=最小化）
         titleLbl = MakeLabel(title, "TitleText", "", (int)KmxUiStyle.TitleFontSize, new Vector2(TitleTextX, 0f), 180f, KmxUiStyle.MenuTitleHeight);
@@ -526,6 +574,10 @@ public class ComRos2PlanPanel : MonoBehaviour
         SetArrowIcon(robotPrevBtn, "\ue5cb", "<");   // chevron_left
         SetArrowIcon(robotNextBtn, "\ue5cc", ">");   // chevron_right
         y -= 28f;
+
+        // \u8996\u70b9\u3092\u5bfe\u8c61\u30ed\u30dc\u30c3\u30c8\u306e\u6b63\u9762\u3078\u5bc4\u305b\u3001\u56de\u8ee2\u4e2d\u5fc3\u3092 TCP \u306b\u3059\u308b\uff08\u30d1\u30cd\u30eb\u3092\u958b\u3044\u305f\u3060\u3051\u3067\u306f\u52d5\u304b\u3055\u306a\u3044\u3002\u62bc\u3057\u305f\u6642\u3060\u3051\uff09
+        MakeButton(panel, "FocusRobot", Lang.T("\u30ed\u30dc\u30c3\u30c8\u3078\u79fb\u52d5"), new Vector2(8f, y), W - 16f, 26f, FocusCameraOnRobot);
+        y -= 30f;
 
         // 「この機種でROS起動/切替」：選択機体の robot_model で bringup を(再)起動→再接続→scene再送。
         if (launcher != null)
@@ -638,7 +690,7 @@ public class ComRos2PlanPanel : MonoBehaviour
         tipTextRt.offsetMax = new Vector2(-8f, -6f);
         bestTooltipText = tipTextRt.gameObject.AddComponent<TextMeshProUGUI>();
         bestTooltipText.font = uiFont;
-        bestTooltipText.fontSize = 12;
+        bestTooltipText.fontSize = KmxUiStyle.SmallFontSize;
         bestTooltipText.color = Color.white;
         bestTooltipText.alignment = TextAlignmentOptions.TopLeft;
         bestTooltipText.textWrappingMode = TextWrappingModes.NoWrap;
@@ -723,6 +775,8 @@ public class ComRos2PlanPanel : MonoBehaviour
         panel.sizeDelta = new Vector2(W, -y + 34f + 8f);
         panelRect = panel;
         KmxPanelLayout.Register(panel);
+        // 窓として登録する（クリックで前面に・Esc で閉じる）
+        KmxWindows.Register(panel, WindowKey, () => SetVisible(false));
         expandedHeight = panel.sizeDelta.y;
         // タイトルバー以外を本体へ移す（最小化で丸ごと隠すため。個々の表示/非表示の状態はそのまま保たれる）
         // 本体はパネルと同じ矩形・左上基準なので、中身の配置は変わらない
@@ -816,7 +870,8 @@ public class ComRos2PlanPanel : MonoBehaviour
         rt.sizeDelta = new Vector2(w, h);
         var t = rt.gameObject.AddComponent<TextMeshProUGUI>();
         t.font = uiFont;
-        t.fontSize = size;
+        // 文字の大きさはタイトル・本文・補足の 3 つにそろえる（14→本文 15、12・13→補足 13。アイコン等の大きい物はそのまま）
+        t.fontSize = (size == 14) ? KmxUiStyle.BodyFontSize : (((size == 12) || (size == 13)) ? KmxUiStyle.SmallFontSize : size);
         t.color = Color.white;
         t.alignment = TextAlignmentOptions.MidlineLeft;
         t.textWrappingMode = TextWrappingModes.NoWrap;
@@ -887,7 +942,7 @@ public class ComRos2PlanPanel : MonoBehaviour
         Stretch(textRt);
         var text = textRt.gameObject.AddComponent<TextMeshProUGUI>();
         text.font = uiFont;
-        text.fontSize = 14;
+        text.fontSize = KmxUiStyle.BodyFontSize;
         text.color = Color.white;
         text.alignment = TextAlignmentOptions.MidlineLeft;
         text.richText = false;
@@ -937,7 +992,7 @@ public class ComRos2PlanPanel : MonoBehaviour
         toggle.isOn = init;
         toggle.onValueChanged.AddListener(onChange);
 
-        var lbl = MakeLabel(rt, "Label", label, 13, new Vector2(26f, 0f), 290f, 22f);
+        var lbl = MakeLabel(rt, "Label", label, (int)KmxUiStyle.BodyFontSize, new Vector2(26f, 0f), 290f, 22f);
         lbl.raycastTarget = false;
         return toggle;
     }

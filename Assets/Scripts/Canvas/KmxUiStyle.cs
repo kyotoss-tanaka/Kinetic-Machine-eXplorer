@@ -78,6 +78,9 @@ public static class KmxUiStyle
     /// <summary>本文の文字の大きさ</summary>
     public const float BodyFontSize = 15f;
 
+    /// <summary>補足（注記・単位・状態など）の文字の大きさ。文字の大きさはタイトル・本文・補足の 3 つにそろえる</summary>
+    public const float SmallFontSize = 13f;
+
     /// <summary>本文のフォント名（日本語・英数字とも）</summary>
     private const string BodyFontName = "NotoSansJP-Medium SDF";
 
@@ -480,6 +483,52 @@ public static class KmxUiStyle
         var text = AddText(rt, "Label", Vector2.zero, size, label, TextAlignmentOptions.Center);
         text.overflowMode = TextOverflowModes.Overflow;
         return btn;
+    }
+
+    /// <summary>
+    /// 1 行の入力欄を作る（親の左上から pos の位置・大きさ size。本文のフォントと大きさ）
+    /// </summary>
+    public static TMP_InputField AddInputField(RectTransform parent, string name, Vector2 pos, Vector2 size, string text)
+    {
+        var rt = new GameObject(name, typeof(RectTransform), typeof(Image)).GetComponent<RectTransform>();
+        rt.SetParent(parent, false);
+        rt.anchorMin = new Vector2(0f, 1f);
+        rt.anchorMax = new Vector2(0f, 1f);
+        rt.pivot = new Vector2(0f, 1f);
+        rt.anchoredPosition = pos;
+        rt.sizeDelta = size;
+        var img = rt.GetComponent<Image>();
+        img.color = InputBackground;
+        // TextMeshPro の入力欄は「表示範囲（マスク）＋文字」の構成。部品をそろえてから入力欄を付ける
+        // （付けた時点で有効化の処理が走るため、いったん無効にしておく）
+        rt.gameObject.SetActive(false);
+        var area = new GameObject("Text Area", typeof(RectTransform), typeof(RectMask2D)).GetComponent<RectTransform>();
+        area.SetParent(rt, false);
+        area.anchorMin = Vector2.zero;
+        area.anchorMax = Vector2.one;
+        area.offsetMin = new Vector2(4f, 0f);
+        area.offsetMax = new Vector2(-4f, 0f);
+        var textRt = new GameObject("Text", typeof(RectTransform), typeof(TextMeshProUGUI)).GetComponent<RectTransform>();
+        textRt.SetParent(area, false);
+        textRt.anchorMin = Vector2.zero;
+        textRt.anchorMax = Vector2.one;
+        textRt.offsetMin = Vector2.zero;
+        textRt.offsetMax = Vector2.zero;
+        var tmp = textRt.GetComponent<TextMeshProUGUI>();
+        tmp.font = BodyFont;
+        tmp.fontSize = BodyFontSize;
+        tmp.color = Text;
+        tmp.alignment = TextAlignmentOptions.MidlineLeft;
+        tmp.richText = false;
+        tmp.textWrappingMode = TextWrappingModes.NoWrap;
+        var input = rt.gameObject.AddComponent<TMP_InputField>();
+        input.textViewport = area;
+        input.textComponent = tmp;
+        input.targetGraphic = img;
+        input.contentType = TMP_InputField.ContentType.Standard;
+        input.text = text ?? "";
+        rt.gameObject.SetActive(true);
+        return input;
     }
 
     /// <summary>

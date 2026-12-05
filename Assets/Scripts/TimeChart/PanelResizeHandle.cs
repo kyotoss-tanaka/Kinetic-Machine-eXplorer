@@ -49,10 +49,41 @@ namespace KyotoSS.TimingChart
             BuildHandles();
         }
 
+        /// <summary>
+        /// 前に変えた大きさに戻す（パネルの組み立て（Awake）の後）
+        /// </summary>
+        private void Start()
+        {
+            var key = SizeKey;
+            if (PlayerPrefs.HasKey(key + ".w") && PlayerPrefs.HasKey(key + ".h"))
+            {
+                var w = Mathf.Max(PlayerPrefs.GetFloat(key + ".w"), MinWidth);
+                var h = Mathf.Max(PlayerPrefs.GetFloat(key + ".h"), MinHeight);
+                m_PanelRT.sizeDelta = new Vector2(w, h);
+            }
+        }
+
+        private string SizeKey => "kmx.window.size." + gameObject.name.Replace("(Clone)", "");
+
+        /// <summary>前のフレームでリサイズのカーソルにしていたか（戻す時だけ矢印にする）</summary>
+        private bool m_CursorChanged;
+
         private void Update()
         {
 #if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
-            // 毎フレームカーソルを設定（Unityの上書きに対抗）
+            // 端の上・リサイズ中だけカーソルを変える（Unity が戻すので、その間は毎フレーム設定する）。
+            // 離れたら 1 回だけ矢印に戻す（ほかの所でカーソルを上書きし続けないように）
+            var active = m_ResizingRight || m_ResizingBottom || m_HoverCorner || m_HoverRight || m_HoverBottom;
+            if (!active)
+            {
+                if (m_CursorChanged)
+                {
+                    SetCursor(LoadCursor(System.IntPtr.Zero, IDC_ARROW));
+                    m_CursorChanged = false;
+                }
+                return;
+            }
+            m_CursorChanged = true;
             int cursorId = IDC_ARROW;
             if (m_ResizingRight && m_ResizingBottom) cursorId = IDC_SIZENWSE;
             else if (m_ResizingRight) cursorId = IDC_SIZEWE;
@@ -141,15 +172,21 @@ namespace KyotoSS.TimingChart
                 float newW = m_StartSize.x;
                 float newH = m_StartSize.y;
 
+                // 画面（親）の外へは広げない（パネルは左上基準）
+                var area = m_PanelRT.parent as RectTransform;
+                var roomW = (area != null) ? area.rect.width - m_PanelRT.anchoredPosition.x : float.MaxValue;
+                var roomH = (area != null) ? area.rect.height + m_PanelRT.anchoredPosition.y : float.MaxValue;
                 if (isRight)
                 {
                     newW = Mathf.Max(m_StartSize.x + d.x, MinWidth);
                     if (MaxWidth > 0f) newW = Mathf.Min(newW, MaxWidth);
+                    newW = Mathf.Max(MinWidth, Mathf.Min(newW, roomW));
                 }
                 if (isBottom)
                 {
                     newH = Mathf.Max(m_StartSize.y - d.y, MinHeight);
                     if (MaxHeight > 0f) newH = Mathf.Min(newH, MaxHeight);
+                    newH = Mathf.Max(MinHeight, Mathf.Min(newH, roomH));
                 }
 
                 m_PanelRT.sizeDelta = new Vector2(
@@ -159,6 +196,13 @@ namespace KyotoSS.TimingChart
 
             Add(trigger, EventTriggerType.PointerUp, (_) =>
             {
+                if (m_ResizingRight || m_ResizingBottom)
+                {
+                    // 大きさを覚える（次に開いた時・次に起動した時も同じ大きさ）
+                    PlayerPrefs.SetFloat(SizeKey + ".w", m_PanelRT.sizeDelta.x);
+                    PlayerPrefs.SetFloat(SizeKey + ".h", m_PanelRT.sizeDelta.y);
+                    PlayerPrefs.Save();
+                }
                 m_ResizingRight = false;
                 m_ResizingBottom = false;
             });

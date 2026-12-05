@@ -155,6 +155,20 @@ public class CanvasMenuInfoScript : KssBaseScript
         btnSysRec.onClick.AddListener(btnSysRec_onClick);
         btnTimeChart.onClick.AddListener(btnTimeChart_onClick);
         if (btnRoboPath != null) { btnRoboPath.onClick.AddListener(btnRoboPath_onClick); }
+
+        // マウスを乗せると、開くパネルの名前を出す（名前はパネルのタイトル。言語の切り替えに合わせる）
+        KmxTooltip.Attach(btnSetting.gameObject, () => settingScript != null ? settingScript.Title : "");
+        KmxTooltip.Attach(btnInner.gameObject, () => timeScript != null ? timeScript.Title : "");
+        KmxTooltip.Attach(btnDirect.gameObject, () => directComScript != null ? directComScript.Title : "");
+        KmxTooltip.Attach(btnMotion.gameObject, () => actUnitScript != null ? actUnitScript.Title : "");
+        KmxTooltip.Attach(btnAsm.gameObject, () => assemblyScript != null ? assemblyScript.Title : "");
+        KmxTooltip.Attach(btnSlice.gameObject, () => sliceScript != null ? sliceScript.Title : "");
+        KmxTooltip.Attach(btnSysRec.gameObject, () => sysRecScript != null ? sysRecScript.Title : "");
+        KmxTooltip.Attach(btnTimeChart.gameObject, () => timeChartScript != null ? timeChartScript.Title : "");
+        if (btnRoboPath != null)
+        {
+            KmxTooltip.Attach(btnRoboPath.gameObject, () => Lang.T("経路計画"));
+        }
     }
 
     protected override void OnDisable()
@@ -208,10 +222,8 @@ public class CanvasMenuInfoScript : KssBaseScript
         if (btnRoboPath != null)
         {
             btnRoboPath.interactable = globalSetting.GetComponent<ComRos2PlanPanel>() != null;
-            // F5 リロードでは ComRos2PlanPanel が破棄・再生成され必ず非表示で始まる（Start→SetVisible(false)）。
-            // 一方この押下状態(黄色)は本スクリプトに残り生き残るため、非表示に合わせてリセットし食い違いを防ぐ。
-            visibleRoboPath = false;
-            SetButtonColor(btnRoboPath, false);
+            // F5 リロードでは ComRos2PlanPanel が破棄・再生成され、前に開いていれば開いた状態で始まる。
+            // ボタンの押下状態(黄色)は Update でパネルの実際の表示に合わせる
         }
     }
 
@@ -408,13 +420,16 @@ public class CanvasMenuInfoScript : KssBaseScript
             GlobalScript.isSystemRecorder = false;
         }
         SyncClosed(ref visibleTimeChart, uiTimeChart, btnTimeChart);
-        if (visibleRoboPath && (btnRoboPath != null))
+        if (btnRoboPath != null)
         {
+            // ボタンの押下状態を、パネルが実際に開いているかに合わせる
+            // （閉じるボタン・Esc で閉じた時、F5 で作り直したパネルが前の状態で開いた時）
             var panel = globalSetting != null ? globalSetting.GetComponent<ComRos2PlanPanel>() : null;
-            if ((panel == null) || !panel.IsVisible)
+            var open = (panel != null) && panel.IsVisible;
+            if (visibleRoboPath != open)
             {
-                visibleRoboPath = false;
-                SetButtonColor(btnRoboPath, false);
+                visibleRoboPath = open;
+                SetButtonColor(btnRoboPath, open);
             }
         }
     }

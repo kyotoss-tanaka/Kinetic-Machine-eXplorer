@@ -318,6 +318,36 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
 
         // ドロップダウン初期化
         SetOptions();
+        // 閉じる前に選んでいたユニットを選び直す（一般的なアプリと同じく、開き直しても状態を残す）
+        RestoreSelection();
+    }
+
+    /// <summary>
+    /// 閉じた時・読み直した時に選んでいたユニット名（開き直した時に選び直す）
+    /// </summary>
+    private string keptUnit;
+
+    /// <summary>今選んでいるユニット名（選んでいなければ null）</summary>
+    private string SelectedUnitName()
+    {
+        return ((dropDown != null) && (dropDown.value > 0) && (dropDown.value < dropDown.options.Count)) ? dropDown.options[dropDown.value].text : null;
+    }
+
+    /// <summary>
+    /// 控えたユニットを選び直す（一覧に無くなっていれば何もしない）
+    /// </summary>
+    private void RestoreSelection()
+    {
+        if (string.IsNullOrEmpty(keptUnit) || (dropDown == null))
+        {
+            return;
+        }
+        var i = dropDown.options.FindIndex(d => d.text == keptUnit);
+        keptUnit = null;
+        if (i > 0)
+        {
+            dropDown.value = i;
+        }
     }
 
     /// <summary>
@@ -326,6 +356,8 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
     protected override void OnDisable()
     {
         base.OnDisable();
+        // 選んでいたユニットを控えてから、表示を片付ける（開き直したら RestoreSelection で選び直す）
+        keptUnit = SelectedUnitName() ?? keptUnit;
         dropDown.value = 0;
         if (uiLinearInfo != null)
         {
@@ -514,6 +546,8 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
         }
         pointsInfos.Clear();
 
+        // F5 で読み直す前に選んでいたユニットを控える
+        keptUnit = SelectedUnitName() ?? keptUnit;
         this.unitSettings = new();
         base.SetEvents();
 
@@ -524,8 +558,12 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
 
         dropDown.onValueChanged.AddListener(OnValueChanged);
 
-        // 選択クリア
+        // 選択クリア（開いている時は、読み直す前に選んでいたユニットを選び直す）
         dropDown.value = 0;
+        if (gameObject.activeInHierarchy)
+        {
+            RestoreSelection();
+        }
 
         // イベントセット
         linearScrollRectPoint.onValueChanged.AddListener(OnScrollPoint);

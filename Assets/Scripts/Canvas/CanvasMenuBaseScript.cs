@@ -6,8 +6,19 @@ using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
-public class CanvasMenuBaseScript : KssBaseScript, IBeginDragHandler, IDragHandler, IEndDragHandler
+public class CanvasMenuBaseScript : KssBaseScript, IBeginDragHandler, IDragHandler, IEndDragHandler, IPointerClickHandler
 {
+    /// <summary>
+    /// 窓としての登録（前面に出す・Esc で閉じる・位置を覚える。KmxWindows）
+    /// </summary>
+    private KmxWindows.Window window;
+
+    /// <summary>位置を覚える時の名前（パネルの種類ごと）</summary>
+    private string WindowKey => GetType().Name;
+
+    /// <summary>タイトルの文字（メニューバーのボタンの説明にも使う）</summary>
+    public string Title => (titleText != null) ? titleText.text : "";
+
     /// <summary>
     /// 右
     /// </summary>
@@ -104,6 +115,13 @@ public class CanvasMenuBaseScript : KssBaseScript, IBeginDragHandler, IDragHandl
         isRight = false;
         rt.anchoredPosition = new Vector2(0, 0);
         KmxPanelLayout.Register(rt);
+        // 窓として登録する（入れ子の Canvas を持つので、クリックの判定もその Canvas の物を使う）
+        window = KmxWindows.Register(rt, WindowKey, () => gameObject.SetActive(false));
+        var ownRaycaster = GetComponent<GraphicRaycaster>();
+        if (ownRaycaster != null)
+        {
+            raycaster = ownRaycaster;
+        }
 
         // 初期値セット
         lastWidth = (int)canvas.pixelRect.width;
@@ -139,25 +157,54 @@ public class CanvasMenuBaseScript : KssBaseScript, IBeginDragHandler, IDragHandl
     }
 
     /// <summary>
-    /// 表示時：他の表示中のパネルと重なっていれば空いている位置へ移す
+    /// 表示時：前に置いた位置に戻す（初めて開く時は、他の表示中のパネルと重ならない位置へ）。開いた窓は前面に出す
     /// </summary>
     protected override void OnEnable()
     {
         base.OnEnable();
         if (canvas != null)
         {
-            KmxPanelLayout.PlaceWithoutOverlap((RectTransform)transform);
+            if (!KmxWindows.RestorePosition((RectTransform)transform, WindowKey))
+            {
+                KmxPanelLayout.PlaceWithoutOverlap((RectTransform)transform);
+            }
             RenewPosition();
+            KmxWindows.BringToFront(window);
         }
     }
 
     /// <summary>
-    /// 破棄時：自動配置の対象から外す
+    /// 非表示時：位置を覚える（次に開いた時・次に起動した時も同じ位置）
+    /// </summary>
+    protected override void OnDisable()
+    {
+        base.OnDisable();
+        if (canvas != null)
+        {
+            KmxWindows.SavePosition((RectTransform)transform, WindowKey);
+        }
+    }
+
+    /// <summary>
+    /// 破棄時：自動配置・窓の対象から外す
     /// </summary>
     protected override void OnDestroy()
     {
         base.OnDestroy();
         KmxPanelLayout.Unregister((RectTransform)transform);
+        KmxWindows.Unregister((RectTransform)transform);
+    }
+
+    /// <summary>
+    /// タイトルバーのダブルクリックで最小化・展開する（一般的なアプリの窓と同じ）
+    /// </summary>
+    public void OnPointerClick(PointerEventData eventData)
+    {
+        if ((eventData.button == PointerEventData.InputButton.Left) && (eventData.clickCount == 2) && (titleBar != null)
+            && RectTransformUtility.RectangleContainsScreenPoint(titleBar, eventData.pressPosition, eventData.pressEventCamera))
+        {
+            expand_onClick();
+        }
     }
 
     /// <summary>
@@ -542,6 +589,10 @@ public class CanvasMenuBaseScript : KssBaseScript, IBeginDragHandler, IDragHandl
 
     public void OnEndDrag(PointerEventData eventData)
     {
+        if (draggingTitle)
+        {
+            KmxWindows.SavePosition((RectTransform)transform, WindowKey);
+        }
         draggingTitle = false;
     }
 

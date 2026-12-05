@@ -254,19 +254,7 @@ public class InputManager : BaseBehaviour
     /// </summary>
     private static bool IsTyping()
     {
-        var es = UnityEngine.EventSystems.EventSystem.current;
-        var go = es != null ? es.currentSelectedGameObject : null;
-        if (go == null)
-        {
-            return false;
-        }
-        var tmp = go.GetComponent<TMPro.TMP_InputField>();
-        if ((tmp != null) && tmp.isFocused)
-        {
-            return true;
-        }
-        var legacy = go.GetComponent<UnityEngine.UI.InputField>();
-        return (legacy != null) && legacy.isFocused;
+        return KmxWindows.IsTyping();
     }
 
     /// <summary>
@@ -310,9 +298,13 @@ public class InputManager : BaseBehaviour
             // 交互に書き換わり、mouseDelta が巨大化して回転/パンが暴走するのを防ぐ。
             return;
         }
+        // パネル・ボタンなど UI の上で押したボタンは、3D の操作（選択・回転・パン）に渡さない
+        // （パネルの上で右・中ボタンをドラッグするとカメラが動き、クリックで奥の部品を選んでいた）
+        var overUI = (Mouse.current.leftButton.wasPressedThisFrame || Mouse.current.rightButton.wasPressedThisFrame || Mouse.current.middleButton.wasPressedThisFrame)
+            && KmxWindows.IsPointerOverUI();
         if (Mouse.current.leftButton.wasPressedThisFrame)
         {
-            if (!UnitOperationView.IsPointerOverButton(mousePos))   // オーバーレイボタン上は選択しない
+            if (!overUI && !UnitOperationView.IsPointerOverButton(mousePos))   // オーバーレイボタン上は選択しない
             {
                 mouseDownEvents?.Invoke(MouseButton.LeftButton, mousePos);
                 isMouseLeft = true;
@@ -325,8 +317,11 @@ public class InputManager : BaseBehaviour
         }
         else if (Mouse.current.rightButton.wasPressedThisFrame)
         {
-            mouseDownEvents?.Invoke(MouseButton.RightButton, mousePos);
-            isMouseRight = true;
+            if (!overUI)
+            {
+                mouseDownEvents?.Invoke(MouseButton.RightButton, mousePos);
+                isMouseRight = true;
+            }
         }
         else if (Mouse.current.rightButton.wasReleasedThisFrame || (isMouseRight && !isInsideScreen))
         {
@@ -335,8 +330,11 @@ public class InputManager : BaseBehaviour
         }
         else if (Mouse.current.middleButton.wasPressedThisFrame)
         {
-            mouseDownEvents?.Invoke(MouseButton.MiddleButton, mousePos);
-            isMouseMiddle = true;
+            if (!overUI)
+            {
+                mouseDownEvents?.Invoke(MouseButton.MiddleButton, mousePos);
+                isMouseMiddle = true;
+            }
         }
         else if (Mouse.current.middleButton.wasReleasedThisFrame || (isMouseMiddle && !isInsideScreen))
         {
