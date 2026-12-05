@@ -37,6 +37,10 @@ namespace KMX.Interference
         public int logIntervals = 50;
         /// <summary>Gizmo で描く物（0：描かない 1：警告・干渉の部品だけ 2：近づく組の部品 3：全部）</summary>
         public int gizmoMode = 2;
+        /// <summary>凸包の描き方（0：線 1：半透明の塗り 2：塗りと線）</summary>
+        public int hullStyle = 0;
+        /// <summary>凸包を描く大きさ（0：形のまま 1：余裕代の半分だけ太らせる。表示だけで計算は変わらない）</summary>
+        public int hullSize = 0;
 
         private const string Key = "kmx.interference.";
 
@@ -49,6 +53,8 @@ namespace KMX.Interference
             s.maxPiecesPerPart = PlayerPrefs.GetInt(Key + nameof(maxPiecesPerPart), s.maxPiecesPerPart);
             s.minPieceMm = PlayerPrefs.GetFloat(Key + nameof(minPieceMm), s.minPieceMm);
             s.gizmoMode = PlayerPrefs.GetInt(Key + nameof(gizmoMode), s.gizmoMode);
+            s.hullStyle = PlayerPrefs.GetInt(Key + nameof(hullStyle), s.hullStyle);
+            s.hullSize = PlayerPrefs.GetInt(Key + nameof(hullSize), s.hullSize);
             s.Clamp();
             return s;
         }
@@ -62,6 +68,8 @@ namespace KMX.Interference
             PlayerPrefs.SetInt(Key + nameof(maxPiecesPerPart), maxPiecesPerPart);
             PlayerPrefs.SetFloat(Key + nameof(minPieceMm), minPieceMm);
             PlayerPrefs.SetInt(Key + nameof(gizmoMode), gizmoMode);
+            PlayerPrefs.SetInt(Key + nameof(hullStyle), hullStyle);
+            PlayerPrefs.SetInt(Key + nameof(hullSize), hullSize);
             PlayerPrefs.Save();
         }
 
@@ -72,6 +80,8 @@ namespace KMX.Interference
             maxPiecesPerPart = Mathf.Clamp(maxPiecesPerPart, 1, 64);
             minPieceMm = Mathf.Clamp(minPieceMm, 1f, 1000f);
             gizmoMode = Mathf.Clamp(gizmoMode, 0, 3);
+            hullStyle = Mathf.Clamp(hullStyle, 0, 2);
+            hullSize = Mathf.Clamp(hullSize, 0, 1);
         }
     }
 
@@ -1164,7 +1174,7 @@ namespace KMX.Interference
                         RestoreAll();
                     }
                     computeMs += work.Elapsed.TotalMilliseconds;
-                    Progress = 0.2f + 0.8f * (seg + i * 0.5f) / CycleMs;
+                    Progress = 0.2f + 0.6f * (seg + i * 0.5f) / CycleMs;
                     yield return null;
                 }
                 var calc = System.Diagnostics.Stopwatch.StartNew();
@@ -1172,7 +1182,7 @@ namespace KMX.Interference
                 var task = Task.Run(() => sweep.Run(segStart, segN, mats, scales, m));
                 while (!task.IsCompleted)
                 {
-                    Progress = 0.2f + 0.8f * (seg + segN * (0.5f + 0.5f * sweep.Done / Math.Max(1, segN))) / CycleMs;
+                    Progress = 0.2f + 0.6f * (seg + segN * (0.5f + 0.5f * sweep.Done / Math.Max(1, segN))) / CycleMs;
                     yield return null;
                 }
                 stats.ThreadMs += calc.Elapsed.TotalMilliseconds;
@@ -1401,6 +1411,13 @@ namespace KMX.Interference
         private static readonly Color HullOrange = new(1f, 0.6f, 0f, 1f);
         private static readonly Color HullRed = new(1f, 0.1f, 0.1f, 1f);
 
+        // 半透明の塗り（Hull Style が Fill・Fill + Line の時）
+        private Material[] fillMaterials;
+        private readonly Dictionary<PartShape, Mesh> fillMeshes = new();
+        private static readonly Color FillBlue = new(0.2f, 0.6f, 1f, 0.18f);
+        private static readonly Color FillOrange = new(1f, 0.6f, 0f, 0.35f);
+        private static readonly Color FillRed = new(1f, 0.1f, 0.1f, 0.4f);
+
         private void DrawHulls()
         {
             var mode = Setting.gizmoMode;
@@ -1432,16 +1449,41 @@ namespace KMX.Interference
                     return m;
                 }).ToArray();
             }
-            var rps = new RenderParams[3];
-            for (var k = 0; k < 3; k++)
+            if (fillMaterials == null)
             {
-                rps[k] = new RenderParams(lineMaterials[k])
+                // 塗り：部品の奥行きに合わせて描く（部品に隠れる所は描かない）。凸包と部品の平らな面が重なってちらつかないよう少し手前に寄せる
+                fillMaterials = new[] { FillBlue, FillOrange, FillRed }.Select(c =>
                 {
-                    camera = cam,
-                    layer = 0,
-                    shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off,
-                    receiveShadows = false,
-                };
+                    var m = new Material(lineMaterials[0].shader) { hideFlags = HideFlags.HideAndDontSave, color = c };
+                    m.SetInt("_ZTest", (int)UnityEngine.Rendering.CompareFunction.LessEqual);
+                    m.SetInt("_ZWrite", 0);
+                    m.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Back);
+                    m.SetFloat("_ZBias", -1f);
+                    m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                    m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                    m.renderQueue = 3100;
+                    return m;
+                }).ToArray();
+            }
+            RenderParams Rp(Material m) => new(m)
+            {
+                camera = cam,
+                layer = 0,
+                shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off,
+                receiveShadows = false,
+            };
+            var rps = lineMaterials.Select(Rp).ToArray();
+            var fps = fillMaterials.Select(Rp).ToArray();
+            var style = Setting.hullStyle;
+            var drawLine = style != 1;
+            var drawFill = style != 0;
+            // 太らせる量 [m]（+Margin/2：計算に使った余裕代の半分。2 つの部品の太らせた形が重なる所＝すき間が余裕代未満）
+            var inflate = (Setting.hullSize == 1) ? Margin * 0.5f : 0f;
+            if (!Mathf.Approximately(inflate, meshInflate))
+            {
+                // 太らせる量が変わったら作り直す
+                ClearLineMeshes();
+                meshInflate = inflate;
             }
             foreach (var p in parts)
             {
@@ -1449,7 +1491,26 @@ namespace KMX.Interference
                 {
                     continue;
                 }
-                Graphics.RenderMesh(rps[Mathf.Clamp(p.Level, 0, 2)], LineMesh(p.Shape), 0, p.Link.Body.localToWorldMatrix);
+                var level = Mathf.Clamp(p.Level, 0, 2);
+                var m = p.Link.Body.localToWorldMatrix;
+                // 凸包の点はリンクの座標なので、太らせる量もリンクの縮尺で割る
+                var d = 0f;
+                if (inflate > 0f)
+                {
+                    var sc = p.Link.Body.lossyScale;
+                    var avg = (Mathf.Abs(sc.x) + Mathf.Abs(sc.y) + Mathf.Abs(sc.z)) / 3f;
+                    d = (avg > 1e-6f) ? inflate / avg : inflate;
+                }
+                // 平たい部品は塗る面が無いので、塗りだけの時も線で描く
+                var fill = drawFill ? FillMesh(p.Shape, d) : null;
+                if (fill != null)
+                {
+                    Graphics.RenderMesh(fps[level], fill, 0, m);
+                }
+                if (drawLine || (fill == null))
+                {
+                    Graphics.RenderMesh(rps[level], LineMesh(p.Shape, d), 0, m);
+                }
             }
             if ((LiveWorst != null) && (LiveWorstClearance < Margin))
             {
@@ -1466,7 +1527,7 @@ namespace KMX.Interference
         private Mesh worstLine;
 
         /// <summary>凸包の辺の線のメッシュ（リンクの座標。三角形の辺の重なりは除く。平たい部品は点を順に結ぶ）</summary>
-        private Mesh LineMesh(PartShape s)
+        private Mesh LineMesh(PartShape s, float inflate)
         {
             if (lineMeshes.TryGetValue(s, out var mesh))
             {
@@ -1499,7 +1560,7 @@ namespace KMX.Interference
                 idx[n++] = b;
             }
             mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
-            mesh.SetVertices(s.Verts);
+            mesh.SetVertices(Inflated(s, inflate));
             // 色はマテリアルで付ける（頂点の色は白。頂点の色を掛けるシェーダのため）
             mesh.SetColors(Enumerable.Repeat(Color.white, s.Verts.Length).ToArray());
             mesh.SetIndices(idx, MeshTopology.Lines, 0);
@@ -1508,9 +1569,121 @@ namespace KMX.Interference
             return mesh;
         }
 
+        /// <summary>
+        /// 凸包の面のメッシュ（リンクの座標）。表の面が外を向くよう三角形の向きをそろえる（裏の面は描かず、塗りが二重に濃くならないように）。
+        /// 平たい部品は null
+        /// </summary>
+        private Mesh FillMesh(PartShape s, float inflate)
+        {
+            if (fillMeshes.TryGetValue(s, out var mesh))
+            {
+                return mesh;
+            }
+            if ((s.Tris == null) || (s.Tris.Length < 3))
+            {
+                fillMeshes[s] = null;
+                return null;
+            }
+            var center = Vector3.zero;
+            foreach (var v in s.Verts)
+            {
+                center += v;
+            }
+            center /= s.Verts.Length;
+            var idx = new int[s.Tris.Length - (s.Tris.Length % 3)];
+            for (var i = 0; i < idx.Length; i += 3)
+            {
+                int a = s.Tris[i], b = s.Tris[i + 1], c = s.Tris[i + 2];
+                Vector3 pa = s.Verts[a], pb = s.Verts[b], pc = s.Verts[c];
+                // Unity は時計回り（cross(b-a, c-a) が見る側を向く）を表とする
+                if (Vector3.Dot(Vector3.Cross(pb - pa, pc - pa), (pa + pb + pc) / 3f - center) < 0f)
+                {
+                    (b, c) = (c, b);
+                }
+                idx[i] = a;
+                idx[i + 1] = b;
+                idx[i + 2] = c;
+            }
+            mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave };
+            if (s.Verts.Length > 65535)
+            {
+                mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+            }
+            mesh.SetVertices(Inflated(s, inflate));
+            mesh.SetColors(Enumerable.Repeat(Color.white, s.Verts.Length).ToArray());
+            mesh.SetIndices(idx, MeshTopology.Triangles, 0);
+            mesh.RecalculateBounds();
+            fillMeshes[s] = mesh;
+            return mesh;
+        }
+
+        /// <summary>描いているメッシュを太らせた量 [m]（Hull Size が +Margin/2 の時。変わったらメッシュを作り直す）</summary>
+        private float meshInflate;
+
+        /// <summary>
+        /// 凸包の点を外へ d だけ太らせた点（表示用。計算には使わない）。
+        /// 点ごとに、まわりの面の外向きの向きを平均した向きへ動かす。角でも各面が d 以上離れるよう、
+        /// 平均の向きと面の向きのなす角の分だけ長くする（とがった角は伸びすぎないよう 3 倍まで）。平たい部品はそのまま
+        /// </summary>
+        private static Vector3[] Inflated(PartShape s, float d)
+        {
+            if ((d <= 0f) || (s.Tris == null) || (s.Tris.Length < 3))
+            {
+                return s.Verts;
+            }
+            var center = Vector3.zero;
+            foreach (var v in s.Verts)
+            {
+                center += v;
+            }
+            center /= s.Verts.Length;
+            var sum = new Vector3[s.Verts.Length];
+            var faces = new List<Vector3>[s.Verts.Length];
+            for (var i = 0; i + 2 < s.Tris.Length; i += 3)
+            {
+                int a = s.Tris[i], b = s.Tris[i + 1], c = s.Tris[i + 2];
+                Vector3 pa = s.Verts[a], pb = s.Verts[b], pc = s.Verts[c];
+                var n = Vector3.Cross(pb - pa, pc - pa);
+                if (n.sqrMagnitude < 1e-20f)
+                {
+                    continue;
+                }
+                n.Normalize();
+                if (Vector3.Dot(n, (pa + pb + pc) / 3f - center) < 0f)
+                {
+                    n = -n;
+                }
+                foreach (var k in new[] { a, b, c })
+                {
+                    sum[k] += n;
+                    (faces[k] ??= new List<Vector3>()).Add(n);
+                }
+            }
+            var result = new Vector3[s.Verts.Length];
+            for (var i = 0; i < result.Length; i++)
+            {
+                var dir = sum[i];
+                if ((faces[i] == null) || (dir.sqrMagnitude < 1e-12f))
+                {
+                    // 面に入っていない点は中心から外へ
+                    dir = s.Verts[i] - center;
+                    result[i] = s.Verts[i] + ((dir.sqrMagnitude > 1e-12f) ? dir.normalized * d : Vector3.zero);
+                    continue;
+                }
+                dir.Normalize();
+                var minDot = 1f;
+                foreach (var n in faces[i])
+                {
+                    minDot = Mathf.Min(minDot, Vector3.Dot(dir, n));
+                }
+                result[i] = s.Verts[i] + dir * (d / Mathf.Max(minDot, 1f / 3f));
+            }
+            return result;
+        }
+
         private void ClearLineMeshes()
         {
-            foreach (var m in lineMeshes.Values)
+            foreach (var m in lineMeshes.Values.Concat(fillMeshes.Values))
             {
                 if (m != null)
                 {
@@ -1518,6 +1691,7 @@ namespace KMX.Interference
                 }
             }
             lineMeshes.Clear();
+            fillMeshes.Clear();
         }
         #endregion
 
@@ -1554,6 +1728,8 @@ namespace KMX.Interference
             /// <summary>動かない部分の部品の数と、そのうち動く範囲に近くて形にした数</summary>
             public int FrameItems, FrameNear;
             public long PotentialMs;
+            /// <summary>動作範囲の、姿勢を当てて行列を取った時間・距離を出した時間 [ms]</summary>
+            public long PotentialSampleMs, PotentialScanMs;
             /// <summary>動作範囲で動かしたリンクの数・載っている先の軸で動くため調べなかった組の数</summary>
             public int RangeLinks, RangeNested;
             public long Candidates, Evaluations, Exact;
@@ -1744,7 +1920,7 @@ namespace KMX.Interference
             sb.AppendLine($"  動かない部分：部品 {s.FrameItems} 個のうち、動く範囲に近くて調べた {s.FrameNear} 個（凸包 {frame?.Parts.Count ?? 0} 個）");
             var potHit = potentials.Count(d => d.Kind == Severity.Interference);
             sb.AppendLine($"  動作範囲で当たる可能性：当たる {potHit} 組（うち 1 周では当たらない＝インターロックの候補 {potentials.Count(d => (d.Kind == Severity.Interference) && !d.HitInCycle)} 組）・近づく {potentials.Count - potHit} 組"
-                + $"（ストロークの端から端まで動かしたリンク {s.RangeLinks} 個・載っている先の軸で動くため調べなかった組 {s.RangeNested}・{s.PotentialMs / 1000.0:0.0} 秒）");
+                + $"（ストロークの端から端まで動かしたリンク {s.RangeLinks} 個・載っている先の軸で動くため調べなかった組 {s.RangeNested}・{s.PotentialMs / 1000.0:0.0} 秒＝姿勢 {s.PotentialSampleMs / 1000.0:0.0} 秒＋距離 {s.PotentialScanMs / 1000.0:0.0} 秒）");
             foreach (var p in potentials.Where(d => d.Kind == Severity.Interference).Take(Math.Max(0, Setting.logIntervals)))
             {
                 foreach (var r in p.Regions)

@@ -127,6 +127,10 @@ namespace KMX.Interference
                 samples[l] = ls;
             }
 
+            // 進み：1 周の計算が 0〜0.8、行列を取るのが 0.8〜0.85、距離が 0.85〜1
+            var sampleTotal = Math.Max(1, samples.Values.Sum(d => d.Configs.Count * d.Values.Length));
+            var sampled = 0;
+            Progress = 0.8f;
             // 行列を取る（メインスレッド。数フレームに分ける）
             var work = new System.Diagnostics.Stopwatch();
             foreach (var l in need.Where(d => !samples.ContainsKey(d)))
@@ -157,12 +161,14 @@ namespace KMX.Interference
                                 var sc = ls.Link.Body.lossyScale;
                                 ls.S[k, i] = Mathf.Max(Mathf.Abs(sc.x), Mathf.Abs(sc.y), Mathf.Abs(sc.z));
                                 i++;
+                                sampled++;
                             }
                         }
                         finally
                         {
                             RestoreAll();
                         }
+                        Progress = 0.8f + 0.05f * sampled / sampleTotal;
                         if (i < ls.Values.Length)
                         {
                             yield return null;
@@ -177,9 +183,42 @@ namespace KMX.Interference
             var warn = new HashSet<(Link, Link)>(linkIntervals.Where(d => d.Kind == Severity.Warning).Select(d => (d.A, d.B)));
             var result = new List<PotentialPair>();
             var skippedNested = 0;
+            stats.PotentialSampleMs = sw.ElapsedMilliseconds;
+            // 組ごとの重さ（格子の数 × 載っている先の姿勢の数 × 部品の組の数）で進みを出す。重い組から始めて、終わりが 1 つの組で待たないようにする
+            long Weight(IGrouping<(Link, Link), Pair> g)
+            {
+                samples.TryGetValue(g.Key.Item1, out var a);
+                samples.TryGetValue(g.Key.Item2, out var b);
+                long w = g.Count();
+                if (a != null)
+                {
+                    w *= a.Values.Length * a.Configs.Count;
+                }
+                if (b != null)
+                {
+                    w *= ((a != null) && (a.Axis == b.Axis)) ? 1 : b.Values.Length * b.Configs.Count;
+                }
+                return Math.Max(1, w);
+            }
+            var weighted = groups.Select(g => (g, w: Weight(g))).OrderByDescending(d => d.w).ToList();
+            var weightTotal = Math.Max(1, weighted.Sum(d => d.w));
+            long weightDone = 0;
             var task = Task.Run(() =>
             {
-                Parallel.ForEach(groups, g =>
+                Parallel.ForEach(weighted.Select(d => d.g), g =>
+                {
+                    try
+                    {
+                        ScanGroup(g);
+                    }
+                    finally
+                    {
+                        System.Threading.Interlocked.Add(ref weightDone, Weight(g));
+                    }
+                });
+            });
+            void ScanGroup(IGrouping<(Link, Link), Pair> g)
+            {
                 {
                     var (la, lb) = g.Key;
                     samples.TryGetValue(la, out var sa);
@@ -213,12 +252,14 @@ namespace KMX.Interference
                     {
                         result.Add(pp);
                     }
-                });
-            });
+                }
+            }
             while (!task.IsCompleted)
             {
+                Progress = 0.85f + 0.15f * System.Threading.Interlocked.Read(ref weightDone) / weightTotal;
                 yield return null;
             }
+            stats.PotentialScanMs = sw.ElapsedMilliseconds - stats.PotentialSampleMs;
             if (task.IsFaulted)
             {
                 Debug.LogException(task.Exception?.GetBaseException() ?? new Exception("動作範囲の計算で例外"));
@@ -315,19 +356,54 @@ namespace KMX.Interference
             var kaN = sa.Configs.Count;
             var kbN = (sb == null) ? 1 : sb.Configs.Count;
 
+            // 調べる部品全部を包む球（リンクの座標）。リンクどうしの球が余裕代より離れている姿勢は、部品の組を見ずに飛ばす
+            static (Vector3 c, float r) Bound(List<Part> ps)
+            {
+                var c = Vector3.zero;
+                foreach (var p in ps)
+                {
+                    c += p.Shape.Center;
+                }
+                c /= Math.Max(1, ps.Count);
+                var r = 0f;
+                foreach (var p in ps)
+                {
+                    r = Mathf.Max(r, (p.Shape.Center - c).magnitude + p.Shape.Radius);
+                }
+                return (c, r);
+            }
+            var boundA = Bound(partsA);
+            var boundB = Bound(partsB);
+
+            // 今置いている姿勢（同じ姿勢の間は、部品の中心と、点をワールドにした物を使い回す）
+            int curKa = -1, curIa = -1;
+            Matrix4x4 mA = default;
             void PlaceA(int k, int i)
             {
+                if ((curKa == k) && (curIa == i))
+                {
+                    return;
+                }
+                curKa = k;
+                curIa = i;
                 doneA.Clear();
-                var m = sa.M[k, i];
+                mA = sa.M[k, i];
                 var s = sa.S[k, i];
                 foreach (var p in partsA)
                 {
-                    ca[p] = (m.MultiplyPoint3x4(p.Shape.Center), p.Shape.Radius * s);
+                    ca[p] = (mA.MultiplyPoint3x4(p.Shape.Center), p.Shape.Radius * s);
                 }
             }
+            int curKb = -2, curJb = -2;
             Matrix4x4 curB = default;
-            void PlaceB(Matrix4x4 m, float s)
+            void PlaceB(int k, int j, Matrix4x4 m, float s)
             {
+                if ((curKb == k) && (curJb == j))
+                {
+                    return;
+                }
+                curKb = k;
+                curJb = j;
                 doneB.Clear();
                 curB = m;
                 foreach (var p in partsB)
@@ -336,21 +412,26 @@ namespace KMX.Interference
                 }
             }
 
+            // A の姿勢（値 i・載っている先 ka）を外側にして、その姿勢のまま B を全部動かす（A の点を何度もワールドにしない）
             for (var i = 0; i < na; i++)
             {
-                for (var j = 0; j < nb; j++)
+                for (var ka = 0; ka < kaN; ka++)
                 {
-                    byte state = 0;
-                    for (var ka = 0; (ka < kaN) && (state < 2); ka++)
+                    var mAk = sa.M[ka, i];
+                    var wcA = mAk.MultiplyPoint3x4(boundA.c);
+                    var wrA = boundA.r * sa.S[ka, i];
+                    for (var j = 0; j < nb; j++)
                     {
-                        PlaceA(ka, i);
-                        var mA = sa.M[ka, i];
+                        var state = grid[i, j];
                         for (var kb = 0; (kb < kbN) && (state < 2); kb++)
                         {
+                            Matrix4x4 mB;
+                            float sB;
+                            int keyK, keyJ;
                             if (sb == null)
                             {
                                 var rp = restPose[lb];
-                                PlaceB(rp.m, rp.s);
+                                (mB, sB, keyK, keyJ) = (rp.m, rp.s, -1, -1);
                             }
                             else if (sameAxis)
                             {
@@ -359,12 +440,18 @@ namespace KMX.Interference
                                 {
                                     continue;
                                 }
-                                PlaceB(sb.M[kb, i], sb.S[kb, i]);
+                                (mB, sB, keyK, keyJ) = (sb.M[kb, i], sb.S[kb, i], kb, i);
                             }
                             else
                             {
-                                PlaceB(sb.M[kb, j], sb.S[kb, j]);
+                                (mB, sB, keyK, keyJ) = (sb.M[kb, j], sb.S[kb, j], kb, j);
                             }
+                            if ((mB.MultiplyPoint3x4(boundB.c) - wcA).magnitude - boundB.r * sB - wrA >= Margin)
+                            {
+                                continue;
+                            }
+                            PlaceA(ka, i);
+                            PlaceB(keyK, keyJ, mB, sB);
                             foreach (var (a, b, pr) in pairsAB)
                             {
                                 var (c1, r1) = ca[a];
@@ -399,8 +486,8 @@ namespace KMX.Interference
                                 }
                             }
                         }
+                        grid[i, j] = state;
                     }
-                    grid[i, j] = state;
                 }
             }
             if (pp.MinClearance >= Margin)

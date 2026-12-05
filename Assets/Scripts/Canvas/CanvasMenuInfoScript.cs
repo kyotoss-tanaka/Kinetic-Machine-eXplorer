@@ -41,12 +41,24 @@ public class CanvasMenuInfoScript : KssBaseScript
     public Button btnSysRec;
     public Button btnTimeChart;
     public Button btnRoboPath;   // 経路生成パネル表示（ROS2連携時のみ有効）
+    public Button btnAnalysis;   // 調べる道具（干渉チェック・モータの負荷・HMX の書き出し）。Prefab には無く、設定のボタンを複製して作る
+
+    /// <summary>
+    /// Analysis のボタンのアイコン（Material Symbols の query_stats）
+    /// </summary>
+    private const string AnalysisGlyph = "";
 
     /// <summary>
     /// 設定
     /// </summary>
     private GameObject uiSetting;
     private CanvasMenuSettingScript settingScript;
+
+    /// <summary>
+    /// 調べる道具（Analysis）
+    /// </summary>
+    private GameObject uiAnalysis;
+    private CanvasMenuAnalysisScript analysisScript;
 
 #nullable enable
     /// <summary>
@@ -104,6 +116,7 @@ public class CanvasMenuInfoScript : KssBaseScript
     private bool visibleSysRec = false;
     private bool visibleTimeChart = false;
     private bool visibleRoboPath = false;
+    private bool visibleAnalysis = false;
 
     /// <summary>
     /// 軸表示用
@@ -135,6 +148,29 @@ public class CanvasMenuInfoScript : KssBaseScript
         btnSysRec = GetComponentsInChildren<Button>().ToList().Find(d => d.name == "BtnSysRec");
         btnTimeChart = GetComponentsInChildren<Button>().ToList().Find(d => d.name == "BtnTimeChart");
         btnRoboPath = GetComponentsInChildren<Button>().ToList().Find(d => d.name == "BtnRoboPath");
+        btnAnalysis = CreateAnalysisButton();
+    }
+
+    /// <summary>
+    /// Analysis のボタンを作る（設定のボタンを複製し、直接通信のボタンのすぐ右に置く。並びはメニューバーの横並びの決まりで決まる）
+    /// </summary>
+    private Button CreateAnalysisButton()
+    {
+        if ((btnSetting == null) || (btnDirect == null))
+        {
+            return null;
+        }
+        var obj = Instantiate(btnSetting.gameObject, btnSetting.transform.parent);
+        obj.name = "BtnAnalysis";
+        obj.transform.SetSiblingIndex(btnDirect.transform.GetSiblingIndex() + 1);
+        var btn = obj.GetComponent<Button>();
+        btn.onClick.RemoveAllListeners();
+        var icon = obj.GetComponentInChildren<TMP_Text>(true);
+        if (icon != null)
+        {
+            icon.text = AnalysisGlyph;
+        }
+        return btn;
     }
 
     protected override void OnEnable()
@@ -155,6 +191,7 @@ public class CanvasMenuInfoScript : KssBaseScript
         btnSysRec.onClick.AddListener(btnSysRec_onClick);
         btnTimeChart.onClick.AddListener(btnTimeChart_onClick);
         if (btnRoboPath != null) { btnRoboPath.onClick.AddListener(btnRoboPath_onClick); }
+        if (btnAnalysis != null) { btnAnalysis.onClick.AddListener(btnAnalysis_onClick); }
 
         // マウスを乗せると、開くパネルの名前を出す（名前はパネルのタイトル。言語の切り替えに合わせる）
         KmxTooltip.Attach(btnSetting.gameObject, () => settingScript != null ? settingScript.Title : "");
@@ -168,6 +205,10 @@ public class CanvasMenuInfoScript : KssBaseScript
         if (btnRoboPath != null)
         {
             KmxTooltip.Attach(btnRoboPath.gameObject, () => Lang.T("経路計画"));
+        }
+        if (btnAnalysis != null)
+        {
+            KmxTooltip.Attach(btnAnalysis.gameObject, () => analysisScript != null ? analysisScript.Title : "");
         }
     }
 
@@ -185,6 +226,7 @@ public class CanvasMenuInfoScript : KssBaseScript
         btnSysRec.onClick.RemoveAllListeners();
         btnTimeChart.onClick.RemoveAllListeners();
         if (btnRoboPath != null) { btnRoboPath.onClick.RemoveAllListeners(); }
+        if (btnAnalysis != null) { btnAnalysis.onClick.RemoveAllListeners(); }
     }
 
     /// <summary>
@@ -201,6 +243,7 @@ public class CanvasMenuInfoScript : KssBaseScript
 
         // 動作ユニット表示
         settingScript.SetEvents();
+        analysisScript?.SetEvents();
         timeScript.SetEvents();
         directComScript.SetEvents();
         actUnitScript.SetEvents(unitSettings);
@@ -255,6 +298,21 @@ public class CanvasMenuInfoScript : KssBaseScript
         uiSetting.SetActive(visibleSetting);
 
         SetButtonColor(btnSetting, visibleSetting);
+    }
+
+    /// <summary>
+    /// 調べる道具（Analysis）の表示切り替え
+    /// </summary>
+    private void btnAnalysis_onClick()
+    {
+        if (uiAnalysis == null)
+        {
+            return;
+        }
+        visibleAnalysis = !visibleAnalysis;
+        uiAnalysis.SetActive(visibleAnalysis);
+
+        SetButtonColor(btnAnalysis, visibleAnalysis);
     }
 
     /// <summary>
@@ -408,6 +466,7 @@ public class CanvasMenuInfoScript : KssBaseScript
         AxisUpdate();
         // パネル側の閉じるボタンで閉じた時に、ボタンの押下状態(黄色)と開閉フラグを合わせる
         SyncClosed(ref visibleSetting, uiSetting, btnSetting);
+        SyncClosed(ref visibleAnalysis, uiAnalysis, btnAnalysis);
         SyncClosed(ref visibleInner, uiInner, btnInner);
         SyncClosed(ref visibleDirect, uiDirectCom, btnDirect);
         SyncClosed(ref visibleMotion, uiActUnitInfo, btnMotion);
@@ -493,6 +552,16 @@ public class CanvasMenuInfoScript : KssBaseScript
             uiSetting = Instantiate(setting[0]);
             uiSetting.transform.SetParent(canvaObj.transform, false);
             settingScript = uiSetting.AddComponent<CanvasMenuSettingScript>();
+
+            // 調べる道具（Analysis）：枠は設定と同じ Prefab。中身は CanvasMenuAnalysisScript が作り直す
+            if (uiAnalysis != null)
+            {
+                Destroy(uiAnalysis);
+            }
+            uiAnalysis = Instantiate(setting[0]);
+            uiAnalysis.name = "AnalysisInfo";
+            uiAnalysis.transform.SetParent(canvaObj.transform, false);
+            analysisScript = uiAnalysis.AddComponent<CanvasMenuAnalysisScript>();
         }
 
         // 内部処理
@@ -588,6 +657,7 @@ public class CanvasMenuInfoScript : KssBaseScript
         
         // 各種表示
         uiSetting.SetActive(visibleSetting);
+        uiAnalysis?.SetActive(visibleAnalysis);
         uiInner!.SetActive(visibleInner);
         uiDirectCom.SetActive(visibleDirect);
         uiActUnitInfo.SetActive(visibleMotion);
