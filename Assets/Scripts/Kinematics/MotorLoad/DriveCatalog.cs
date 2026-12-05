@@ -23,7 +23,17 @@ public static class DriveCatalog
         Reducer,
         Pulley,
         Screw,
+        /// <summary>エアシリンダ・エアチャック・ロータリアクチュエータ（モータ負荷では見ない）</summary>
+        Cylinder,
     }
+
+    /// <summary>
+    /// SMC・CKD などのエア機器（シリンダ・チャック・ロータリアクチュエータ）の型式の頭。
+    /// 品名にシリンダと書いていない物もあるので、型式でも見る
+    /// </summary>
+    private static readonly Regex CylinderCode = new(
+        @"^(CD?Q2|CD?J2|CD?G1|CD?M2|CD?U[JK]?\d|CD?85|CD?96|CP96|CD?A2|CD?S1|CD?RB|CY[13]|MY1|MGP|MGJ|MGQ|MGG|MGC|MXS|MXQ|MXH|MXU|MXJ|MXP|MXW|MXY|MXZ|MSQ|MRQ|CRA1|CRQ2|MHZ|MHF|MHK|MHL|MHS|MHY|MHC|MHT|MHW|MHQ|SSD2?-|SCA2|STG-|LCR-|RRC-)",
+        RegexOptions.Compiled);
 
     /// <summary>
     /// モータの値（単位は SI。カタログの「×10⁻⁴ kg·m²」は掛けてから入れる）
@@ -389,6 +399,12 @@ public static class DriveCatalog
         if (flat.Contains("ゲンソクキ") || n.Contains("減速機"))
         {
             return Kind.Reducer;
+        }
+        // エア機器（品名か型式で）。継手・センサ・パッドなどの付属品は型式の頭が違うので入らない
+        if (flat.Contains("シリンダ") || flat.Contains("エアチャック") || flat.Contains("エアハンド")
+            || flat.Contains("ロタリアクチュエタ") || flat.Contains("ロタリテブル") || CylinderCode.IsMatch(c))
+        {
+            return Kind.Cylinder;
         }
         if (flat.Contains("ナット"))
         {

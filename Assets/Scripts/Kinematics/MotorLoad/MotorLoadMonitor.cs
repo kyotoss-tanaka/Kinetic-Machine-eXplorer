@@ -222,6 +222,23 @@ public class MotorLoadMonitor : MonoBehaviour
 
     private readonly List<Track> tracks = new();
     private readonly List<string> skipped = new();
+    /// <summary>シリンダの軸（見なくてよい。ユニット名とシリンダの型式）</summary>
+    private readonly List<string> cylinderAxes = new();
+    /// <summary>モータもシリンダも見つからない軸</summary>
+    private readonly List<string> unknownAxes = new();
+
+    /// <summary>軸の分け方</summary>
+    private enum AxisClass
+    {
+        /// <summary>動作設定の無いユニット（軸ではない）</summary>
+        NotAxis,
+        /// <summary>モータは見つかったが、決められない・表に無いなどで計算できない</summary>
+        MotorUndecided,
+        /// <summary>シリンダ（モータより近くにある）</summary>
+        Cylinder,
+        /// <summary>モータもシリンダも見つからない</summary>
+        Unknown,
+    }
     private bool wasLoading;
     private bool built;
     private bool keyRegistered;
@@ -388,8 +405,9 @@ public class MotorLoadMonitor : MonoBehaviour
         DetectCogMap(mass.Select(d => d.go).ToList());
 
         var unitPaths = GlobalScript.unitSettings.Where(d => !string.IsNullOrEmpty(d.path)).Select(d => d.path.Replace('\\', '/')).ToList();
-        var noServo = 0;
         robots.Clear();
+        cylinderAxes.Clear();
+        unknownAxes.Clear();
         foreach (var us in GlobalScript.unitSettings)
         {
             try
@@ -404,15 +422,19 @@ public class MotorLoadMonitor : MonoBehaviour
                     }
                     continue;
                 }
-                if (!TryMakeTrack(us, topBuys, unitPaths, out var track, out var reason))
+                if (!TryMakeTrack(us, topBuys, unitPaths, out var track, out var reason, out var cls))
                 {
-                    if (reason == null)
+                    switch (cls)
                     {
-                        noServo++;
-                    }
-                    else
-                    {
-                        skipped.Add($"{us.mechId} {us.name}：{reason}");
+                        case AxisClass.Cylinder:
+                            cylinderAxes.Add($"{us.mechId} {us.name}（{reason}）");
+                            break;
+                        case AxisClass.Unknown:
+                            unknownAxes.Add($"{us.mechId} {us.name}");
+                            break;
+                        case AxisClass.MotorUndecided:
+                            skipped.Add($"{us.mechId} {us.name}：{reason}");
+                            break;
                     }
                     continue;
                 }
@@ -437,13 +459,14 @@ public class MotorLoadMonitor : MonoBehaviour
         }
         if (skipped.Count > 0)
         {
-            sb.AppendLine($"  対象外の軸 {skipped.Count} 本：");
+            sb.AppendLine($"  モータは見つかったが計算できない軸 {skipped.Count} 本：");
             foreach (var s in skipped)
             {
                 sb.AppendLine("    " + s);
             }
         }
-        sb.Append($"  サーボの見つからないユニット {noServo} 個（エアシリンダなど）");
+        sb.AppendLine($"  型式が分からない軸 {unknownAxes.Count} 本：{string.Join("、", unknownAxes)}");
+        sb.Append($"  シリンダの軸（見なくてよい） {cylinderAxes.Count} 本：{string.Join("、", cylinderAxes)}");
         Debug.Log(sb.ToString());
         selected = -1;
         tableDirty = true;
@@ -459,14 +482,16 @@ public class MotorLoadMonitor : MonoBehaviour
     /// <summary>
     /// 1 つのユニットのサーボの軸を作る（サーボが無ければ reason＝null で false、決められなければ理由つきで false）
     /// </summary>
-    private bool TryMakeTrack(UnitSetting us, List<(string path, DriveCatalog.Kind kind, string code)> buys, List<string> unitPaths, out Track track, out string reason)
+    private bool TryMakeTrack(UnitSetting us, List<(string path, DriveCatalog.Kind kind, string code)> buys, List<string> unitPaths, out Track track, out string reason, out AxisClass cls)
     {
         track = null;
         reason = null;
+        cls = AxisClass.NotAxis;
         if ((us.moveObject == null) || (us.actionSetting == null) || string.IsNullOrEmpty(us.path))
         {
             return false;
         }
+        cls = AxisClass.MotorUndecided;
         var path = us.path.Replace('\\', '/');
 
         // ほかのユニットの動く部分の中の部品は除く（自分の親のユニットの中は使う＝親に載ったモータ）
@@ -483,9 +508,18 @@ public class MotorLoadMonitor : MonoBehaviour
                 found = c;
                 break;
             }
+            // モータより近くにシリンダがある：シリンダの軸（上の段のモータは、隣のユニットの物を拾ってしまうので探さない）
+            if (c.Exists(d => d.kind == DriveCatalog.Kind.Cylinder))
+            {
+                cls = AxisClass.Cylinder;
+                reason = string.Join(", ", c.Where(d => d.kind == DriveCatalog.Kind.Cylinder).Select(d => d.code).Distinct());
+                return false;
+            }
         }
         if (found == null)
         {
+            cls = AxisClass.Unknown;
+            reason = "モータもシリンダも CAD の購入品に見つからない";
             return false;
         }
         string List(DriveCatalog.Kind k) => string.Join(", ", found.Where(d => d.kind == k).GroupBy(d => d.code).Select(g => g.Count() > 1 ? $"{g.Key}×{g.Count()}" : g.Key));
@@ -2238,13 +2272,13 @@ public class MotorLoadMonitor : MonoBehaviour
             y -= RowHeight;
         }
 
-        // 対象外の軸（理由つき）
+        // 対象外の軸（モータは見つかったが計算できない・型式が分からない・シリンダの 3 つに分ける）
         y -= 6f;
         skippedText = null;
         if (showSkipped)
         {
             skippedText = KmxUiStyle.AddText(tableRoot, "Skipped", new Vector2(Pad, y), new Vector2(TableWidth, 10f),
-                skipped.Count > 0 ? string.Join("\n", skipped) : "対象外の軸はありません。", TextAlignmentOptions.TopLeft);
+                SkippedText(), TextAlignmentOptions.TopLeft);
             skippedText.textWrappingMode = TextWrappingModes.Normal;
             skippedText.overflowMode = TextOverflowModes.Overflow;
             skippedText.fontSize = KmxUiStyle.BodyFontSize - 2;
@@ -2395,6 +2429,22 @@ public class MotorLoadMonitor : MonoBehaviour
     }
 
     /// <summary>
+    /// 対象外の軸の文（3 つに分ける。シリンダは見なくてよいので、薄い色で名前を並べるだけ）
+    /// </summary>
+    private string SkippedText()
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine($"<b>モータは見つかったが計算できない軸（{skipped.Count}）</b>");
+        sb.AppendLine(skipped.Count > 0 ? string.Join("\n", skipped) : "なし");
+        sb.AppendLine();
+        sb.AppendLine($"<b>型式が分からない軸（{unknownAxes.Count}）</b>　モータもシリンダも CAD の購入品に見つからない");
+        sb.AppendLine(unknownAxes.Count > 0 ? string.Join("、", unknownAxes) : "なし");
+        sb.AppendLine();
+        sb.Append($"<color=#9AA4B2>シリンダの軸（{cylinderAxes.Count}・見なくてよい）：{(cylinderAxes.Count > 0 ? string.Join("、", cylinderAxes) : "なし")}</color>");
+        return sb.ToString();
+    }
+
+    /// <summary>
     /// 表の数値を今の値にする
     /// </summary>
     private void RefreshValues()
@@ -2405,7 +2455,8 @@ public class MotorLoadMonitor : MonoBehaviour
         }
         if (skippedLabel != null)
         {
-            skippedLabel.text = showSkipped ? "対象外の軸を隠す" : $"対象外の軸（{skipped.Count}）";
+            // 数は見る必要がある物（モータは見つかったが計算できない・型式が分からない）だけ。シリンダは数えない
+            skippedLabel.text = showSkipped ? "対象外の軸を隠す" : $"対象外の軸（{skipped.Count + unknownAxes.Count}）";
         }
         if (titleText != null)
         {
