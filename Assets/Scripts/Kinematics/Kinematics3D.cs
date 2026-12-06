@@ -187,26 +187,68 @@ public class Kinematics3D : KinematicsBase
     /// </summary>
     public override List<ManualAxis> GetManualAxes()
     {
+        // X・Y・Z を動かしたら、関節を直接動かしている状態をやめて逆解に戻す
         var axes = new List<ManualAxis>
         {
-            new ManualAxis { name = "X", unit = "mm", get = () => target.x, set = v => target.x = v, dragStep = 1f },
-            new ManualAxis { name = "Y", unit = "mm", get = () => target.y, set = v => target.y = v, dragStep = 1f },
+            new ManualAxis { name = "X", unit = "mm", get = () => target.x, set = v => { manualJoints = null; target.x = v; }, dragStep = 1f },
+            new ManualAxis { name = "Y", unit = "mm", get = () => target.y, set = v => { manualJoints = null; target.y = v; }, dragStep = 1f },
         };
         if (HasManualZ)
         {
-            axes.Add(new ManualAxis { name = "Z", unit = "°", get = () => target.z, set = v => target.z = v, dragStep = 0.5f });
+            axes.Add(new ManualAxis { name = "Z", unit = "°", get = () => target.z, set = v => { manualJoints = null; target.z = v; }, dragStep = 0.5f });
+        }
+        // 関節（a0・a1 など）を直接動かす（関節の向き・回転中心の設定を確かめる用。モータの負荷の計算と同じ IJointProbe を使う）
+        if ((this is IJointProbe probe) && (probe.JointCount > 0))
+        {
+            for (var j = 0; j < probe.JointCount; j++)
+            {
+                var jj = j;
+                var rotary = probe.IsRotary(jj);
+                axes.Add(new ManualAxis
+                {
+                    name = probe.JointName(jj),
+                    unit = rotary ? "°" : "mm",
+                    get = () => ((manualJoints != null) && (jj < manualJoints.Length)) ? manualJoints[jj] : probe.GetJoint(jj),
+                    set = v =>
+                    {
+                        if ((manualJoints == null) || (manualJoints.Length != probe.JointCount))
+                        {
+                            // 今の関節の値から始める
+                            manualJoints = new float[probe.JointCount];
+                            for (var k = 0; k < manualJoints.Length; k++)
+                            {
+                                manualJoints[k] = probe.GetJoint(k);
+                            }
+                        }
+                        manualJoints[jj] = v;
+                    },
+                    dragStep = rotary ? 0.5f : 1f,
+                });
+            }
         }
         return axes;
     }
+
+    /// <summary>マニュアルで関節を直接動かしている時の関節の値（null＝X・Y・Z の目標から逆解で決める）</summary>
+    private float[] manualJoints;
 
     protected override void MyFixedUpdate()
     {
         if (isManual)
         {
-            setTarget(target);
+            if ((manualJoints != null) && (this is IJointProbe probe) && (probe.JointCount == manualJoints.Length))
+            {
+                probe.PoseJoints(manualJoints);
+            }
+            else
+            {
+                manualJoints = null;
+                setTarget(target);
+            }
         }
         else
         {
+            manualJoints = null;
             if (robo.isTm)
             {
                 // タイムチャートからタグ取得

@@ -114,6 +114,37 @@ public class MotionActionTable : AxisMotionBase
     /// <summary>テーブルの 1 サイクルの長さ [ms]（0 の時は 1000。MyFixedUpdate と同じ）</summary>
     public int TableCycle => unitSetting.actionSetting.cycle == 0 ? 1000 : unitSetting.actionSetting.cycle;
 
+    /// <summary>
+    /// テーブルの点の間隔 [ms]（間隔の中央値。同じ時刻の点は除く）。
+    /// 点の間を直線でつなぐので、速度は点ごとに折れる（加速度を出す時は、この幅でならす）
+    /// </summary>
+    public int TableStepMs
+    {
+        get
+        {
+            var d = actionTableData?.datas;
+            if ((d == null) || (d.Count < 2))
+            {
+                return 1;
+            }
+            var gaps = new List<decimal>();
+            for (var i = 1; i < d.Count; i++)
+            {
+                var g = d[i].time - d[i - 1].time;
+                if (g > 0)
+                {
+                    gaps.Add(g);
+                }
+            }
+            if (gaps.Count == 0)
+            {
+                return 1;
+            }
+            gaps.Sort();
+            return Mathf.Max(1, (int)System.Math.Round(gaps[gaps.Count / 2]));
+        }
+    }
+
     /// <summary>動作テーブルを持っているか</summary>
     public bool HasTable => (actionTableData != null) && (actionTableData.datas.Count > 0);
 

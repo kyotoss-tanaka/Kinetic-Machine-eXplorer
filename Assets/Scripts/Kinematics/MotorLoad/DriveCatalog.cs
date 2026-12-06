@@ -415,7 +415,11 @@ public static class DriveCatalog
         {
             return Kind.Pulley;
         }
-        if (flat.Contains("ネジ") || n.Contains("ねじ"))
+        // 送りのねじだけ（ボールねじ・台形ねじ・すべりねじ・リードねじ、または型式でリードが読める物）。
+        // レベル調整ねじ・止めねじ・ボルトなどは送りではないので入れない
+        if ((flat.Contains("ネジ") || n.Contains("ねじ"))
+            && (flat.Contains("ボルネジ") || n.Contains("ボールねじ") || flat.Contains("台形") || flat.Contains("スベリネジ") || flat.Contains("リドネジ")
+                || flat.Contains("リドスクリュ") || flat.Contains("オクリネジ") || n.Contains("送りねじ") || (ScrewLead(c) > 0)))
         {
             return Kind.Screw;
         }
@@ -444,6 +448,13 @@ public static class DriveCatalog
         {
             return float.Parse(m.Groups[1].Value);
         }
+        // ニッセイ AFCZ18H-20M200S2・AFCZ15S-12□100S1（ハイフンの後が減速比。12 は 12.5）
+        m = Regex.Match(c, @"^AFC[A-Z]*\d+[A-Z]-(\d+(?:\.\d+)?)");
+        if (m.Success)
+        {
+            var r = float.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+            return Mathf.Approximately(r, 12f) ? 12.5f : r;
+        }
         return 0;
     }
 
@@ -468,6 +479,20 @@ public static class DriveCatalog
         {
             teeth = int.Parse(m.Groups[1].Value);
             return teeth * float.Parse(m.Groups[2].Value);
+        }
+        // ユニッタ：P48-5GT-…（48 歯・5GT＝5mm）
+        m = Regex.Match(c, @"^P(\d+)-(\d+(?:\.\d+)?)GT");
+        if (m.Success)
+        {
+            teeth = int.Parse(m.Groups[1].Value);
+            return teeth * float.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+        }
+        // アイアンラバー：30-MA8-…（30 歯・MA8＝8mm）
+        m = Regex.Match(c, @"^(\d+)-MA(\d+(?:\.\d+)?)-");
+        if (m.Success)
+        {
+            teeth = int.Parse(m.Groups[1].Value);
+            return teeth * float.Parse(m.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
         }
         return 0;
     }
@@ -503,7 +528,8 @@ public static class DriveCatalog
             return float.Parse(m.Groups[2].Value);
         }
         // ボールねじ BNK1510・BLK1510・SBN1605 など（軸径 2〜3 桁＋リード 2 桁）
-        m = Regex.Match(c, @"^(?:BNK|BLK|BIF|BNF|BTK|DIK|SBN|SBK|SDA|WGF|MDK)(\d{2,3})(\d{2})");
+        // ミスミ BSST1004-459（軸径 10・リード 4）
+        m = Regex.Match(c, @"^(?:BNK|BLK|BIF|BNF|BTK|DIK|SBN|SBK|SDA|WGF|MDK|BSS[A-Z]*)(\d{2,3})(\d{2})");
         if (m.Success)
         {
             return float.Parse(m.Groups[2].Value);

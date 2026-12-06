@@ -647,13 +647,22 @@ public class MotionInternal : AxisMotionBase
     /// 実際の動作の状態は変えない。回り続ける軸・バケット・拡張機構のモード変更・動作の無いユニットは作らない（false）。
     /// サイクルは ComInner と同じく、ユニットのサイクルが 0 なら機番のマスターサイクル（それも 0 なら内部処理で動かないので false）
     /// </summary>
-    public bool TryBuildCycle(out Vector3[] positions, out int cycleMs)
+    public bool TryBuildCycle(out Vector3[] positions, out int cycleMs) => TryBuildCycle(out positions, out cycleMs, false);
+
+    /// <summary>拡張機構のモード変更（動作設定の値が機構の出力側。主軸は機構が決める）か</summary>
+    public bool IsExModeChange => exModeChange;
+
+    /// <summary>
+    /// allowExModeChange＝true の時は、拡張機構のモード変更の軸も作る（値は ExMechScript.SetExTarget に渡す出力側の値。
+    /// PoseAt では当てられないので、使う側が機構に渡す）
+    /// </summary>
+    public bool TryBuildCycle(out Vector3[] positions, out int cycleMs, bool allowExModeChange)
     {
         positions = null;
         cycleMs = 0;
         var setting = unitSetting?.actionSetting;
         if ((setting == null) || (setting.actions == null) || (setting.actions.Count == 0) || (actionIos == null) || (actionIos.Count != setting.actions.Count)
-            || isLoopAxis || isBacket || isBacketLogic || exModeChange || (moveObject == null))
+            || isLoopAxis || isBacket || isBacketLogic || (exModeChange && !allowExModeChange) || (moveObject == null))
         {
             return false;
         }
