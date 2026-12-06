@@ -423,7 +423,8 @@ public static class DriveCatalog
         {
             return Kind.Screw;
         }
-        if (flat.Contains("アクチュエタ") && (c.StartsWith("SKR") || c.StartsWith("KR")))
+        // THK LM ガイドアクチュエータ（KR・SKR、TH20 などの TH 系。TH 系はリードを型式から読まないので DriveOverrides.json の leadMm で入れる）
+        if (flat.Contains("アクチュエタ") && (c.StartsWith("SKR") || c.StartsWith("KR") || Regex.IsMatch(c, @"^TH\d")))
         {
             return Kind.Screw;
         }

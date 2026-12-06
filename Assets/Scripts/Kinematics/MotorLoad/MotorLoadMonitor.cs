@@ -29,7 +29,7 @@ using PixyzMetadata = UnityEngine.Pixyz.UnitySDK.Components.Metadata;
 /// - 値と波形はユニットのサイクル時間ごとの 1 サイクル分（拡張機構は次の段階）。
 /// </summary>
 [DefaultExecutionOrder(10000)]   // 各ユニット・ロボットが FixedUpdate で位置を決めた後に読む
-public class MotorLoadMonitor : MonoBehaviour
+public partial class MotorLoadMonitor : MonoBehaviour
 {
     private const string PropMass = "KSSSW質量";
     private static readonly string[] PropCog = { "KSSSW重心X", "KSSSW重心Y", "KSSSW重心Z" };
@@ -78,6 +78,8 @@ public class MotorLoadMonitor : MonoBehaviour
         public string motorCode;
         public DriveCatalog.MotorSpec motor;
         public float ratio = 1;
+        /// <summary>同じ軸を一緒に回すモータの台数（1 台あたりの負荷・慣性は台数で割る）</summary>
+        public int motorCount = 1;
         /// <summary>減速機だけの減速比（ベルトの減速を含まない。0 は ratio と同じ）</summary>
         public float reducerRatio;
         /// <summary>自動で割り付けた部品（どこを探して、どの部品を使ったか。表の行を選んだ時に出す）</summary>
@@ -250,7 +252,99 @@ public class MotorLoadMonitor : MonoBehaviour
         Cylinder,
         /// <summary>モータもシリンダも見つからない</summary>
         Unknown,
+        /// <summary>DriveOverrides.json で対象外にした軸</summary>
+        Excluded,
     }
+
+    #region 手で直す割り付け（Datas/DriveOverrides.json）
+    /// <summary>
+    /// 1 本の軸の割り付けを手で直す設定。空・0 の項目は自動で見つけた値を使う。
+    /// motor を入れると、自動の割り付けをせず、ここに書いた値だけで軸を作る
+    /// </summary>
+    [Serializable]
+    private class DriveOverride
+    {
+        public string mechId = "";
+        public string name = "";
+        /// <summary>true＝表に出さない（フィーダーのように、今の動作設定が実機の動きと違う軸など）</summary>
+        public bool exclude;
+        /// <summary>モータの型式（Datas/MotorSpecs.json か組み込みの表にある物）</summary>
+        public string motor = "";
+        /// <summary>同じ軸を一緒に回すモータの台数（負荷を台数で割る）</summary>
+        public int motorCount;
+        /// <summary>減速機の型式（無ければ空）</summary>
+        public string reducer = "";
+        /// <summary>モータから出力までの全体の減速比（ベルトの減速も含む。0＝減速機の型式から）</summary>
+        public float ratio;
+        /// <summary>直動の軸：出力軸（プーリ・ねじ）1 回転あたりの送り [mm]</summary>
+        public float leadMm;
+        /// <summary>送り：belt（ベルト・プーリ）・ballscrew（ボールねじ）・trapezoid（台形ねじ）・direct（直結）。空＝自動か belt</summary>
+        public string feed = "";
+        /// <summary>メモ（対象外の理由など。対象外の軸の一覧に出す）</summary>
+        public string note = "";
+    }
+
+    [Serializable]
+    private class DriveOverrideFile
+    {
+        public List<DriveOverride> axes = new();
+    }
+
+    private readonly Dictionary<string, DriveOverride> overrides = new();
+    private readonly List<string> excludedAxes = new();
+    /// <summary>軸ごとの今の状態（表に出ている・計算できない など）と詳しいこと（割り付けた部品・理由）</summary>
+    private readonly Dictionary<UnitSetting, (string status, string detail)> axisInfo = new();
+
+    /// <summary>今の設定を Datas/DriveOverrides.json に書く</summary>
+    private void SaveOverrides()
+    {
+        var path = Path.Combine(Application.streamingAssetsPath, "Datas", "DriveOverrides.json");
+        var file = new DriveOverrideFile
+        {
+            axes = overrides.Values.OrderBy(d => d.mechId, StringComparer.Ordinal).ThenBy(d => d.name, StringComparer.Ordinal).ToList(),
+        };
+        File.WriteAllText(path, JsonUtility.ToJson(file, true), new UTF8Encoding(false));
+        Debug.Log($"[MotorLoad] 割り付けの設定 {file.axes.Count} 件を {path} に書きました");
+    }
+
+    private static string OverrideKey(string mechId, string name) => $"{mechId}/{name}";
+
+    private void LoadOverrides()
+    {
+        overrides.Clear();
+        var path = Path.Combine(Application.streamingAssetsPath, "Datas", "DriveOverrides.json");
+        if (!File.Exists(path))
+        {
+            return;
+        }
+        try
+        {
+            var file = JsonUtility.FromJson<DriveOverrideFile>(File.ReadAllText(path));
+            foreach (var o in file?.axes ?? new List<DriveOverride>())
+            {
+                if (!string.IsNullOrEmpty(o?.name))
+                {
+                    overrides[OverrideKey(o.mechId ?? "", o.name)] = o;
+                }
+            }
+            Debug.Log($"[MotorLoad] {path} から割り付けの直しを {overrides.Count} 件読みました");
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[MotorLoad] {path} を読めませんでした：{ex.Message}");
+        }
+    }
+
+    private DriveOverride FindOverride(UnitSetting us)
+    {
+        if (overrides.TryGetValue(OverrideKey(us.mechId ?? "", us.name ?? ""), out var o))
+        {
+            return o;
+        }
+        // 機番を書かなかった時は名前だけで
+        return overrides.TryGetValue(OverrideKey("", us.name ?? ""), out o) ? o : null;
+    }
+    #endregion
     private bool wasLoading;
     private bool built;
     private bool keyRegistered;
@@ -587,8 +681,21 @@ public class MotorLoadMonitor : MonoBehaviour
     {
         StopCsv();
         ClearPartHighlight();
+        // 1 ms 刻みの計算の途中で作り直す時（割り付けの設定を保存した時など）は、計算のために仮に当てた姿勢を戻してから止める
+        // （StopCoroutine では計算の finally が走らない）
+        if (simRoutine != null)
+        {
+            StopCoroutine(simRoutine);
+            simRoutine = null;
+            foreach (var t in tracks)
+            {
+                t.motion?.RestorePose();
+                t.exMech?.RenewNow();
+            }
+        }
         tracks.Clear();
         skipped.Clear();
+        axisInfo.Clear();
         DriveCatalog.Reload();
 
         // CAD の部品のプロパティ（元の prefab の全部の節）
@@ -655,6 +762,8 @@ public class MotorLoadMonitor : MonoBehaviour
         robots.Clear();
         cylinderAxes.Clear();
         unknownAxes.Clear();
+        excludedAxes.Clear();
+        LoadOverrides();
         // ロボットのタイムチャートの軸（X・Y・Z の時間設定のユニット）は、ロボットの目標を作るだけの仮の軸なので行にしない
         var robotAxes = new HashSet<MotionInternal>();
         foreach (var rus in GlobalScript.unitSettings.Where(d => d.robotSetting != null))
@@ -689,7 +798,24 @@ public class MotorLoadMonitor : MonoBehaviour
                     }
                     continue;
                 }
-                if (!TryMakeTrack(us, topBuys, unitPaths, out var track, out var reason, out var cls))
+                var made = TryMakeTrack(us, topBuys, unitPaths, out var track, out var reason, out var cls);
+                // 割り付けの設定の窓で、軸ごとに今の状態を出す
+                if (made)
+                {
+                    axisInfo[us] = ("表に出ている", track.assigned ?? "");
+                }
+                else if (cls != AxisClass.NotAxis)
+                {
+                    var status = cls switch
+                    {
+                        AxisClass.Cylinder => "シリンダ",
+                        AxisClass.Unknown => "型式が分からない",
+                        AxisClass.Excluded => "対象外にしている",
+                        _ => "計算できない",
+                    };
+                    axisInfo[us] = (status, (reason ?? "") + ((cls == AxisClass.MotorUndecided) && (lastAssigned != null) ? "\n" + lastAssigned : ""));
+                }
+                if (!made)
                 {
                     switch (cls)
                     {
@@ -698,6 +824,9 @@ public class MotorLoadMonitor : MonoBehaviour
                             break;
                         case AxisClass.Unknown:
                             unknownAxes.Add($"{us.mechId} {us.name}");
+                            break;
+                        case AxisClass.Excluded:
+                            excludedAxes.Add($"{us.mechId} {us.name}" + (string.IsNullOrEmpty(reason) ? "" : $"（{reason}）"));
                             break;
                         case AxisClass.MotorUndecided:
                             skipped.Add($"{us.mechId} {us.name}：{reason}" + ((lastAssigned != null) ? $"\n    {lastAssigned.Replace("\n", "\n    ")}" : ""));
@@ -829,6 +958,19 @@ public class MotorLoadMonitor : MonoBehaviour
         cls = AxisClass.MotorUndecided;
         var path = us.path.Replace('\\', '/');
 
+        // 手で直す設定（DriveOverrides.json）
+        var ov = FindOverride(us);
+        if ((ov != null) && ov.exclude)
+        {
+            cls = AxisClass.Excluded;
+            reason = ov.note;
+            return false;
+        }
+        if ((ov != null) && !string.IsNullOrEmpty(ov.motor))
+        {
+            return TryMakeManualTrack(us, ov, buys, path, out track, out reason);
+        }
+
         // ユニットごとの動く範囲（ユニットのパスと、ユニットでない子のパス）
         var moved = GlobalScript.unitSettings.Where(u => !string.IsNullOrEmpty(u.path))
             .Select(u => (unit: u, paths: MovedPaths(u))).ToList();
@@ -899,22 +1041,32 @@ public class MotorLoadMonitor : MonoBehaviour
         // 計算できない時も、どこを探してどの部品が見つかったかを対象外の軸に出す
         lastAssigned = AssignedText(found, path, searched);
 
-        var ex = us.exMechSetting;
-        if ((ex != null) && (ex.type > 0))
-        {
-            reason = $"拡張機構（次の段階で対応）。見つかったモータ {List(DriveCatalog.Kind.Servo)}";
-            return false;
-        }
+        // 拡張機構の軸は、主軸を回すモータとして普通の軸と同じに作る（1 ms 刻みの計算で機構を解く。SimulateExMech）
         if ((us.robotSetting != null) || (us.linearSetting != null) || (us.backetSetting != null))
         {
             reason = $"ロボット・リニア・バケット（次の段階で対応）。見つかったモータ {List(DriveCatalog.Kind.Servo)}";
             return false;
         }
         var servos = found.Where(d => d.kind == DriveCatalog.Kind.Servo).ToList();
+        var reducersFound = found.Where(d => d.kind == DriveCatalog.Kind.Reducer).ToList();
+        var motorCount = 1;
         if (servos.Count > 1)
         {
-            reason = $"モータが {servos.Count} 台あり決められない（{List(DriveCatalog.Kind.Servo)}）";
-            return false;
+            // 同じ型のモータが何台かあり、減速機も無いか同じ型が同じ台数なら、何台かで 1 つの軸を回す（ガントリーなど）とみなす。
+            // 違う時は DriveOverrides.json で直す
+            var sameMotor = servos.Select(d => d.code).Distinct().Count() == 1;
+            var sameReducer = (reducersFound.Count == 0) || ((reducersFound.Count == servos.Count) && (reducersFound.Select(d => d.code).Distinct().Count() == 1));
+            var wanted = (ov != null) && (ov.motorCount == servos.Count);
+            if ((sameMotor && sameReducer) || wanted)
+            {
+                motorCount = servos.Count;
+                searched += $"\n同じ型のモータ {servos.Count} 台で 1 つの軸を回すとみなした（違う時は DriveOverrides.json で直す）";
+            }
+            else
+            {
+                reason = $"モータが {servos.Count} 台あり決められない（{List(DriveCatalog.Kind.Servo)}。DriveOverrides.json で指定できる）";
+                return false;
+            }
         }
         var motorCode = servos[0].code;
         var motor = DriveCatalog.FindMotor(motorCode);
@@ -923,7 +1075,12 @@ public class MotorLoadMonitor : MonoBehaviour
             reason = $"モータ {motorCode} の値が表に無い（Datas/MotorSpecs.json に足す）";
             return false;
         }
-        var reducers = found.Where(d => d.kind == DriveCatalog.Kind.Reducer).ToList();
+        var reducers = reducersFound;
+        if ((motorCount > 1) && (reducers.Count == motorCount))
+        {
+            // モータごとに同じ減速機が 1 台ずつ
+            reducers = reducers.Take(1).ToList();
+        }
         if (reducers.Count > 1)
         {
             reason = $"減速機が {reducers.Count} 台あり決められない（{List(DriveCatalog.Kind.Reducer)}）";
@@ -973,9 +1130,13 @@ public class MotorLoadMonitor : MonoBehaviour
             if (pulleys.Count > 0)
             {
                 leadMm = DriveCatalog.PulleyLead(pulleys[0].code, out var teeth);
+                if ((leadMm <= 0) && (ov != null) && (ov.leadMm > 0))
+                {
+                    leadMm = ov.leadMm;
+                }
                 if (leadMm <= 0)
                 {
-                    reason = $"プーリ {pulleys[0].code} の歯数・ピッチが読めない";
+                    reason = $"プーリ {pulleys[0].code} の歯数・ピッチが読めない（DriveOverrides.json の leadMm で入れられる）";
                     return false;
                 }
                 drive.Add($"プーリ {teeth} 歯 {leadMm:0.##}mm/回転（{pulleys[0].code}）");
@@ -986,7 +1147,16 @@ public class MotorLoadMonitor : MonoBehaviour
                 leadMm = DriveCatalog.ScrewLead(screws[0].code);
                 if (leadMm <= 0)
                 {
-                    reason = $"ねじ {screws[0].code} のリードが読めない";
+                    // 型式から読めなければ、部品のカスタムプロパティ（メーカーの CAD データの「BS = B20 : 20mm」など）から
+                    leadMm = PropLead(screws[0].path);
+                }
+                if ((leadMm <= 0) && (ov != null) && (ov.leadMm > 0))
+                {
+                    leadMm = ov.leadMm;
+                }
+                if (leadMm <= 0)
+                {
+                    reason = $"ねじ {screws[0].code} のリードが読めない（DriveOverrides.json の leadMm で入れられる）";
                     return false;
                 }
                 // 台形ねじは効率が低い（すべりねじ）。ボールねじ・アクチュエータは 0.9
@@ -1029,6 +1199,178 @@ public class MotorLoadMonitor : MonoBehaviour
             feed = "プーリ 1:1";
         }
 
+        // 手で直した値（DriveOverrides.json に motor が無く、減速比・送り・台数だけ書いた時）
+        if (ov != null)
+        {
+            if (ov.ratio > 0)
+            {
+                ratio = ov.ratio;
+                drive.Add($"全体の減速比 1/{ratio:0.##}（DriveOverrides.json）");
+            }
+            if (ov.leadMm > 0)
+            {
+                leadMm = ov.leadMm;
+                feed = $"{FeedName(ov.feed, feed)}（{leadMm:0.##}mm/rev）";
+                feedEta = FeedEta(ov.feed, feedEta);
+            }
+            if (ov.motorCount > 0)
+            {
+                motorCount = ov.motorCount;
+            }
+        }
+        if (motorCount > 1)
+        {
+            drive.Add($"モータ {motorCount} 台で 1 軸");
+        }
+        track = FinishTrack(us, rotary, motorCode, motor, motorCount, ratio, leadMm, string.Join("・", drive), feed, feedEta, reducerCodeFound, reducerSpec,
+            AssignedText(found, path, searched),
+            found.Where(d => (d.kind != DriveCatalog.Kind.Cylinder) && buyObjs.ContainsKey(d.path)).Select(d => (d.kind, buyObjs[d.path])).ToList(),
+            pulleys, screws);
+        return true;
+    }
+
+    /// <summary>
+    /// DriveOverrides.json に motor を書いた軸：自動の割り付けをせず、書いた値だけで作る。
+    /// 3D で色を付ける部品は、同じ型式の購入品のうち CAD のパスが近い物（モータは台数分）
+    /// </summary>
+    private bool TryMakeManualTrack(UnitSetting us, DriveOverride ov, List<(string path, DriveCatalog.Kind kind, string code)> buys, string path, out Track track, out string reason)
+    {
+        track = null;
+        reason = null;
+        var motor = DriveCatalog.FindMotor(ov.motor);
+        if (motor == null)
+        {
+            reason = $"DriveOverrides.json のモータ {ov.motor} の値が表に無い（Datas/MotorSpecs.json に足す）";
+            return false;
+        }
+        var count = Math.Max(1, ov.motorCount);
+        var rotary = (us.actionSetting.mode == 1) || (us.actionSetting.mode == 3);
+        var drive = new List<string> { "DriveOverrides.json で指定" };
+        string reducerCode = null;
+        DriveCatalog.ReducerSpec reducerSpec = null;
+        var ratio = 1f;
+        if (!string.IsNullOrEmpty(ov.reducer))
+        {
+            reducerCode = ov.reducer;
+            reducerSpec = DriveCatalog.FindReducer(reducerCode, ov.motor);
+            ratio = ((reducerSpec != null) && (reducerSpec.ratio > 0)) ? reducerSpec.ratio : DriveCatalog.ReducerRatio(reducerCode);
+            drive.Add($"減速機 {reducerCode}{((reducerSpec != null) ? "" : "・表に無い")}");
+        }
+        if (ov.ratio > 0)
+        {
+            ratio = ov.ratio;
+        }
+        if (ratio <= 0)
+        {
+            reason = $"DriveOverrides.json の減速機 {reducerCode} の減速比が読めない（ratio に書く）";
+            return false;
+        }
+        drive.Add($"全体の減速比 1/{ratio:0.##}");
+        var leadMm = 0f;
+        var feed = "直結";
+        var feedEta = FeedEta(ov.feed, 1f);
+        if (!rotary)
+        {
+            if (ov.leadMm <= 0)
+            {
+                reason = "DriveOverrides.json：直動の軸は leadMm（出力軸 1 回転あたりの送り mm）が要る";
+                return false;
+            }
+            leadMm = ov.leadMm;
+            feed = $"{FeedName(string.IsNullOrEmpty(ov.feed) ? "belt" : ov.feed, "")}（{leadMm:0.##}mm/rev）";
+        }
+        if (count > 1)
+        {
+            drive.Add($"モータ {count} 台で 1 軸");
+        }
+        // 3D で色を付ける部品
+        var norm = DriveCatalog.Normalize(ov.motor);
+        var motors = buys.Where(b => (b.kind == DriveCatalog.Kind.Servo) && DriveCatalog.Normalize(b.code).StartsWith(norm, StringComparison.Ordinal))
+            .OrderByDescending(b => CommonDepth(b.path, path)).Take(count).ToList();
+        var parts = new List<(string path, DriveCatalog.Kind kind, string code)>(motors);
+        if (reducerCode != null)
+        {
+            var rn = DriveCatalog.Normalize(reducerCode);
+            parts.AddRange(buys.Where(b => (b.kind == DriveCatalog.Kind.Reducer) && DriveCatalog.Normalize(b.code).StartsWith(rn, StringComparison.Ordinal))
+                .OrderByDescending(b => CommonDepth(b.path, path)).Take(count));
+        }
+        var assigned = AssignedText(parts, path, "DriveOverrides.json で指定（3D の部品は、同じ型式でパスが近い物）");
+        var objs = parts.Where(d => buyObjs.ContainsKey(d.path)).Select(d => (d.kind, buyObjs[d.path])).ToList();
+        var none = new List<(string path, DriveCatalog.Kind kind, string code)>();
+        track = FinishTrack(us, rotary, ov.motor, motor, count, ratio, leadMm, string.Join("・", drive), feed, feedEta, reducerCode, reducerSpec,
+            assigned, objs, none, none);
+        if (!string.IsNullOrEmpty(ov.note))
+        {
+            track.assigned += $"\nメモ：{ov.note}";
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 購入品のカスタムプロパティからねじのリード [mm] を読む（読めなければ 0）。
+    /// メーカーの CAD データ（CADENAS）の「BS = B20 : 20mm」（THK のアクチュエータ）や、名前に LEAD・リードを含む項目の「20mm」「20」
+    /// </summary>
+    private float PropLead(string path)
+    {
+        if (!buyObjs.TryGetValue(path, out var go) || (go == null))
+        {
+            return 0f;
+        }
+        var p = PropsOf(go);
+        if (p == null)
+        {
+            return 0f;
+        }
+        foreach (var kv in p)
+        {
+            var key = (kv.Key ?? "").Trim().ToUpperInvariant();
+            var isLead = (key == "BS") || key.Contains("LEAD") || key.Contains("リード") || key.Contains("ﾘｰﾄﾞ");
+            if (!isLead || string.IsNullOrEmpty(kv.Value))
+            {
+                continue;
+            }
+            // 「B20 : 20mm」は mm の付いた数を、ほかは最初の数を使う
+            var m = System.Text.RegularExpressions.Regex.Match(kv.Value, @"(\d+(?:\.\d+)?)\s*mm", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (!m.Success && (key != "BS"))
+            {
+                m = System.Text.RegularExpressions.Regex.Match(kv.Value, @"(\d+(?:\.\d+)?)");
+            }
+            if (m.Success && float.TryParse(m.Groups[1].Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var lead) && (lead > 0))
+            {
+                return lead;
+            }
+        }
+        return 0f;
+    }
+
+    /// <summary>送りの種類の表の名前（feed が空なら今の名前）</summary>
+    private static string FeedName(string feed, string current) => (feed ?? "").ToLowerInvariant() switch
+    {
+        "belt" => "プーリ",
+        "ballscrew" => "ボールねじ",
+        "trapezoid" => "台形ねじ",
+        "direct" => "直結",
+        _ => string.IsNullOrEmpty(current) || (current == "直結") ? "送り" : current.Split('（')[0],
+    };
+
+    /// <summary>送りの効率（ボールねじ 0.9・台形ねじ 0.4・ベルト 1。feed が空なら今の値）</summary>
+    private static float FeedEta(string feed, float current) => (feed ?? "").ToLowerInvariant() switch
+    {
+        "belt" => 1f,
+        "ballscrew" => 0.9f,
+        "trapezoid" => 0.4f,
+        "direct" => 1f,
+        _ => current,
+    };
+
+    /// <summary>
+    /// 決めた駆動の値から軸を作る（動く部分の質量・回転部の慣性・動作の元を集める）
+    /// </summary>
+    private Track FinishTrack(UnitSetting us, bool rotary, string motorCode, DriveCatalog.MotorSpec motor, int motorCount, float ratio, float leadMm,
+        string driveText, string feed, float feedEta, string reducerCodeFound, DriveCatalog.ReducerSpec reducerSpec,
+        string assigned, List<(DriveCatalog.Kind kind, GameObject go)> assignedObjs,
+        List<(string path, DriveCatalog.Kind kind, string code)> pulleys, List<(string path, DriveCatalog.Kind kind, string code)> screws)
+    {
         var axisLocal = us.actionSetting.axis switch
         {
             0 => Vector3.right,
@@ -1036,7 +1378,7 @@ public class MotorLoadMonitor : MonoBehaviour
             _ => Vector3.forward,
         };
         var move = us.moveObject.transform;
-        track = new Track
+        var track = new Track
         {
             unit = us,
             name = us.name,
@@ -1048,14 +1390,14 @@ public class MotorLoadMonitor : MonoBehaviour
             motor = motor,
             ratio = ratio,
             leadMm = leadMm,
-            drive = string.Join("・", drive),
+            drive = driveText,
             feed = feed,
             feedEta = feedEta,
+            motorCount = Math.Max(1, motorCount),
             reducerCode = reducerCodeFound,
             reducerRatio = (reducerCodeFound != null) ? ((reducerSpec != null) && (reducerSpec.ratio > 0) ? reducerSpec.ratio : DriveCatalog.ReducerRatio(reducerCodeFound)) : 0f,
-            assigned = AssignedText(found, path, searched),
-            assignedObjs = found.Where(d => (d.kind != DriveCatalog.Kind.Cylinder) && buyObjs.ContainsKey(d.path))
-                .Select(d => (d.kind, buyObjs[d.path])).ToList(),
+            assigned = assigned,
+            assignedObjs = assignedObjs,
         };
         // モータ 1 rad あたりの出力
         track.k = rotary ? 1f / ratio : (leadMm / 1000f) / ratio / (2 * Mathf.PI);
@@ -1097,7 +1439,7 @@ public class MotorLoadMonitor : MonoBehaviour
         }
         track.cycleFromUnit = us.actionSetting.cycle > 0;
         track.cycleMs = track.cycleFromUnit ? us.actionSetting.cycle : NoCycleMs;
-        return true;
+        return track;
     }
 
     /// <summary>
@@ -1990,6 +2332,10 @@ public class MotorLoadMonitor : MonoBehaviour
     /// </summary>
     private static void MotorFromLoad(Track t, float v, float a, float load, float jLoad, out float rpm, out float torque, out float jRatio)
     {
+        // 何台かで 1 つの軸を回す時は、1 台あたり（負荷・慣性を台数で等分する）
+        var share = 1f / Math.Max(1, t.motorCount);
+        load *= share;
+        jLoad *= share;
         var omega = v / t.k;     // モータ [rad/s]
         var alpha = a / t.k;     // モータ [rad/s²]
         var tLoad = load * t.k;
@@ -2004,7 +2350,7 @@ public class MotorLoadMonitor : MonoBehaviour
             friction = Mathf.Sign(rpm) * (1f - t.reducerEta) * (1f / 3f + 2f / 3f * Mathf.Abs(rpm) / t.motor.ratedSpeed) * t.motor.ratedTorque;
         }
         // 回転部（プーリ・ねじの軸。減速機の出力軸と同じ速さ）の慣性をモータ軸へ換算（÷減速比²）。計算シートでは負荷の慣性に入る
-        var jRot = (t.ratio > 0) ? t.jRotOut / (t.ratio * t.ratio) : 0f;
+        var jRot = (t.ratio > 0) ? t.jRotOut * share / (t.ratio * t.ratio) : 0f;
         // 減速機の慣性（モータ軸換算）もモータが回す。慣性比では負荷の側に数える
         torque = tLoad + jRot * alpha + (t.motor.rotorInertia + t.reducerInertia) * alpha + friction;
         jRatio = (t.motor.rotorInertia > 0) ? (jLoad + jRot + t.reducerInertia) / t.motor.rotorInertia : 0;
@@ -2061,11 +2407,31 @@ public class MotorLoadMonitor : MonoBehaviour
         simTotal = singles.Count + robotList.Count;
         simDone = 0;
         var made = 0;
+        // 先に全部の軸の 1 サイクルを作る（子の軸の計算で、載っている親の軸も同じ時刻の位置に動かすため）
+        var cycles = new Dictionary<Track, (Vector3[] pos, int n)>();
         foreach (var t in singles)
         {
-            if (TryBuildTrackCycle(t, out var pos, out var n) && (n > DiffStep * 2))
+            if (TryBuildTrackCycle(t, out var cp, out var cn) && (cn > DiffStep * 2))
             {
-                if (t.exMech != null)
+                cycles[t] = (cp, cn);
+            }
+        }
+        foreach (var t in singles)
+        {
+            if (cycles.TryGetValue(t, out var cyc))
+            {
+                var pos = cyc.pos;
+                var n = cyc.n;
+                // 自分を載せて動く親の軸（根元から順）。拡張機構の軸は機構を解かないと姿勢が決まらないので入れない
+                var parents = singles.Where(a => (a != t) && (a.exMech == null) && cycles.ContainsKey(a) && (a.move != null) && (t.move != null)
+                        && (t.move != a.move) && t.move.IsChildOf(a.move))
+                    .OrderBy(a => Depth(a.move)).ToList();
+                if ((t.exMech == null) && (parents.Count > 0))
+                {
+                    yield return SimulateTrackChain(t, pos, n, parents.Select(a => (a, cycles[a].pos, cycles[a].n)).ToList(), sw);
+                    made++;
+                }
+                else if (t.exMech != null)
                 {
                     var done = false;
                     yield return SimulateExMech(t, pos, n, sw, ok => done = ok);
@@ -2450,6 +2816,151 @@ public class MotorLoadMonitor : MonoBehaviour
             tr.localPosition = savedPos;
             tr.localRotation = savedRot;
         }
+    }
+
+    /// <summary>階層の深さ（根元が 0）</summary>
+    private static int Depth(Transform t)
+    {
+        var d = 0;
+        for (var p = t.parent; p != null; p = p.parent)
+        {
+            d++;
+        }
+        return d;
+    }
+
+    /// <summary>
+    /// 親の軸に載って動く軸。1 ms ごとに、親の軸と自分を同じ時刻の位置に動かして、動く部分の重心のワールドの加速度を出す
+    /// （親が加減速した時に、自分の動く部分が振られる力も入る）。出力側の力（トルク）は仮想仕事で出す：
+    ///   直動 F = Σ m (a − g)·軸、回転 T = Σ m (a − g)·(軸 × r) ＋ Σ (I α)·軸
+    /// 親の軸が無ければ SimulateTrack と同じ値になる
+    /// </summary>
+    private IEnumerator SimulateTrackChain(Track t, Vector3[] pos, int n, List<(Track tr, Vector3[] pos, int n)> parents, System.Diagnostics.Stopwatch sw)
+    {
+        var all = new List<(Track tr, Vector3[] pos, int n)>(parents) { (t, pos, n) };
+        // 動作テーブルの軸は、戻す位置を取っておく（内部動作の軸は RestorePose で戻る）
+        var saved = new List<(Transform tr, Vector3 p, Quaternion r)>();
+        void Save()
+        {
+            saved.Clear();
+            foreach (var x in all)
+            {
+                var tr = (x.tr.motion == null) ? x.tr.table?.MovingTransform : null;
+                if (tr != null)
+                {
+                    saved.Add((tr, tr.localPosition, tr.localRotation));
+                }
+            }
+        }
+        void Restore()
+        {
+            foreach (var x in all)
+            {
+                x.tr.motion?.RestorePose();
+            }
+            foreach (var (tr, p, r) in saved)
+            {
+                if (tr != null)
+                {
+                    tr.localPosition = p;
+                    tr.localRotation = r;
+                }
+            }
+        }
+        void PoseAll(int k)
+        {
+            foreach (var x in all)
+            {
+                PoseTrack(x.tr, x.pos[((k % x.n) + x.n) % x.n]);
+            }
+        }
+        var parent = t.move.parent;
+        var scale = (parent != null) ? Mathf.Abs(parent.lossyScale.x) : 1f;
+        var nb = t.blobs.Count;
+        var g = Gravity();
+        var h = DiffStep / 1000.0;
+        var rpm = new float[n];
+        var torque = new float[n];
+        var jr = new float[n];
+        var posOut = new float[n];
+        var pPlus = new Vector3[nb];
+        var pMinus = new Vector3[nb];
+        var p0 = new Vector3[nb];
+        void Read(Vector3[] dst)
+        {
+            for (var b = 0; b < nb; b++)
+            {
+                dst[b] = (t.blobs[b].node != null) ? WorldCog(t.blobs[b], cogMap) : Vector3.zero;
+            }
+        }
+        double Q(int i) => Vector3.Dot(pos[((i % n) + n) % n], t.axisLocal) * (t.rotary ? 1.0 : scale);
+        Save();
+        try
+        {
+            for (var i = 0; i < n; i++)
+            {
+                PoseAll(i + DiffStep);
+                Read(pPlus);
+                PoseAll(i - DiffStep);
+                Read(pMinus);
+                PoseAll(i);
+                Read(p0);
+                var axisWorld = ((parent != null) ? parent.TransformDirection(t.axisLocal) : t.axisLocal).normalized;
+                var pivot = t.move.position;
+                // 自分の軸の速度・加速度（出力側 rad・m）
+                var cur = Q(i);
+                var prev = Q(i - DiffStep);
+                var next = Q(i + DiffStep);
+                posOut[i] = (float)(t.rotary ? cur : cur * 1000.0);
+                double d1, d2;
+                if (t.rotary)
+                {
+                    d1 = Mathf.DeltaAngle((float)prev, (float)next) * Mathf.Deg2Rad;
+                    d2 = (Mathf.DeltaAngle((float)cur, (float)next) - Mathf.DeltaAngle((float)prev, (float)cur)) * Mathf.Deg2Rad;
+                }
+                else
+                {
+                    d1 = next - prev;
+                    d2 = next - 2 * cur + prev;
+                }
+                var v = (float)(d1 / (2 * h));
+                var a = (float)(d2 / (h * h));
+                float load = 0, jSum = 0;
+                for (var b = 0; b < nb; b++)
+                {
+                    var blob = t.blobs[b];
+                    if (blob.node == null)
+                    {
+                        continue;
+                    }
+                    var ab = (pPlus[b] - 2 * p0[b] + pMinus[b]) / (float)(h * h);
+                    if (t.rotary)
+                    {
+                        var jp = Vector3.Cross(axisWorld, p0[b] - pivot);
+                        load += blob.sign * (blob.mass * Vector3.Dot(ab - g, jp) + Vector3.Dot(InertiaTimes(blob, axisWorld * a, cogMap), axisWorld));
+                        jSum += blob.sign * (blob.mass * jp.sqrMagnitude + Vector3.Dot(InertiaTimes(blob, axisWorld, cogMap), axisWorld));
+                    }
+                    else
+                    {
+                        load += blob.sign * blob.mass * Vector3.Dot(ab - g, axisWorld);
+                        jSum += blob.sign * blob.mass;
+                    }
+                }
+                MotorFromLoad(t, v, a, load, jSum * t.k * t.k, out rpm[i], out torque[i], out jr[i]);
+                if (sw.Elapsed.TotalMilliseconds > SimBudgetMs)
+                {
+                    Restore();
+                    yield return null;
+                    sw.Restart();
+                    Save();
+                }
+            }
+        }
+        finally
+        {
+            Restore();
+        }
+        t.SetCycle(rpm, torque, jr, posOut);
     }
 
     /// <summary>1 本の軸（直動・回転）</summary>
@@ -3080,6 +3591,8 @@ public class MotorLoadMonitor : MonoBehaviour
             tableDirty = true;
         });
         skippedLabel = skipBtn.GetComponentInChildren<TMP_Text>(true);
+        KmxUiStyle.AddButton(body, "BtnSheetCsv", new Vector2(Pad + 392f, y), new Vector2(220f, ButtonHeight), "計算シート比較 CSV", ExportSheetCsv);
+        KmxUiStyle.AddButton(body, "BtnDriveSetting", new Vector2(Pad + 618f, y), new Vector2(180f, ButtonHeight), "割り付けの設定", OpenDriveSettings);
 
         // 表は画面に入りきらない時にスクロールする（見える範囲＝viewport、中身＝tableRoot）
         viewport = new GameObject("Viewport", typeof(RectTransform), typeof(Image), typeof(RectMask2D)).GetComponent<RectTransform>();
@@ -3458,6 +3971,90 @@ public class MotorLoadMonitor : MonoBehaviour
     /// <summary>
     /// 対象外の軸の文（3 つに分ける。シリンダは見なくてよいので、薄い色で名前を並べるだけ）
     /// </summary>
+    /// <summary>
+    /// 直動ユニット原動計算シートと突き合わせるための CSV（軸ごとに 1 行。シートに入れる値と、シートが出す値）を書き出す。
+    /// 1 サイクルの値がまだ無い軸は、値の欄を空にする
+    /// </summary>
+    private void ExportSheetCsv()
+    {
+        string F(float v, string fmt = "0.####") => v.ToString(fmt, CultureInfo.InvariantCulture);
+        string Q(string s) => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"";
+        var sb = new StringBuilder();
+        sb.AppendLine(string.Join(",",
+            "機番", "ユニット", "回転/直動", "1ms計算", "モータ", "台数", "減速機", "全体の減速比", "送り", "送り[mm/rev]", "送りの効率", "減速機の効率",
+            "負荷質量[kg]", "ストローク[mm|°]", "最大速度[mm/s|°/s]", "最大加速度[mm/s²|°/s²]", "サイクル[s]",
+            "モータ慣性[kg·m²]", "減速機慣性[kg·m²]", "回転部慣性(出力軸)[kg·m²]", "負荷慣性比(最大)",
+            "定格トルク[N·m]", "最大回転数[r/min]", "回転数の上限[r/min]",
+            "ピークトルク[N·m]", "ピーク負荷率[%]", "ピークの許容[%]", "実効トルク[N·m]", "実効負荷率[%]", "判定"));
+        foreach (var t in tracks)
+        {
+            var rated = Mathf.Max(t.motor.ratedTorque, 1e-6f);
+            var has = t.hasCycle && (t.cyclePos != null) && (t.cyclePos.Length > 2);
+            string stroke = "", vMax = "", aMax = "";
+            if (has)
+            {
+                stroke = F(t.cyclePos.Max() - t.cyclePos.Min(), "0.###");
+                // 出力側の最大速度＝モータの最大回転数 × k（直動は mm/s、回転は °/s）
+                var vOut = t.maxRpm * 2 * Mathf.PI / 60f * t.k * (t.rotary ? Mathf.Rad2Deg : 1000f);
+                vMax = F(vOut, "0.##");
+                if (t.offline)
+                {
+                    // 1 ms 刻みの位置から、±DiffStep ms の差で加速度
+                    var n = t.cyclePos.Length;
+                    var h = DiffStep / 1000.0;
+                    double am = 0;
+                    for (var i = 0; i < n; i++)
+                    {
+                        var p0 = t.cyclePos[i];
+                        var pp = t.cyclePos[(i + DiffStep) % n];
+                        var pm = t.cyclePos[(i - DiffStep + n) % n];
+                        var d2 = t.rotary ? Mathf.DeltaAngle(p0, pp) - Mathf.DeltaAngle(pm, p0) : pp - 2 * p0 + pm;
+                        am = Math.Max(am, Math.Abs(d2 / (h * h)));
+                    }
+                    aMax = F((float)am, "0.#");
+                }
+            }
+            var peakPct = t.peakTorque / rated * 100f;
+            var rmsPct = t.rmsTorque / rated * 100f;
+            var limitPct = t.peakLimitRatio * 100f;
+            var judge = new List<string>();
+            if (has)
+            {
+                if (t.maxRpm > t.speedLimit)
+                {
+                    judge.Add("回転数");
+                }
+                if (rmsPct > 70f)
+                {
+                    judge.Add("実効");
+                }
+                if (peakPct > limitPct * 0.7f)
+                {
+                    judge.Add("ピーク");
+                }
+            }
+            sb.AppendLine(string.Join(",",
+                Q(t.unit.mechId), Q(t.name), t.rotary ? "回転" : "直動", t.offline ? "○" : "", Q(t.motorCode), t.motorCount.ToString(CultureInfo.InvariantCulture),
+                Q(t.reducerCode ?? ""), F(t.ratio), Q(t.feed), (t.leadMm > 0) ? F(t.leadMm) : "", F(t.feedEta, "0.##"), F(t.reducerEta, "0.###"),
+                F(t.massKg, "0.###"), stroke, vMax, aMax, has ? F(t.cycleMs / 1000f, "0.###") : "",
+                F(t.motor.rotorInertia, "0.######E+0"), F(t.reducerInertia, "0.######E+0"), F(t.jRotOut, "0.######E+0"), has ? F(t.maxJRatio, "0.##") : "",
+                F(rated, "0.###"), has ? F(t.maxRpm, "0") : "", F(t.speedLimit, "0"),
+                has ? F(t.peakTorque, "0.###") : "", has ? F(peakPct, "0.#") : "", F(limitPct, "0"),
+                has ? F(t.rmsTorque, "0.###") : "", has ? F(rmsPct, "0.#") : "",
+                has ? ((judge.Count > 0) ? Q("NG：" + string.Join("・", judge)) : "OK") : Q("1 サイクルの値なし")));
+        }
+        var path = Path.Combine(Application.streamingAssetsPath, "Datas", $"MotorLoadSheet_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
+        try
+        {
+            File.WriteAllText(path, sb.ToString(), new UTF8Encoding(true));
+            Debug.Log($"[MotorLoad] 計算シートと比べる値（{tracks.Count} 軸）を {path} に書き出しました");
+        }
+        catch (Exception ex)
+        {
+            Debug.LogWarning($"[MotorLoad] {path} に書き出せませんでした：{ex.Message}");
+        }
+    }
+
     private string SkippedText()
     {
         var sb = new StringBuilder();
@@ -3467,7 +4064,8 @@ public class MotorLoadMonitor : MonoBehaviour
         sb.AppendLine($"<b>型式が分からない軸（{unknownAxes.Count}）</b>　モータもシリンダも CAD の購入品に見つからない");
         sb.AppendLine(unknownAxes.Count > 0 ? string.Join("、", unknownAxes) : "なし");
         sb.AppendLine();
-        sb.Append($"<color=#9AA4B2>シリンダの軸（{cylinderAxes.Count}・見なくてよい）：{(cylinderAxes.Count > 0 ? string.Join("、", cylinderAxes) : "なし")}</color>");
+        sb.AppendLine($"<color=#9AA4B2>シリンダの軸（{cylinderAxes.Count}・見なくてよい）：{(cylinderAxes.Count > 0 ? string.Join("、", cylinderAxes) : "なし")}</color>");
+        sb.Append($"<color=#9AA4B2>DriveOverrides.json で対象外にした軸（{excludedAxes.Count}）：{(excludedAxes.Count > 0 ? string.Join("、", excludedAxes) : "なし")}</color>");
         return sb.ToString();
     }
 
