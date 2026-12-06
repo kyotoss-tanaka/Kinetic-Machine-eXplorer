@@ -655,10 +655,30 @@ public class MotorLoadMonitor : MonoBehaviour
         robots.Clear();
         cylinderAxes.Clear();
         unknownAxes.Clear();
+        // ロボットのタイムチャートの軸（X・Y・Z の時間設定のユニット）は、ロボットの目標を作るだけの仮の軸なので行にしない
+        var robotAxes = new HashSet<MotionInternal>();
+        foreach (var rus in GlobalScript.unitSettings.Where(d => d.robotSetting != null))
+        {
+            var kin = ((rus.moveObject != null) ? rus.moveObject.GetComponent<Kinematics3D>() : null)
+                ?? ((rus.unitObject != null) ? rus.unitObject.GetComponent<Kinematics3D>() : null);
+            if ((kin != null) && kin.UsesTimeChartAxes)
+            {
+                foreach (var a in kin.TimeChartAxes.Where(d => d != null))
+                {
+                    robotAxes.Add(a);
+                }
+            }
+        }
         foreach (var us in GlobalScript.unitSettings)
         {
             try
             {
+                var asAxis = ((us.unitObject != null) ? us.unitObject.GetComponent<MotionInternal>() : null)
+                    ?? ((us.moveObject != null) ? us.moveObject.GetComponent<MotionInternal>() : null);
+                if ((asAxis != null) && robotAxes.Contains(asAxis))
+                {
+                    continue;
+                }
                 if (us.robotSetting != null)
                 {
                     // ロボット：関節ごとの行（関節の計算はロボットごとにまとめる）
@@ -2689,6 +2709,8 @@ public class MotorLoadMonitor : MonoBehaviour
         for (var j = 0; j < count; j++)
         {
             r.joints[j].SetCycle(rpm[j], torque[j], jr[j], posOut[j]);
+            // サイクルはタイムチャートの軸（時間設定のユニット）のサイクル（ロボットのユニットには無くてよい）
+            r.joints[j].cycleFromUnit = true;
         }
         r.offline = true;
     }
