@@ -18,6 +18,12 @@ namespace KMX.Interference
         public float Radius;
         /// <summary>頂点を包む箱の 8 隅（リンクの座標。動く範囲を取るのに使う）</summary>
         public Vector3[] Corners;
+        /// <summary>形の中身（凸包の頂点）から作った番号。前の計算の結果を使い回す時の鍵（同じ形なら作り方が違っても同じ）</summary>
+        public ulong Hash;
+
+        /// <summary>形は同じで、部品と名前だけ違う物（前に作った形を使い回す時）</summary>
+        public PartShape With(Transform node, string name) =>
+            new() { Name = name, Node = node, Verts = Verts, Tris = Tris, Center = Center, Radius = Radius, Corners = Corners, Hash = Hash };
     }
 
     /// <summary>
@@ -30,6 +36,8 @@ namespace KMX.Interference
     /// - 距離の計算を軽くするため、凸包は 42 の方向それぞれで一番外にある点だけで作る。
     /// - 小さい部品（ねじなど）は除く。
     /// メッシュを読む Collect はメインスレッド、形を作る Build は別スレッドで呼んでよい（Unity の API を使わない）
+    ///
+    /// 作った形は残しておき、メッシュの中身・リンクの座標への行列・分け方の設定が同じなら作り直さない（ShapeCache。F5 をまたいでも残り、ファイルにも書く）。
     /// </summary>
     public class PartShapeBuilder
     {
@@ -44,6 +52,9 @@ namespace KMX.Interference
 
         public int SkippedSmall { get; private set; }
         public int SplitParts { get; private set; }
+        /// <summary>前に作った形を使い回した物・作った物の数（メッシュ単位）</summary>
+        public int Reused { get; private set; }
+        public int Built { get; private set; }
 
         internal sealed class MeshData
         {
@@ -51,9 +62,27 @@ namespace KMX.Interference
             public int[] T;
             public Bounds Bounds;
             public bool Readable;
-            /// <summary>分けた形ごとの点（メッシュの座標）。Build で作る</summary>
-            public List<Vector3[]> Pieces;
+            /// <summary>メッシュの中身（頂点・三角形）から作った番号</summary>
+            public ulong Hash;
         }
+
+        #region 前に作った形（計算をまたいで残す）
+        /// <summary>部品（メッシュの中身・行列・設定）→ 作った形（Node・Name は入れない）。読み書きは lock (ShapeCache)</summary>
+        internal static readonly Dictionary<ulong, CachedShapes> ShapeCache = new();
+
+        internal sealed class CachedShapes
+        {
+            public PartShape[] Shapes;
+            /// <summary>最後に使った計算の番号（古い物はファイルに書かない）</summary>
+            public int Gen;
+        }
+
+        /// <summary>今の計算の番号（ShapeCache の使った印）</summary>
+        public int Generation;
+
+        /// <summary>分けた形の点（メッシュの中身・設定 → 点。同じメッシュを別の場所で使う部品の分）</summary>
+        private static readonly Dictionary<ulong, List<Vector3[]>> pieceCache = new();
+        #endregion
 
         /// <summary>形を作る物（メインスレッドで集める）</summary>
         public sealed class Item
@@ -81,7 +110,25 @@ namespace KMX.Interference
             }
         }
 
-        private readonly Dictionary<Mesh, MeshData> meshes = new();
+        /// <summary>読んだメッシュ（F5 をまたいでも残す。同じアセットのメッシュは読み直さない）</summary>
+        private static readonly Dictionary<Mesh, MeshData> meshes = new();
+
+        /// <summary>消えたメッシュを、読んだメッシュの表から除く（メインスレッド）</summary>
+        public static void PurgeMeshes()
+        {
+            var dead = new List<Mesh>();
+            foreach (var m in meshes.Keys)
+            {
+                if (m == null)
+                {
+                    dead.Add(m);
+                }
+            }
+            foreach (var m in dead)
+            {
+                meshes.Remove(m);
+            }
+        }
 
         /// <summary>body の下（stop の中の節より下は除く）のメッシュを集める（メインスレッド）</summary>
         public void Collect(Transform body, ICollection<Transform> stop, object owner, List<Item> items)
@@ -119,6 +166,20 @@ namespace KMX.Interference
                         }
                         d.T = t.ToArray();
                     }
+                    var h = Hasher.New();
+                    h.Add(d.Readable ? 1 : 0);
+                    h.Add(d.Bounds.center);
+                    h.Add(d.Bounds.size);
+                    if (d.Readable)
+                    {
+                        h.Add(d.V);
+                        h.Add(d.T);
+                    }
+                    else
+                    {
+                        h.Add(mesh.name);
+                    }
+                    d.Hash = h.Value;
                     meshes[mesh] = d;
                 }
                 if (d.Readable && (d.T.Length == 0))
@@ -160,25 +221,77 @@ namespace KMX.Interference
                     SkippedSmall++;
                     continue;
                 }
-                it.Data.Pieces ??= Decompose(it.Data, (meshScale > 0f) ? MinPieceSize / meshScale : 0f);
-                if (it.Data.Pieces.Count > 1)
+                var minPieceMesh = (meshScale > 0f) ? MinPieceSize / meshScale : 0f;
+                // 前に作った形（メッシュの中身・行列・分け方の設定が同じ物）
+                var key = Hasher.New();
+                key.Add(it.Data.Hash);
+                key.Add(it.M, 1e-6f);
+                key.Add(Math.Max(1, MaxPieces));
+                key.Add(SplitGain);
+                key.Add(Quant(minPieceMesh));
+                CachedShapes cached;
+                lock (ShapeCache)
+                {
+                    ShapeCache.TryGetValue(key.Value, out cached);
+                    if (cached != null)
+                    {
+                        cached.Gen = Generation;
+                    }
+                }
+                if (cached == null)
+                {
+                    var pieceKey = Hasher.New();
+                    pieceKey.Add(it.Data.Hash);
+                    pieceKey.Add(Math.Max(1, MaxPieces));
+                    pieceKey.Add(SplitGain);
+                    pieceKey.Add(Quant(minPieceMesh));
+                    List<Vector3[]> pieces;
+                    lock (pieceCache)
+                    {
+                        pieceCache.TryGetValue(pieceKey.Value, out pieces);
+                    }
+                    if (pieces == null)
+                    {
+                        pieces = Decompose(it.Data, minPieceMesh);
+                        lock (pieceCache)
+                        {
+                            pieceCache[pieceKey.Value] = pieces;
+                        }
+                    }
+                    var made = new List<PartShape>();
+                    foreach (var pc in pieces)
+                    {
+                        var shape = MakeShape(pc, it.M);
+                        if (shape != null)
+                        {
+                            made.Add(shape);
+                        }
+                    }
+                    cached = new CachedShapes { Shapes = made.ToArray(), Gen = Generation };
+                    lock (ShapeCache)
+                    {
+                        ShapeCache[key.Value] = cached;
+                    }
+                    Built++;
+                }
+                else
+                {
+                    Reused++;
+                }
+                if (cached.Shapes.Length > 1)
                 {
                     SplitParts++;
                 }
-                for (var k = 0; k < it.Data.Pieces.Count; k++)
+                for (var k = 0; k < cached.Shapes.Length; k++)
                 {
-                    var shape = MakeShape(it.Data.Pieces[k], it.M);
-                    if (shape == null)
-                    {
-                        continue;
-                    }
-                    shape.Node = it.Node;
-                    shape.Name = (it.Data.Pieces.Count > 1) ? $"{it.Name}#{k + 1}" : it.Name;
-                    result.Add((it.Owner, shape));
+                    result.Add((it.Owner, cached.Shapes[k].With(it.Node, (cached.Shapes.Length > 1) ? $"{it.Name}#{k + 1}" : it.Name)));
                 }
             }
             return result;
         }
+
+        /// <summary>鍵に入れる長さ（細かい誤差で別の物にならないよう丸める）</summary>
+        private static float Quant(float v) => Mathf.Round(v * 1e6f) * 1e-6f;
 
         private static PartShape MakeShape(Vector3[] src, Matrix4x4 m)
         {
@@ -208,7 +321,12 @@ namespace KMX.Interference
             {
                 corners[i] = new Vector3((i & 1) == 0 ? lo.x : hi.x, (i & 2) == 0 ? lo.y : hi.y, (i & 4) == 0 ? lo.z : hi.z);
             }
-            return new PartShape { Verts = verts, Tris = tris, Center = center, Radius = r, Corners = corners };
+            var h = Hasher.New();
+            foreach (var v in verts)
+            {
+                h.Add(v, 1e-6f);
+            }
+            return new PartShape { Verts = verts, Tris = tris, Center = center, Radius = r, Corners = corners, Hash = h.Value };
         }
 
         #region 凹んだ部品を分ける

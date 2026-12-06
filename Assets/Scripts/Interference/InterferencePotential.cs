@@ -97,17 +97,42 @@ namespace KMX.Interference
         }
 
         /// <summary>
-        /// 動作範囲を調べる（コルーチン。姿勢を当てて行列を取るのはメインスレッド、距離の計算は別スレッド）
+        /// 動作範囲を調べる（コルーチン。姿勢を当てて行列を取るのはメインスレッド、距離の計算は別スレッド）。
+        /// リンクの組ごとに、2 つのリンクの動きが前と同じで、前に調べた部品の組を全部含み、残した幅が余裕代以上なら、
+        /// 前の格子（最小のすき間）から範囲を出し直すだけにする
         /// </summary>
         private IEnumerator RunRanges(float budget, Stats stats)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             potentials.Clear();
             restPose.Clear();
+            var rec = RecordMargin(Margin);
             var byBody = links.ToDictionary(l => l.Body, l => l);
             // 調べるリンクの組（1 周の計算で調べた部品の組があるもの）
             var groups = pairs.GroupBy(p => (p.A.Link, p.B.Link)).ToList();
-            var need = new HashSet<Link>(groups.SelectMany(g => new[] { g.Key.Item1, g.Key.Item2 }));
+            var pairByKey = new Dictionary<ulong, Pair>();
+            foreach (var p in pairs)
+            {
+                pairByKey[p.Key] = p;
+            }
+            var found = new Dictionary<(Link, Link), RangeResult>();
+            var toScan = new List<IGrouping<(Link, Link), Pair>>();
+            foreach (var g in groups)
+            {
+                if (rangeCache.TryGetValue(RangeKey(g.Key.Item1, g.Key.Item2), out var r) && (Margin <= r.Rec + 1e-7f) && r.PairKeys.IsSupersetOf(g.Select(p => p.Key)))
+                {
+                    r.Gen = generation;
+                    found[g.Key] = r;
+                }
+                else
+                {
+                    toScan.Add(g);
+                }
+            }
+            stats.RangeGroups = groups.Count;
+            stats.RangeReused = groups.Count - toScan.Count;
+
+            var need = new HashSet<Link>(toScan.SelectMany(g => new[] { g.Key.Item1, g.Key.Item2 }));
             var samples = new Dictionary<Link, LinkSamples>();
             foreach (var l in need)
             {
@@ -179,10 +204,6 @@ namespace KMX.Interference
             }
 
             // 距離（別スレッド）
-            var hit = new HashSet<(Link, Link)>(linkIntervals.Where(d => d.Kind == Severity.Interference).Select(d => (d.A, d.B)));
-            var warn = new HashSet<(Link, Link)>(linkIntervals.Where(d => d.Kind == Severity.Warning).Select(d => (d.A, d.B)));
-            var result = new List<PotentialPair>();
-            var skippedNested = 0;
             stats.PotentialSampleMs = sw.ElapsedMilliseconds;
             // 組ごとの重さ（格子の数 × 載っている先の姿勢の数 × 部品の組の数）で進みを出す。重い組から始めて、終わりが 1 つの組で待たないようにする
             long Weight(IGrouping<(Link, Link), Pair> g)
@@ -200,7 +221,7 @@ namespace KMX.Interference
                 }
                 return Math.Max(1, w);
             }
-            var weighted = groups.Select(g => (g, w: Weight(g))).OrderByDescending(d => d.w).ToList();
+            var weighted = toScan.Select(g => (g, w: Weight(g))).OrderByDescending(d => d.w).ToList();
             var weightTotal = Math.Max(1, weighted.Sum(d => d.w));
             long weightDone = 0;
             var task = Task.Run(() =>
@@ -209,7 +230,14 @@ namespace KMX.Interference
                 {
                     try
                     {
-                        ScanGroup(g);
+                        var r = ScanGroup(g);
+                        r.Rec = rec;
+                        r.PairKeys = new HashSet<ulong>(g.Select(p => p.Key));
+                        r.Gen = generation;
+                        lock (found)
+                        {
+                            found[g.Key] = r;
+                        }
                     }
                     finally
                     {
@@ -217,42 +245,25 @@ namespace KMX.Interference
                     }
                 });
             });
-            void ScanGroup(IGrouping<(Link, Link), Pair> g)
+            RangeResult ScanGroup(IGrouping<(Link, Link), Pair> g)
             {
+                var (la, lb) = g.Key;
+                samples.TryGetValue(la, out var sa);
+                samples.TryGetValue(lb, out var sb);
+                // 動く側を A にする（動かない部分は B）
+                if ((sa == null) && (sb != null))
                 {
-                    var (la, lb) = g.Key;
-                    samples.TryGetValue(la, out var sa);
-                    samples.TryGetValue(lb, out var sb);
-                    // 動く側を A にする（動かない部分は B）
-                    if ((sa == null) && (sb != null))
-                    {
-                        (la, lb, sa, sb) = (lb, la, sb, sa);
-                    }
-                    if (sa == null)
-                    {
-                        return;     // どちらも軸が無い（ロボット・動かない物どうし）
-                    }
-                    if ((sb == null) && !restPose.ContainsKey(lb))
-                    {
-                        return;
-                    }
-                    if (((sb != null) && (sa.Ancestors.Contains(sb.Axis) || sb.Ancestors.Contains(sa.Axis))))
-                    {
-                        System.Threading.Interlocked.Increment(ref skippedNested);
-                        return;     // 片方が、もう片方の載っている先の軸で動く（格子にすると同じ軸を 2 回動かすことになる）
-                    }
-                    var pp = ScanPair(g.ToList(), la, lb, sa, sb);
-                    if (pp == null)
-                    {
-                        return;
-                    }
-                    pp.HitInCycle = hit.Contains((la, lb)) || hit.Contains((lb, la));
-                    pp.WarnInCycle = warn.Contains((la, lb)) || warn.Contains((lb, la));
-                    lock (result)
-                    {
-                        result.Add(pp);
-                    }
+                    (la, lb, sa, sb) = (lb, la, sb, sa);
                 }
+                if ((sa == null) || ((sb == null) && !restPose.ContainsKey(lb)))
+                {
+                    return new RangeResult { Skip = true };     // どちらも軸が無い（ロボット・動かない物どうし）
+                }
+                if ((sb != null) && (sa.Ancestors.Contains(sb.Axis) || sb.Ancestors.Contains(sa.Axis)))
+                {
+                    return new RangeResult { Nested = true };   // 片方が、もう片方の載っている先の軸で動く（格子にすると同じ軸を 2 回動かすことになる）
+                }
+                return ScanPair(g.ToList(), la, lb, sa, sb, rec);
             }
             while (!task.IsCompleted)
             {
@@ -263,6 +274,47 @@ namespace KMX.Interference
             if (task.IsFaulted)
             {
                 Debug.LogException(task.Exception?.GetBaseException() ?? new Exception("動作範囲の計算で例外"));
+            }
+            foreach (var g in toScan)
+            {
+                if (found.TryGetValue(g.Key, out var r))
+                {
+                    rangeCache[RangeKey(g.Key.Item1, g.Key.Item2)] = r;
+                }
+            }
+
+            // 今の余裕代で、当たる・近づく範囲を出す
+            var hit = new HashSet<(Link, Link)>(linkIntervals.Where(d => d.Kind == Severity.Interference).Select(d => (d.A, d.B)));
+            var warn = new HashSet<(Link, Link)>(linkIntervals.Where(d => d.Kind == Severity.Warning).Select(d => (d.A, d.B)));
+            var result = new List<PotentialPair>();
+            var skippedNested = 0;
+            foreach (var g in groups)
+            {
+                if (!found.TryGetValue(g.Key, out var r))
+                {
+                    continue;
+                }
+                if (r.Nested)
+                {
+                    skippedNested++;
+                }
+                if (r.Skip || r.Nested)
+                {
+                    continue;
+                }
+                var (la, lb) = g.Key;
+                if (la.Sig != r.SigA)
+                {
+                    (la, lb) = (lb, la);
+                }
+                var pp = MakePotential(r, la, lb, pairByKey, g);
+                if (pp == null)
+                {
+                    continue;
+                }
+                pp.HitInCycle = hit.Contains((la, lb)) || hit.Contains((lb, la));
+                pp.WarnInCycle = warn.Contains((la, lb)) || warn.Contains((lb, la));
+                result.Add(pp);
             }
             // 当たる → 近づく。1 周では当たらない組（タイミングで避けている組）を先に
             potentials.AddRange(result
@@ -313,11 +365,15 @@ namespace KMX.Interference
             return list;
         }
 
+        private static AxisInfo Info(LinkSamples ls) => new()
+        {
+            Name = ls.Axis.Name, Unit = ls.Axis.Unit, Min = ls.Axis.Min, Max = ls.Axis.Max, Rotary = ls.Axis.Rotary, Values = ls.Values,
+        };
+
         /// <summary>
-        /// 1 つのリンクの組を、格子（A の値 × B の値）で調べる。当たる・近づく所が無ければ null。
-        /// 格子の状態：0 余裕 1 近づく（余裕代未満） 2 当たる
+        /// 1 つのリンクの組を、格子（A の値 × B の値）で調べ、格子ごとの最小のすき間を出す（rec より離れている所は +∞。当たったらその格子はそこで止める）
         /// </summary>
-        private PotentialPair ScanPair(List<Pair> list, Link la, Link lb, LinkSamples sa, LinkSamples sb)
+        private RangeResult ScanPair(List<Pair> list, Link la, Link lb, LinkSamples sa, LinkSamples sb, float rec)
         {
             // list の部品の組は A・B が入れ替わっていることがある（la を A 側にそろえる）
             var pairsAB = list.Select(p => (p.A.Link == la) ? (a: p.A, b: p.B, pr: p) : (a: p.B, b: p.A, pr: p)).ToList();
@@ -333,30 +389,22 @@ namespace KMX.Interference
             var na = sa.Values.Length;
             var sameAxis = (sb != null) && (sb.Axis == sa.Axis);
             var nb = ((sb == null) || sameAxis) ? 1 : sb.Values.Length;
-            var grid = new byte[na, nb];
-            var pp = new PotentialPair
+            var grid = new float[na, nb];
+            for (var i = 0; i < na; i++)
             {
-                A = la, B = lb, AxisA = sa.Axis.Name, UnitA = sa.Axis.Unit,
-                StrokeA0 = sa.Axis.Display(sa.Axis.Min), StrokeA1 = sa.Axis.Display(sa.Axis.Max),
+                for (var j = 0; j < nb; j++)
+                {
+                    grid[i, j] = float.PositiveInfinity;
+                }
+            }
+            var res = new RangeResult
+            {
+                SigA = la.Sig, A = Info(sa), B = ((sb != null) && !sameAxis) ? Info(sb) : null, SameAxis = sameAxis, Grid = grid,
             };
-            if (sameAxis)
-            {
-                pp.AxisB = sa.Axis.Name + "（同じ軸）";
-                pp.UnitB = sa.Axis.Unit;
-                pp.StrokeB0 = pp.StrokeA0;
-                pp.StrokeB1 = pp.StrokeA1;
-            }
-            else if (sb != null)
-            {
-                pp.AxisB = sb.Axis.Name;
-                pp.UnitB = sb.Axis.Unit;
-                pp.StrokeB0 = sb.Axis.Display(sb.Axis.Min);
-                pp.StrokeB1 = sb.Axis.Display(sb.Axis.Max);
-            }
             var kaN = sa.Configs.Count;
             var kbN = (sb == null) ? 1 : sb.Configs.Count;
 
-            // 調べる部品全部を包む球（リンクの座標）。リンクどうしの球が余裕代より離れている姿勢は、部品の組を見ずに飛ばす
+            // 調べる部品全部を包む球（リンクの座標）。リンクどうしの球が残す幅より離れている姿勢は、部品の組を見ずに飛ばす
             static (Vector3 c, float r) Bound(List<Part> ps)
             {
                 var c = Vector3.zero;
@@ -422,8 +470,8 @@ namespace KMX.Interference
                     var wrA = boundA.r * sa.S[ka, i];
                     for (var j = 0; j < nb; j++)
                     {
-                        var state = grid[i, j];
-                        for (var kb = 0; (kb < kbN) && (state < 2); kb++)
+                        var g = grid[i, j];
+                        for (var kb = 0; (kb < kbN) && (g >= 0f); kb++)
                         {
                             Matrix4x4 mB;
                             float sB;
@@ -446,7 +494,7 @@ namespace KMX.Interference
                             {
                                 (mB, sB, keyK, keyJ) = (sb.M[kb, j], sb.S[kb, j], kb, j);
                             }
-                            if ((mB.MultiplyPoint3x4(boundB.c) - wcA).magnitude - boundB.r * sB - wrA >= Margin)
+                            if ((mB.MultiplyPoint3x4(boundB.c) - wcA).magnitude - boundB.r * sB - wrA >= rec)
                             {
                                 continue;
                             }
@@ -456,7 +504,7 @@ namespace KMX.Interference
                             {
                                 var (c1, r1) = ca[a];
                                 var (c2, r2) = cb[b];
-                                if ((c1 - c2).magnitude - r1 - r2 >= Margin)
+                                if ((c1 - c2).magnitude - r1 - r2 >= rec)
                                 {
                                     continue;
                                 }
@@ -470,30 +518,63 @@ namespace KMX.Interference
                                 }
                                 var dir = pr.Dir;
                                 var c = InterferenceMath.Distance(wa[a], wb[b], ref dir, out _, out _);
-                                if (c < pp.MinClearance)
+                                if (c < res.MinC)
                                 {
-                                    pp.MinClearance = c;
-                                    pp.Worst = pr;
+                                    res.MinC = c;
+                                    res.WorstKey = pr.Key;
+                                }
+                                if (c < g)
+                                {
+                                    g = c;
                                 }
                                 if (c < 0f)
                                 {
-                                    state = 2;
                                     break;
-                                }
-                                if (c < Margin)
-                                {
-                                    state = 1;
                                 }
                             }
                         }
-                        grid[i, j] = state;
+                        grid[i, j] = g;
                     }
                 }
             }
-            if (pp.MinClearance >= Margin)
+            return res;
+        }
+
+        /// <summary>
+        /// 格子の最小のすき間から、今の余裕代で当たる・近づく範囲を出す。当たる・近づく所が無ければ null。
+        /// 格子の状態：0 余裕 1 近づく（余裕代未満） 2 当たる
+        /// </summary>
+        private PotentialPair MakePotential(RangeResult r, Link la, Link lb, Dictionary<ulong, Pair> pairByKey, IEnumerable<Pair> group)
+        {
+            if (r.MinC >= Margin)
             {
                 return null;
             }
+            var pp = new PotentialPair
+            {
+                A = la, B = lb, AxisA = r.A.Name, UnitA = r.A.Unit,
+                StrokeA0 = r.A.Display(r.A.Min), StrokeA1 = r.A.Display(r.A.Max),
+                MinClearance = r.MinC,
+                Worst = pairByKey.TryGetValue(r.WorstKey, out var w) ? w : group.First(),
+            };
+            if (r.SameAxis)
+            {
+                pp.AxisB = r.A.Name + "（同じ軸）";
+                pp.UnitB = r.A.Unit;
+                pp.StrokeB0 = pp.StrokeA0;
+                pp.StrokeB1 = pp.StrokeA1;
+            }
+            else if (r.B != null)
+            {
+                pp.AxisB = r.B.Name;
+                pp.UnitB = r.B.Unit;
+                pp.StrokeB0 = r.B.Display(r.B.Min);
+                pp.StrokeB1 = r.B.Display(r.B.Max);
+            }
+            var grid = r.Grid;
+            int na = grid.GetLength(0), nb = grid.GetLength(1);
+            var margin = Margin;
+            byte State(int i, int j) => (grid[i, j] < 0f) ? (byte)2 : (grid[i, j] < margin) ? (byte)1 : (byte)0;
             // 当たる所があれば当たる所だけ、無ければ近づく所を、つながりごとの四角にする
             var level = (pp.MinClearance < 0f) ? (byte)2 : (byte)1;
             var seen = new bool[na, nb];
@@ -502,7 +583,7 @@ namespace KMX.Interference
             {
                 for (var j = 0; j < nb; j++)
                 {
-                    if (seen[i, j] || (grid[i, j] < level))
+                    if (seen[i, j] || (State(i, j) < level))
                     {
                         continue;
                     }
@@ -517,33 +598,34 @@ namespace KMX.Interference
                         foreach (var (dx, dy) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
                         {
                             int nx = x + dx, ny = y + dy;
-                            if ((nx >= 0) && (nx < na) && (ny >= 0) && (ny < nb) && !seen[nx, ny] && (grid[nx, ny] >= level))
+                            if ((nx >= 0) && (nx < na) && (ny >= 0) && (ny < nb) && !seen[nx, ny] && (State(nx, ny) >= level))
                             {
                                 seen[nx, ny] = true;
                                 stack.Push((nx, ny));
                             }
                         }
                     }
-                    var r = new RangeRegion { Kind = (level == 2) ? Severity.Interference : Severity.Warning };
-                    (r.A0, r.A1) = Span(sa.Axis, sa.Values, i0, i1);
-                    if (sameAxis)
+                    var rg = new RangeRegion { Kind = (level == 2) ? Severity.Interference : Severity.Warning };
+                    (rg.A0, rg.A1) = Span(r.A, i0, i1);
+                    if (r.SameAxis)
                     {
                         // 同じ軸で動く（同期ユニットなど）：B も同じ値
-                        (r.B0, r.B1) = (r.A0, r.A1);
+                        (rg.B0, rg.B1) = (rg.A0, rg.A1);
                     }
-                    else if (pp.HasB)
+                    else if (r.B != null)
                     {
-                        (r.B0, r.B1) = Span(sb.Axis, sb.Values, j0, j1);
+                        (rg.B0, rg.B1) = Span(r.B, j0, j1);
                     }
-                    pp.Regions.Add(r);
+                    pp.Regions.Add(rg);
                 }
             }
             return pp;
         }
 
         /// <summary>格子の i0〜i1 の範囲を、刻みの半分だけ広げて（ストロークの中に収め）表の単位で返す</summary>
-        private static (float, float) Span(ValueAxis ax, float[] v, int i0, int i1)
+        private static (float, float) Span(AxisInfo ax, int i0, int i1)
         {
+            var v = ax.Values;
             var half = (v.Length > 1) ? (v[1] - v[0]) * 0.5f : 0f;
             var a = Mathf.Max(ax.Min, v[i0] - half);
             var b = Mathf.Min(ax.Max, v[i1] + half);

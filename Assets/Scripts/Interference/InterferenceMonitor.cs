@@ -123,6 +123,8 @@ namespace KMX.Interference
             internal int Stamp = -1;
             internal Matrix4x4 M;
             internal float Scale;
+            /// <summary>動きの番号（動かす軸の 1 周の位置と時刻 0 の行列から。前の結果を探す鍵）</summary>
+            internal ulong Sig;
         }
 
         public class Part
@@ -150,6 +152,8 @@ namespace KMX.Interference
             public float MinClearance = float.PositiveInfinity;
             public float TimeOfMin;
             internal Vector3 Dir;
+            /// <summary>前の結果を探す鍵（2 つのリンクの動き・部品の形・1 周の長さ）</summary>
+            internal ulong Key;
             public string Label => $"{A.Label} ↔ {B.Label}";
         }
 
@@ -314,8 +318,13 @@ namespace KMX.Interference
         private abstract class Driver
         {
             public int Cycle;
+            /// <summary>動かす物（この下のリンクが動く）</summary>
+            public readonly List<Transform> Moves = new();
+            /// <summary>動きの中身の番号（ComputeHash で作る）</summary>
+            public ulong Hash;
             public abstract void Apply(long t);
             public abstract void Restore();
+            public abstract void ComputeHash();
         }
 
         /// <summary>
@@ -391,6 +400,18 @@ namespace KMX.Interference
                 p[Comp] = v;
                 Motion.PoseAt(p);
                 last = -2;
+            }
+
+            public override void ComputeHash()
+            {
+                var h = Hasher.New();
+                h.Add("A");
+                h.Add(Name);
+                h.Add(Cycle);
+                h.Add(Pose);
+                h.Add(Rotary);
+                h.Add(Pos);
+                Hash = h.Value;
             }
 
             public override void Restore()
@@ -470,6 +491,17 @@ namespace KMX.Interference
                 last = -2;
             }
 
+            public override void ComputeHash()
+            {
+                var h = Hasher.New();
+                h.Add("T");
+                h.Add(Name);
+                h.Add(Cycle);
+                h.Add(Rotary);
+                h.Add(Local);
+                Hash = h.Value;
+            }
+
             public override void Restore()
             {
                 if (last != -1)
@@ -482,6 +514,7 @@ namespace KMX.Interference
         }
         private class RobotDriver : Driver
         {
+            public string Name;
             public Kinematics3D Kin;
             /// <summary>X・Y・Z の時間割の軸（作れなかった軸は null。その軸は今の目標のまま）</summary>
             public AxisDriver[] Axes;
@@ -515,6 +548,24 @@ namespace KMX.Interference
                 }
                 kept = false;
                 has = false;
+            }
+
+            public override void ComputeHash()
+            {
+                var h = Hasher.New();
+                h.Add("R");
+                h.Add(Name);
+                h.Add(Cycle);
+                foreach (var a in Axes)
+                {
+                    h.Add(a?.Hash ?? 0UL);
+                }
+                if (Axes.Any(a => a == null))
+                {
+                    // 作れなかった軸は今の目標のまま
+                    h.Add(Kin.CurrentTarget, 1e-4f);
+                }
+                Hash = h.Value;
             }
         }
 
@@ -694,6 +745,7 @@ namespace KMX.Interference
                     }
                     var td = new TableDriver { Name = us.name, Body = table.MovingTransform ?? us.moveObject.transform, Rotary = table.isRotate, Local = local, Cycle = tc };
                     td.Init();
+                    td.Moves.Add(td.Body);
                     drivers.Add(td);
                     AddLink(Key(us), us.name, us.moveObject.transform);
                     SetLinkAxis(us.moveObject.transform, td);
@@ -717,6 +769,11 @@ namespace KMX.Interference
                 }
                 var d = new AxisDriver { Name = us.name, Motion = motion, Pos = pos, Cycle = cyc, Pose = !robotAxes.Contains(motion) };
                 d.Init();
+                if (d.Pose)
+                {
+                    d.Moves.Add(us.moveObject.transform);
+                    d.Moves.AddRange(motion.ChuckChildUnits.Select(c => c.moveObject.transform));
+                }
                 drivers.Add(d);
                 axisOf[motion] = d;
                 if (d.Pose)
@@ -763,7 +820,9 @@ namespace KMX.Interference
                     skipped.Add($"{Key(us)}：時間割の軸の 1 ms 刻みの動きを作れない");
                     continue;
                 }
-                drivers.Add(new RobotDriver { Kin = kin, Axes = axes, Cycle = axes.Where(a => a != null).Max(a => a.Cycle) });
+                var rd = new RobotDriver { Name = Key(us), Kin = kin, Axes = axes, Cycle = axes.Where(a => a != null).Max(a => a.Cycle) };
+                rd.Moves.AddRange(probe.MovingParts.Where(d => (d != null) && (d != us.moveObject.transform)).Distinct());
+                drivers.Add(rd);
                 AddLink(Key(us), $"{us.name} 台", us.moveObject.transform);
                 foreach (var p in probe.MovingParts.Where(d => d != null).Distinct())
                 {
@@ -862,8 +921,28 @@ namespace KMX.Interference
             Status = "準備中";
             yield return null;
 
+            // 前の結果：ファイルに書いている途中なら待つ。初めの 1 回はファイルから読む
+            cachePath ??= Path.Combine(Application.persistentDataPath, "InterferenceCache.bin");
+            while ((cacheIo != null) && !cacheIo.IsCompleted)
+            {
+                yield return null;
+            }
+            if (!cacheLoaded)
+            {
+                Status = "前の結果を読んでいます";
+                var load = Task.Run(LoadCache);
+                while (!load.IsCompleted)
+                {
+                    yield return null;
+                }
+                cacheLoaded = true;
+            }
+            generation++;
+            PartShapeBuilder.PurgeMeshes();
+
             Discover();
             Margin = Setting.marginMm / 1000f;
+            var rec = RecordMargin(Margin);
             var budget = Math.Max(1f, Setting.frameBudgetMs);
 
             // 1 周＝全部のサイクルの最小公倍数
@@ -879,6 +958,8 @@ namespace KMX.Interference
             FullCycleMs = drivers.Count > 0 ? lcm : 0;
             CycleMs = Math.Min(FullCycleMs, Math.Max(1, Setting.maxSweepMs));
             var cycles = string.Join("・", drivers.Select(d => d.Cycle).Distinct().OrderBy(c => c).Select(c => $"{c}"));
+            // リンクの動きの番号（変わったリンクの組だけ計算し直す）
+            ComputeLinkSigs();
 
             // 部品の形（メッシュを読むのはメインスレッド、凹んだ部品を分けて凸包を作るのは別スレッド）
             Status = "部品の形を作っています";
@@ -888,6 +969,7 @@ namespace KMX.Interference
                 MaxPieces = Math.Max(1, Setting.maxPiecesPerPart),
                 SplitGain = Setting.splitGain,
                 MinPieceSize = Setting.minPieceMm / 1000f,
+                Generation = generation,
             };
             var items = new List<PartShapeBuilder.Item>();
             work.Start();
@@ -929,7 +1011,11 @@ namespace KMX.Interference
                 parts.Add(p);
             }
             var shapeMs = total.ElapsedMilliseconds;
-            var stats = new Stats { Cycles = cycles, ShapeMs = shapeMs, SmallSkipped = builder.SkippedSmall, Flat = flat, Split = builder.SplitParts };
+            var stats = new Stats
+            {
+                Cycles = cycles, ShapeMs = shapeMs, SmallSkipped = builder.SkippedSmall, Flat = flat, Split = builder.SplitParts,
+                ShapeReused = builder.Reused, ShapeBuilt = builder.Built,
+            };
 
             if ((CycleMs <= 0) || (parts.Count < 2))
             {
@@ -945,19 +1031,50 @@ namespace KMX.Interference
             var stride = Math.Max(1, Setting.prepassStrideMs);
             var prevCorners = parts.Select(p => new Vector3[8]).ToArray();
             var maxStep = new float[parts.Count];
-            var moved = new bool[parts.Count];
             var computeMs = 0.0;
+            // 動きと形が前と同じリンクは、前の箱を使う（どれか 1 つの部品でも無ければ、そのリンクは測り直す）
+            var prepKeys = new ulong[parts.Count];
+            var prepLinks = new List<Link>();
+            foreach (var l in links)
+            {
+                if ((l == frame) || (l.Parts.Count == 0))
+                {
+                    continue;
+                }
+                var all = true;
+                foreach (var p in l.Parts)
+                {
+                    prepKeys[p.Index] = PrepKey(l, p, stride);
+                    if (prepCache.TryGetValue(prepKeys[p.Index], out var e))
+                    {
+                        p.Box = e.Box;
+                        maxStep[p.Index] = e.Step;
+                        e.Gen = generation;
+                    }
+                    else
+                    {
+                        all = false;
+                    }
+                }
+                if (!all)
+                {
+                    prepLinks.Add(l);
+                }
+            }
+            stats.PrepLinks = links.Count(l => (l != frame) && (l.Parts.Count > 0));
+            stats.PrepMeasured = prepLinks.Count;
+            var prepDrivers = DriversFor(prepLinks);
             long t = 0;
             var first = true;
-            while (t < CycleMs)
+            while ((t < CycleMs) && (prepLinks.Count > 0))
             {
                 work.Restart();
                 try
                 {
                     while ((t < CycleMs) && (work.Elapsed.TotalMilliseconds < budget))
                     {
-                        ApplyAll(t);
-                        foreach (var l in links)
+                        ApplySome(t, prepDrivers);
+                        foreach (var l in prepLinks)
                         {
                             var lm = l.Body.localToWorldMatrix;
                             foreach (var p in l.Parts)
@@ -999,6 +1116,13 @@ namespace KMX.Interference
                 Progress = 0.2f * t / CycleMs;
                 yield return null;
             }
+            foreach (var l in prepLinks)
+            {
+                foreach (var p in l.Parts)
+                {
+                    prepCache[prepKeys[p.Index]] = new LinkPrep { Box = p.Box, Step = maxStep[p.Index], Gen = generation };
+                }
+            }
             for (var i = 0; i < parts.Count; i++)
             {
                 var p = parts[i];
@@ -1033,6 +1157,7 @@ namespace KMX.Interference
                     MaxPieces = builder.MaxPieces,
                     SplitGain = builder.SplitGain,
                     MinPieceSize = builder.MinPieceSize,
+                    Generation = generation,
                 };
                 var frameTask = Task.Run(() => frameBuilder.Build(near));
                 while (!frameTask.IsCompleted)
@@ -1065,6 +1190,8 @@ namespace KMX.Interference
                 stats.FrameNear = near.Count;
                 stats.SmallSkipped += frameBuilder.SkippedSmall;
                 stats.Split += frameBuilder.SplitParts;
+                stats.ShapeReused += frameBuilder.Reused;
+                stats.ShapeBuilt += frameBuilder.Built;
             }
 
             foreach (var l in links)
@@ -1127,141 +1254,136 @@ namespace KMX.Interference
             stats.Mounted = mounted;
             yield return null;
 
-            // 3) 1 ms ごと。姿勢を当ててリンクの行列を記録するのはメインスレッド、距離の計算は別スレッド
+            // 3) 1 ms ごと。前の結果を使えない組だけ計算する（2 つのリンクの動き・部品の形・1 周の長さが同じで、余裕代を出し直せる組は使い回す）。
+            //    姿勢を当ててリンクの行列を記録するのはメインスレッド、距離の計算は別スレッド
             //    （区切りごとに、記録 → 計算 を繰り返す。計算の間も画面は止まらない）
             Status = "1 ms ごとに調べています";
             var n = pairs.Count;
             stats.Checked = n;
-            var sweep = new Sweep(this, n);
-            currentSweep = sweep;
-            var m = links.Count;
-            var linkIndex = new Dictionary<Link, int>();
-            for (var j = 0; j < m; j++)
-            {
-                linkIndex[links[j]] = j;
-            }
-            sweep.Prepare(parts, pairs, linkIndex);
-
-            // 行列の記録は 1 区切り 256 MB まで
-            var segLen = (int)Math.Max(1000, Math.Min(CycleMs, 256L * 1024 * 1024 / (Math.Max(1, m) * 68L)));
-            var mats = new Matrix4x4[segLen * m];
-            var scales = new float[segLen * m];
-            for (long seg = 0; (seg < CycleMs) && (n > 0); seg += segLen)
-            {
-                var segN = (int)Math.Min(segLen, CycleMs - seg);
-                var i = 0;
-                while (i < segN)
-                {
-                    work.Restart();
-                    try
-                    {
-                        while ((i < segN) && (work.Elapsed.TotalMilliseconds < budget))
-                        {
-                            ApplyAll(seg + i);
-                            for (var j = 0; j < m; j++)
-                            {
-                                var b = links[j].Body;
-                                mats[i * m + j] = b.localToWorldMatrix;
-                                var s = b.lossyScale;
-                                scales[i * m + j] = Mathf.Max(Mathf.Abs(s.x), Mathf.Abs(s.y), Mathf.Abs(s.z));
-
-                            }
-                            i++;
-                        }
-                    }
-                    finally
-                    {
-                        RestoreAll();
-                    }
-                    computeMs += work.Elapsed.TotalMilliseconds;
-                    Progress = 0.2f + 0.6f * (seg + i * 0.5f) / CycleMs;
-                    yield return null;
-                }
-                var calc = System.Diagnostics.Stopwatch.StartNew();
-                var segStart = seg;
-                var task = Task.Run(() => sweep.Run(segStart, segN, mats, scales, m));
-                while (!task.IsCompleted)
-                {
-                    Progress = 0.2f + 0.6f * (seg + segN * (0.5f + 0.5f * sweep.Done / Math.Max(1, segN))) / CycleMs;
-                    yield return null;
-                }
-                stats.ThreadMs += calc.Elapsed.TotalMilliseconds;
-                if (task.IsFaulted)
-                {
-                    Status = "計算で例外";
-                    Debug.LogException(task.Exception?.GetBaseException() ?? new Exception("計算で例外"));
-                    currentSweep = null;
-                    routine = null;
-                    yield break;
-                }
-            }
-            currentSweep = null;
-            stats.ComputeMs = computeMs;
-            stats.Evaluations = sweep.Evaluations;
-            stats.Exact = sweep.Exact;
-            var allNeg = sweep.AllNeg;
-            var inside = sweep.Inside;
-            var start = sweep.Start;
-            var mn = sweep.Mn;
-            var tmn = sweep.Tmn;
-            var raw = sweep.Raw;
+            var results = new PairResult[n];
+            var todo = new List<int>();
             for (var k = 0; k < n; k++)
             {
-                pairs[k].MinClearance = sweep.MinC[k];
-                pairs[k].TimeOfMin = sweep.TMin[k];
-                pairs[k].Dir = sweep.Dir[k];
+                pairs[k].Key = PairKey(pairs[k].A, pairs[k].B);
+                if (pairCache.TryGetValue(pairs[k].Key, out var r) && Usable(r))
+                {
+                    r.Gen = generation;
+                    results[k] = r;
+                }
+                else
+                {
+                    todo.Add(k);
+                }
             }
+            stats.PairsReused = n - todo.Count;
+            if (todo.Count > 0)
+            {
+                var subPairs = todo.Select(k => pairs[k]).ToList();
+                var subLinks = subPairs.SelectMany(p => new[] { p.A.Link, p.B.Link }).Distinct().ToList();
+                var subDrivers = DriversFor(subLinks);
+                var m = subLinks.Count;
+                var linkIndex = new Dictionary<Link, int>();
+                for (var j = 0; j < m; j++)
+                {
+                    linkIndex[subLinks[j]] = j;
+                }
+                var sweep = new Sweep(Margin, rec, subPairs.Count);
+                currentSweep = sweep;
+                sweep.Prepare(parts, subPairs, linkIndex);
 
-            // 4) 区間をまとめる（1 周の終わりで続いている物は、始めの区間とつなぐ）
+                // 行列の記録は 1 区切り 256 MB まで
+                var segLen = (int)Math.Max(1000, Math.Min(CycleMs, 256L * 1024 * 1024 / (Math.Max(1, m) * 68L)));
+                var mats = new Matrix4x4[segLen * m];
+                var scales = new float[segLen * m];
+                for (long seg = 0; seg < CycleMs; seg += segLen)
+                {
+                    var segN = (int)Math.Min(segLen, CycleMs - seg);
+                    var i = 0;
+                    while (i < segN)
+                    {
+                        work.Restart();
+                        try
+                        {
+                            while ((i < segN) && (work.Elapsed.TotalMilliseconds < budget))
+                            {
+                                ApplySome(seg + i, subDrivers);
+                                for (var j = 0; j < m; j++)
+                                {
+                                    var b = subLinks[j].Body;
+                                    mats[i * m + j] = b.localToWorldMatrix;
+                                    var s = b.lossyScale;
+                                    scales[i * m + j] = Mathf.Max(Mathf.Abs(s.x), Mathf.Abs(s.y), Mathf.Abs(s.z));
+                                }
+                                i++;
+                            }
+                        }
+                        finally
+                        {
+                            RestoreAll();
+                        }
+                        computeMs += work.Elapsed.TotalMilliseconds;
+                        Progress = 0.2f + 0.6f * (seg + i * 0.5f) / CycleMs;
+                        yield return null;
+                    }
+                    var calc = System.Diagnostics.Stopwatch.StartNew();
+                    var segStart = seg;
+                    var task = Task.Run(() => sweep.Run(segStart, segN, mats, scales, m));
+                    while (!task.IsCompleted)
+                    {
+                        Progress = 0.2f + 0.6f * (seg + segN * (0.5f + 0.5f * sweep.Done / Math.Max(1, segN))) / CycleMs;
+                        yield return null;
+                    }
+                    stats.ThreadMs += calc.Elapsed.TotalMilliseconds;
+                    if (task.IsFaulted)
+                    {
+                        Status = "計算で例外";
+                        Debug.LogException(task.Exception?.GetBaseException() ?? new Exception("計算で例外"));
+                        currentSweep = null;
+                        routine = null;
+                        yield break;
+                    }
+                }
+                currentSweep = null;
+                stats.Evaluations = sweep.Evaluations;
+                stats.Exact = sweep.Exact;
+                stats.RecordDropped = sweep.DroppedCount;
+                for (var j = 0; j < todo.Count; j++)
+                {
+                    var r = sweep.Result(j, CycleMs, FullCycleMs);
+                    r.Gen = generation;
+                    results[todo[j]] = r;
+                    pairCache[pairs[todo[j]].Key] = r;
+                }
+            }
+            stats.ComputeMs = computeMs;
+
+            // 4) 区間をまとめる（前の結果で余裕代が違う組は、残したすき間から出し直す）
             var always = new List<(Pair p, float min)>();
             var kept = new List<Pair>();
-            var map = new int[n];
+            var perPair = new List<List<Interval>>();
             for (var k = 0; k < n; k++)
             {
                 var pr = pairs[k];
-                if (allNeg[k])
+                var r = results[k];
+                pr.MinClearance = r.MinC;
+                pr.TimeOfMin = r.TMin;
+                pr.Dir = r.Dir;
+                if (r.AllNeg)
                 {
                     always.Add((pr, pr.MinClearance));
-                    map[k] = -1;
                     continue;
                 }
-                map[k] = kept.Count;
                 kept.Add(pr);
-                for (var s = 0; s < 2; s++)
-                {
-                    if (!inside[k, s])
-                    {
-                        continue;
-                    }
-                    var kind = (s == 0) ? Severity.Interference : Severity.Warning;
-                    var open = new Interval { Pair = k, Kind = kind, Start = start[k, s], End = CycleMs, MinClearance = mn[k, s], TimeOfMin = tmn[k, s] };
-                    var head = raw[k].FindIndex(d => (d.Kind == kind) && (d.Start <= 0f));
-                    if ((head >= 0) && (CycleMs == FullCycleMs))
-                    {
-                        var h = raw[k][head];
-                        open.End = h.End + CycleMs;
-                        if (h.MinClearance < open.MinClearance)
-                        {
-                            open.MinClearance = h.MinClearance;
-                            open.TimeOfMin = h.TimeOfMin;
-                        }
-                        raw[k].RemoveAt(head);
-                    }
-                    raw[k].Add(open);
-                }
+                perPair.Add(IntervalsFor(r));
             }
             pairs.Clear();
             pairs.AddRange(kept);
-            for (var k = 0; k < n; k++)
+            for (var k = 0; k < kept.Count; k++)
             {
-                if (map[k] < 0)
-                {
-                    continue;
-                }
-                foreach (var iv in raw[k])
+                foreach (var iv in perPair[k])
                 {
                     var v = iv;
-                    v.Pair = map[k];
+                    v.Pair = k;
                     intervals.Add(v);
                 }
             }
@@ -1291,6 +1413,8 @@ namespace KMX.Interference
             stats.TotalMs = total.ElapsedMilliseconds;
             Log(stats, AlwaysByLink(always));
             routine = null;
+            // 次の計算・次の起動で使えるよう、結果をファイルに書く（別スレッド）
+            SaveCacheAsync();
         }
 
         /// <summary>部品の組の区間を、リンクの組・種類ごとに、時間が重なる物どうしつなぐ</summary>
@@ -1735,15 +1859,19 @@ namespace KMX.Interference
             public long Candidates, Evaluations, Exact;
             public long ShapeMs, TotalMs;
             public double ComputeMs, ThreadMs;
+            /// <summary>前の結果を使い回した数：形（部品）・動く範囲（リンク）・1 周（部品の組）・動作範囲（リンクの組）</summary>
+            public int ShapeReused, ShapeBuilt, PrepLinks, PrepMeasured, PairsReused, RangeGroups, RangeReused, RecordDropped;
         }
 
         /// <summary>
         /// 1 ms ごとの距離の計算（別スレッドで動かす。Unity の API は使わない）。
-        /// 区切りごとに、メインスレッドで記録したリンクの行列を受け取り、全部の組のクリアランスと区間の状態を進める
+        /// 区切りごとに、メインスレッドで記録したリンクの行列を受け取り、全部の組のクリアランスと区間の状態を進める。
+        /// 余裕代を変えた時に計算し直さなくて済むよう、rec より小さいすき間を 1 ms ごとに残す（同じ値が続く所は 1 つ。1 µm に丸める）
         /// </summary>
         private sealed class Sweep
         {
             private readonly float margin;
+            private readonly float rec;
             private readonly int n;
             private int[] pa, pb, partLink;
             private Vector3[][] verts;
@@ -1765,9 +1893,22 @@ namespace KMX.Interference
             public readonly Vector3[] Dir;
             public readonly List<Interval>[] Raw;
 
-            public Sweep(InterferenceMonitor owner, int count)
+            // 残すすき間
+            private readonly List<Seg>[] segs;
+            private readonly List<float>[] curV;
+            private readonly List<int>[] curN;
+            private readonly int[] curStart;
+            private readonly float[] curPrev;
+            private readonly bool[] dropped;
+            private long runs;
+
+            /// <summary>多すぎて、すき間を残さなかった組の数</summary>
+            public int DroppedCount => dropped.Count(d => d);
+
+            public Sweep(float margin, float rec, int count)
             {
-                margin = owner.Margin;
+                this.margin = margin;
+                this.rec = rec;
                 n = count;
                 PrevC = new float[n];
                 Inside = new bool[n, 2];
@@ -1779,16 +1920,24 @@ namespace KMX.Interference
                 TMin = new float[n];
                 Dir = new Vector3[n];
                 Raw = new List<Interval>[n];
+                segs = new List<Seg>[n];
+                curV = new List<float>[n];
+                curN = new List<int>[n];
+                curStart = new int[n];
+                curPrev = new float[n];
+                dropped = new bool[n];
                 for (var k = 0; k < n; k++)
                 {
                     Raw[k] = new List<Interval>();
+                    segs[k] = new List<Seg>();
                 }
             }
 
+            /// <summary>組の部品だけ用意する（linkIndex は、記録する行列の並び）</summary>
             public void Prepare(List<Part> parts, List<Pair> pairs, Dictionary<Link, int> linkIndex)
             {
                 var np = parts.Count;
-                partLink = new int[np];
+                partLink = Enumerable.Repeat(-1, np).ToArray();
                 verts = new Vector3[np][];
                 center = new Vector3[np];
                 radius = new float[np];
@@ -1797,9 +1946,9 @@ namespace KMX.Interference
                 wr = new float[np];
                 stampC = Enumerable.Repeat(-1L, np).ToArray();
                 stampV = Enumerable.Repeat(-1L, np).ToArray();
-                for (var i = 0; i < np; i++)
+                foreach (var p in pairs.SelectMany(d => new[] { d.A, d.B }).Distinct())
                 {
-                    var p = parts[i];
+                    var i = p.Index;
                     partLink[i] = linkIndex[p.Link];
                     verts[i] = p.Shape.Verts;
                     center[i] = p.Shape.Center;
@@ -1855,7 +2004,7 @@ namespace KMX.Interference
                         Centre(a, t, row, mats, scales, m);
                         Centre(b, t, row, mats, scales, m);
                         var c = (wc[a] - wc[b]).magnitude - wr[a] - wr[b];
-                        if (c <= margin)
+                        if (c <= rec)
                         {
                             Points(a, t, row, mats, m);
                             Points(b, t, row, mats, m);
@@ -1904,10 +2053,81 @@ namespace KMX.Interference
                                 });
                             }
                         }
+                        Record(k, t, c);
                         PrevC[k] = c;
                     }
                     Done = row + 1;
                 }
+            }
+
+            /// <summary>rec より小さいすき間を残す</summary>
+            private void Record(int k, long t, float c)
+            {
+                if (dropped[k])
+                {
+                    return;
+                }
+                if (c < rec)
+                {
+                    var q = Mathf.Round(c * 1e6f) * 1e-6f;
+                    if (curV[k] == null)
+                    {
+                        curV[k] = new List<float>();
+                        curN[k] = new List<int>();
+                        curStart[k] = (int)t;
+                        curPrev[k] = (t == 0) ? float.NaN : PrevC[k];
+                    }
+                    var lv = curV[k];
+                    if ((lv.Count > 0) && (lv[lv.Count - 1] == q))
+                    {
+                        curN[k][lv.Count - 1]++;
+                        return;
+                    }
+                    lv.Add(q);
+                    curN[k].Add(1);
+                    if (++runs > MaxRecordedRuns)
+                    {
+                        // 多すぎる：この組は残さない（今の余裕代の区間だけ残す）
+                        dropped[k] = true;
+                        runs -= segs[k].Sum(d => d.V.Length) + lv.Count;
+                        segs[k] = null;
+                        curV[k] = null;
+                        curN[k] = null;
+                    }
+                }
+                else if (curV[k] != null)
+                {
+                    Close(k, c);
+                }
+            }
+
+            private void Close(int k, float next)
+            {
+                segs[k].Add(new Seg { Start = curStart[k], Prev = curPrev[k], Next = next, V = curV[k].ToArray(), N = curN[k].ToArray() });
+                curV[k] = null;
+                curN[k] = null;
+            }
+
+            /// <summary>組 k の結果（全部の区切りが終わった後に呼ぶ）</summary>
+            public PairResult Result(int k, long cycleMs, long fullMs)
+            {
+                if (!dropped[k] && (curV[k] != null))
+                {
+                    Close(k, float.NaN);
+                }
+                var inside = new[] { Inside[k, 0], Inside[k, 1] };
+                var ivs = CloseIntervals(Raw[k], inside, new[] { Start[k, 0], Start[k, 1] }, new[] { Mn[k, 0], Mn[k, 1] }, new[] { Tmn[k, 0], Tmn[k, 1] }, cycleMs, fullMs);
+                return new PairResult
+                {
+                    Margin = margin,
+                    Rec = rec,
+                    MinC = MinC[k],
+                    TMin = TMin[k],
+                    Dir = Dir[k],
+                    AllNeg = AllNeg[k],
+                    Intervals = ivs.ToArray(),
+                    Segs = dropped[k] ? null : segs[k].ToArray(),
+                };
             }
         }
 
@@ -1918,6 +2138,9 @@ namespace KMX.Interference
             var sb = new StringBuilder();
             sb.AppendLine($"{Tag} リンク {links.Count} 個・凸包 {parts.Count} 個（凹んでいて分けた部品 {s.Split}・動かない物 {parts.Count(p => p.IsStatic)}・{Setting.minPartMm} mm より小さくて除いた {s.SmallSkipped}・平たい {s.Flat}）・動かし方 {drivers.Count} 個・除いたワーク {works} 個");
             sb.AppendLine($"  動かない部分：部品 {s.FrameItems} 個のうち、動く範囲に近くて調べた {s.FrameNear} 個（凸包 {frame?.Parts.Count ?? 0} 個）");
+            sb.AppendLine($"  前の結果を使い回した：形 {s.ShapeReused}/{s.ShapeReused + s.ShapeBuilt} 部品・動く範囲 {s.PrepLinks - s.PrepMeasured}/{s.PrepLinks} リンク・"
+                + $"1 周 {s.PairsReused:N0}/{s.Checked:N0} 組・動作範囲 {s.RangeReused}/{s.RangeGroups} 組（余裕代 {Setting.marginMm} mm）"
+                + ((s.RecordDropped > 0) ? $"。すき間が多すぎて残さなかった組 {s.RecordDropped}（余裕代を変えるとこの組は計算し直す）" : ""));
             var potHit = potentials.Count(d => d.Kind == Severity.Interference);
             sb.AppendLine($"  動作範囲で当たる可能性：当たる {potHit} 組（うち 1 周では当たらない＝インターロックの候補 {potentials.Count(d => (d.Kind == Severity.Interference) && !d.HitInCycle)} 組）・近づく {potentials.Count - potHit} 組"
                 + $"（ストロークの端から端まで動かしたリンク {s.RangeLinks} 個・載っている先の軸で動くため調べなかった組 {s.RangeNested}・{s.PotentialMs / 1000.0:0.0} 秒＝姿勢 {s.PotentialSampleMs / 1000.0:0.0} 秒＋距離 {s.PotentialScanMs / 1000.0:0.0} 秒）");

@@ -19,8 +19,10 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
     private float rowH = 30f;
     /// <summary>ボタン・入力欄の幅</summary>
     private const float CtrlW = 152f;
-    /// <summary>ボタン・入力欄の左の位置（ラベルはその左）</summary>
-    private const float CtrlX = 115f;
+    /// <summary>ボタン・入力欄の左の位置（ラベルはその左。「Clearance Margin mm」などが切れない幅）</summary>
+    private const float CtrlX = 170f;
+    /// <summary>ラベルの幅</summary>
+    private const float LabelW = CtrlX - 12f;
     /// <summary>タイトルの帯の高さ（Prefab の中身の入れ物の位置）</summary>
     private float titleH = 30f;
 
@@ -170,11 +172,13 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
             toolGroup.anchoredPosition = new Vector2(0f, y);
             y -= toolGroupHeight;
         }
-        var w = contents.sizeDelta.x;
+        // 幅はラベル・ボタンが収まる分まで広げる（Prefab の幅が足りない時）
+        var w = Mathf.Max(contents.sizeDelta.x, CtrlX + CtrlW + KmxUiStyle.PanelPadding);
         contents.sizeDelta = new Vector2(w, -y);
         if (firstTime)
         {
-            ((RectTransform)transform).sizeDelta = new Vector2(((RectTransform)transform).sizeDelta.x, titleH - y);
+            var panelW = Mathf.Max(((RectTransform)transform).sizeDelta.x, CtrlX + CtrlW + 2f * KmxUiStyle.PanelPadding);
+            ((RectTransform)transform).sizeDelta = new Vector2(panelW, titleH - y);
         }
         else
         {
@@ -205,6 +209,7 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
     private Button recalcButton;
     private TMP_Text recalcText;
     private Button reportButton;
+    private Button cacheButton;
     private int summaryVersion = -1;
     private int summaryHit;
     private int summaryWarn;
@@ -226,9 +231,17 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
         var row = 0;
         const float indent = 14f;
         float RowY() => -rowHeight * row;
+        // 説明（マウスを乗せると出る。ラベルと入力欄・ボタンの両方に付ける）
+        string tip = null;
         void Label(string name, string label)
         {
-            KmxUiStyle.AddText(interferenceGroup, name + "Label", new Vector2(KmxUiStyle.PanelPadding + indent, RowY()), new Vector2(105f - indent, rowHeight), label, TextAlignmentOptions.MidlineLeft);
+            var t = KmxUiStyle.AddText(interferenceGroup, name + "Label", new Vector2(KmxUiStyle.PanelPadding + indent, RowY()), new Vector2(LabelW - indent, rowHeight), label, TextAlignmentOptions.MidlineLeft);
+            if (tip != null)
+            {
+                var text = tip;
+                t.raycastTarget = true;
+                KmxTooltip.Attach(t.gameObject, () => text);
+            }
         }
         TMP_InputField Input(string name, string label, string text, bool integer, UnityEngine.Events.UnityAction<string> onEnd)
         {
@@ -236,6 +249,12 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
             var input = KmxUiStyle.AddInputField(interferenceGroup, "Input" + name, new Vector2(CtrlX, RowY() - 3f), new Vector2(CtrlW, rowHeight - 6f), text);
             input.contentType = integer ? TMP_InputField.ContentType.IntegerNumber : TMP_InputField.ContentType.DecimalNumber;
             input.onEndEdit.AddListener(onEnd);
+            if (tip != null)
+            {
+                var t = tip;
+                KmxTooltip.Attach(input.gameObject, () => t);
+            }
+            tip = null;
             row++;
             return input;
         }
@@ -243,26 +262,46 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
         {
             Label(name, label);
             var btn = KmxUiStyle.AddButton(interferenceGroup, "Btn" + name, new Vector2(CtrlX, RowY() - 3f), new Vector2(CtrlW, rowHeight - 6f), text, onClick);
+            if (tip != null)
+            {
+                var t = tip;
+                KmxTooltip.Attach(btn.gameObject, () => t);
+            }
+            tip = null;
             row++;
             return btn;
         }
 
         // 計算は押した時だけ（チェックを入れても計算しない。結果は F5 まで残り、ON/OFF で表示だけ切り替える）
+        tip = "1 周分の動きで、部品どうしの干渉とすき間を計算します。\n前と変わっていない所は前の結果を使います。";
         recalcButton = Btn("Interference", "Result", "Calculate", () =>
         {
             InterferenceMonitor.Instance?.Recalculate();
             RenewRecalcButton();
         });
         recalcText = recalcButton.GetComponentInChildren<TMP_Text>(true);
+        tip = "結果の表（1 周の干渉・動作範囲で当たる可能性）を出します。";
         reportButton = Btn("InterferenceReport", "Report", "Show", () =>
         {
             InterferencePanel.Visible = !InterferencePanel.Visible;
             RenewRecalcButton();
         });
-        marginInput = Input("ClearanceMargin", "Margin mm", Num(s.marginMm), false, v => SetInterferenceValue(v, x => s.marginMm = x, () => s.marginMm, marginInput));
-        minPartInput = Input("MinPart", "Min Part mm", Num(s.minPartMm), false, v => SetInterferenceValue(v, x => s.minPartMm = x, () => s.minPartMm, minPartInput));
-        maxPiecesInput = Input("MaxPieces", "Max Pieces", Num(s.maxPiecesPerPart), true, v => SetInterferenceValue(v, x => s.maxPiecesPerPart = Mathf.RoundToInt(x), () => s.maxPiecesPerPart, maxPiecesInput));
-        minPieceInput = Input("MinPiece", "Min Piece mm", Num(s.minPieceMm), false, v => SetInterferenceValue(v, x => s.minPieceMm = x, () => s.minPieceMm, minPieceInput));
+        // 前の計算の結果（変わっていない所は使い回す）。おかしい時に捨てて初めから計算する
+        tip = "残してある前の計算の結果を捨てます。\n次の Calculate は初めから計算します（結果がおかしい時に）。";
+        cacheButton = Btn("InterferenceCache", "Cache", "Clear", () =>
+        {
+            InterferenceMonitor.Instance?.ClearCache();
+            RenewRecalcButton();
+        });
+        tip = "警告にするすき間 [mm]。\n部品どうしのすき間がこれより小さいと警告（オレンジ）、0 未満（重なり）は干渉（赤）。";
+        marginInput = Input("ClearanceMargin", "Clearance Margin mm", Num(s.marginMm), false, v => SetInterferenceValue(v, x => s.marginMm = x, () => s.marginMm, marginInput));
+        tip = "調べない小さい部品 [mm]。\n一番長い辺がこれより短い部品（ねじ・ワッシャなど）は調べません。\n大きくすると速くなりますが、小さい部品の干渉は見落とします。";
+        minPartInput = Input("MinPart", "Skip Parts Under mm", Num(s.minPartMm), false, v => SetInterferenceValue(v, x => s.minPartMm = x, () => s.minPartMm, minPartInput));
+        tip = "凹んだ部品を分ける数の上限。\n部品は凸包（へこみを埋めた形）で近似するので、L 字・コの字などはへこみまで埋まります。\nそういう部品を平面で切って、この数までの凸包に分けます（1 なら分けない）。\n大きくすると形が正確になりますが、計算は遅くなります。";
+        maxPiecesInput = Input("MaxPieces", "Max Splits per Part", Num(s.maxPiecesPerPart), true, v => SetInterferenceValue(v, x => s.maxPiecesPerPart = Mathf.RoundToInt(x), () => s.maxPiecesPerPart, maxPiecesInput));
+        tip = "分けた形の大きさの下限 [mm]。\n凹んだ部品を分ける時、分けた後の 1 つがこれより小さくなる切り方はしません。\n小さくすると細かいへこみまで分けますが、計算は遅くなります。";
+        minPieceInput = Input("MinPiece", "Min Split Size mm", Num(s.minPieceMm), false, v => SetInterferenceValue(v, x => s.minPieceMm = x, () => s.minPieceMm, minPieceInput));
+        tip = "凸包を描く物：Off（描かない）・Hit / Warn（干渉・警告の部品）・Near pairs（近づく組の部品）・All（全部）。";
         gizmoButton = Btn("HullView", "Hull View", GizmoLabels[s.gizmoMode], () =>
         {
             // 描く物は計算し直さなくても変わる
@@ -274,6 +313,7 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
             }
             SetButtonText(gizmoButton, GizmoLabels[s.gizmoMode]);
         });
+        tip = "凸包の描き方：Line（線）・Fill（半透明の塗り）・Fill + Line（両方）。";
         hullStyleButton = Btn("HullStyle", "Hull Style", HullStyleLabels[s.hullStyle], () =>
         {
             // 線・半透明の塗り・両方（計算し直さなくても変わる）
@@ -285,6 +325,7 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
             }
             SetButtonText(hullStyleButton, HullStyleLabels[s.hullStyle]);
         });
+        tip = "凸包を描く大きさ：Exact（形のまま）・+Margin/2（すき間の警告の値の半分だけ太らせる）。\n+Margin/2 では、太らせた形どうしが重なる所が警告の所です（表示だけで計算は変わりません）。";
         hullSizeButton = Btn("HullSize", "Hull Size", HullSizeLabels[s.hullSize], () =>
         {
             // 形のまま・余裕代の半分だけ太らせる（表示だけ。太らせた形どうしが重なる所＝すき間が余裕代未満）
@@ -381,6 +422,10 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
             recalcText.text = text;
         }
         recalcButton.interactable = (mon != null) && GlobalScript.isLoaded && !GlobalScript.isLoading;
+        if (cacheButton != null)
+        {
+            cacheButton.interactable = (mon != null) && !mon.IsRunning;
+        }
         if (recalcButton.targetGraphic is Image img)
         {
             img.color = active ? KmxUiStyle.ButtonActive : KmxUiStyle.Button;
@@ -421,7 +466,7 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
         Button Row(string name, string label, string text, UnityEngine.Events.UnityAction onClick)
         {
             var y = -rowH * row;
-            KmxUiStyle.AddText(toolGroup, name + "Label", new Vector2(KmxUiStyle.PanelPadding, y), new Vector2(105f, rowH), label, TextAlignmentOptions.MidlineLeft);
+            KmxUiStyle.AddText(toolGroup, name + "Label", new Vector2(KmxUiStyle.PanelPadding, y), new Vector2(LabelW, rowH), label, TextAlignmentOptions.MidlineLeft);
             var btn = KmxUiStyle.AddButton(toolGroup, "Btn" + name, new Vector2(CtrlX, y - 3f), new Vector2(CtrlW, rowH - 6f), text, onClick);
             row++;
             return btn;
