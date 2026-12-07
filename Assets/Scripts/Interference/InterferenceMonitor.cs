@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
@@ -242,11 +242,14 @@ namespace KMX.Interference
             var loading = GlobalScript.isLoading;
             if (loading && !wasLoading)
             {
+                // 部品が作り直されるので、見せている姿勢は戻さずにやめる
+                EndPreview(false);
                 Stop();
                 ClearResults();
                 Status = "未計算";
             }
             wasLoading = loading;
+            UpdatePreview();
             if (IsReady && GlobalScript.isCollision)
             {
                 EvaluateLive();
@@ -290,6 +293,7 @@ namespace KMX.Interference
 
         private void Stop()
         {
+            EndPreview(!GlobalScript.isLoading);
             if (routine != null)
             {
                 StopCoroutine(routine);
@@ -512,6 +516,167 @@ namespace KMX.Interference
                 last = -1;
             }
         }
+        /// <summary>
+        /// 拡張機構（四節リンク・揺動など）で動く軸。主軸（モード変更の時は出力側）の 1 ms ごとの値を機構に入れて解き（ExMechScript.RenewNow）、
+        /// 機構が動かす部品（腕など）をその姿勢にする。値は 1 周の位置と同じ表し方（直動は m、回転は °）
+        /// </summary>
+        private class ExMechDriver : ValueAxis
+        {
+            public MotionInternal Motion;
+            public ExMechScript Ex;
+            public Vector3[] Pos;
+            /// <summary>動作設定の値が機構の出力側（モード変更）。主軸は機構が決める</summary>
+            public bool ModeChange;
+            /// <summary>機構が動かす物の一番上（元に戻すため、この下の姿勢を全部取っておく）</summary>
+            public readonly List<Transform> Roots = new();
+            private readonly List<(Transform tr, Vector3 p, Quaternion r)> saved = new();
+            /// <summary>機構が覚えている値（前回の解など）。戻さないと次に本当に動かした時に反対側の解を選ぶ</summary>
+            private ExMechState state;
+            /// <summary>最後に機構に入れた主軸の値（Pos と同じ表し方。モード変更では使わない）</summary>
+            private float lastMain;
+            /// <summary>大きく飛ばす時にたどる刻み（回転 2°・直動 2mm）。四節リンクは前回の解に近い方を選ぶので、一度に飛ばすと反対側の解になることがある</summary>
+            private const float MaxStepDeg = 2f;
+            private const float MaxStepM = 0.002f;
+
+            /// <summary>Pos を入れた後に呼ぶ（一番変わる成分を動く向きとし、範囲を出す）</summary>
+            public void Init()
+            {
+                // モード変更の値は出力側：主軸が回転なら直動、直動なら回転
+                Rotary = ModeChange ? !Motion.isRotate : Motion.isRotate;
+                var lo = Vector3.positiveInfinity;
+                var hi = Vector3.negativeInfinity;
+                foreach (var p in Pos)
+                {
+                    lo = Vector3.Min(lo, p);
+                    hi = Vector3.Max(hi, p);
+                }
+                var d = hi - lo;
+                Comp = (d.x >= d.y && d.x >= d.z) ? 0 : (d.y >= d.z) ? 1 : 2;
+                SetRange(Pos);
+            }
+
+            public override float ValueAt(long t) => Pos[(int)(t % Cycle)][Comp];
+
+            private void Keep()
+            {
+                if (last != -1)
+                {
+                    return;
+                }
+                saved.Clear();
+                var seen = new HashSet<Transform>();
+                foreach (var r in Roots.Concat(ExMechState.MovedRoots(Ex.MechInfo)))
+                {
+                    if (r == null)
+                    {
+                        continue;
+                    }
+                    foreach (var tr in r.GetComponentsInChildren<Transform>(true))
+                    {
+                        if (seen.Add(tr))
+                        {
+                            saved.Add((tr, tr.localPosition, tr.localRotation));
+                        }
+                    }
+                }
+                var dt = Ex.DriveTransform;
+                if ((dt != null) && seen.Add(dt))
+                {
+                    saved.Add((dt, dt.localPosition, dt.localRotation));
+                }
+                state = ExMechState.Capture(Ex);
+                // 今の主軸の値（ここから目標までたどる）
+                if (!ModeChange)
+                {
+                    var v = Ex.ReadMainValue();
+                    lastMain = Rotary ? v : v / 1000f;
+                }
+            }
+
+            private void Drive(Vector3 p)
+            {
+                if (ModeChange)
+                {
+                    Ex.SetExTarget(p);
+                    Ex.RenewNow();
+                    return;
+                }
+                // 主軸を大きく動かす時は、刻みごとに機構を解いてたどる（解の枝を取り違えないように）
+                var target = p[Comp];
+                var diff = Rotary ? Mathf.DeltaAngle(lastMain, target) : target - lastMain;
+                var stepMax = Rotary ? MaxStepDeg : MaxStepM;
+                var steps = Mathf.Min(360, Mathf.CeilToInt(Mathf.Abs(diff) / stepMax));
+                for (var k = 1; k < steps; k++)
+                {
+                    var q = p;
+                    q[Comp] = lastMain + diff * k / steps;
+                    Motion.PoseAt(q);
+                    Ex.RenewNow();
+                }
+                Motion.PoseAt(p);
+                Ex.RenewNow();
+                lastMain = target;
+            }
+
+            public override void Apply(long t)
+            {
+                var i = (int)(t % Cycle);
+                if (i == last)
+                {
+                    return;
+                }
+                Keep();
+                Drive(Pos[i]);
+                last = i;
+            }
+
+            public override void ApplyValue(float v)
+            {
+                Keep();
+                var p = Pos[0];
+                p[Comp] = v;
+                Drive(p);
+                last = -2;
+            }
+
+            public override void ComputeHash()
+            {
+                var h = Hasher.New();
+                // 版：機構の値の戻し・刻みでたどるを入れた時に 2 にした（前の結果を使い回さない）
+                h.Add("E2");
+                h.Add(Name);
+                h.Add(Cycle);
+                h.Add(Rotary);
+                h.Add(ModeChange);
+                h.Add(Pos);
+                Hash = h.Value;
+            }
+
+            public override void Restore()
+            {
+                if (last != -1)
+                {
+                    if (!ModeChange)
+                    {
+                        Motion.RestorePose();
+                    }
+                    foreach (var (tr, p, r) in saved)
+                    {
+                        if (tr != null)
+                        {
+                            tr.localPosition = p;
+                            tr.localRotation = r;
+                        }
+                    }
+                    state?.Restore();
+                }
+                last = -1;
+            }
+        }
+
+        /// <summary>当てる順（拡張機構は載っている軸の後、ロボットは最後）</summary>
+        private static int ApplyOrder(Driver d) => (d is RobotDriver) ? 2 : (d is ExMechDriver) ? 1 : 0;
+
         private class RobotDriver : Driver
         {
             public string Name;
@@ -571,18 +736,14 @@ namespace KMX.Interference
 
         private void ApplyAll(long t)
         {
-            foreach (var d in drivers)
+            for (var order = 0; order <= 2; order++)
             {
-                if (!(d is RobotDriver))
+                foreach (var d in drivers)
                 {
-                    d.Apply(t);
-                }
-            }
-            foreach (var d in drivers)
-            {
-                if (d is RobotDriver)
-                {
-                    d.Apply(t);
+                    if (ApplyOrder(d) == order)
+                    {
+                        d.Apply(t);
+                    }
                 }
             }
             stamp++;
@@ -659,6 +820,37 @@ namespace KMX.Interference
                 c = us.moveObject.GetComponent<T>();
             }
             return ((c is UnityEngine.Object u) && (u == null)) ? null : c;
+        }
+
+        /// <summary>拡張機構の設定にある部品（機構が 1 つずつ動かす物：腕・リンク・主軸の子など）</summary>
+        private static HashSet<Transform> ExMechParts(UnitSetting us)
+        {
+            var set = new HashSet<Transform>();
+            var es = us.exMechSetting;
+            if (es == null)
+            {
+                return set;
+            }
+            void Add(ExMechChildren c)
+            {
+                if ((c != null) && (c.gameObject != null))
+                {
+                    set.Add(c.gameObject.transform);
+                }
+            }
+            foreach (var d in es.datas ?? new List<ExMechModel>())
+            {
+                Add(d);
+                foreach (var c in d.children ?? new List<ExMechChildren>())
+                {
+                    Add(c);
+                }
+            }
+            foreach (var c in es.main?.children ?? new List<ExMechChildren>())
+            {
+                Add(c);
+            }
+            return set;
         }
 
         /// <summary>自分で動くユニットか（動作がある・ロボット・リニア・バケット・拡張機構）。それ以外は親と一緒に動く</summary>
@@ -752,6 +944,55 @@ namespace KMX.Interference
                     continue;
                 }
                 var motion = Comp<MotionInternal>(us);
+                if ((motion != null) && (us.exMechSetting != null) && (us.exMechSetting.type > 0) && (motion.exScript != null))
+                {
+                    // 拡張機構：主軸の値で機構を解いて腕などを動かす。機構が動かす部品は 1 つずつリンクにする（腕ごとに凸包が付いて動く）
+                    if (GlobalScript.UnitCycle(us.actionSetting?.mechId ?? us.mechId, us.actionSetting?.cycle ?? 0) <= 0)
+                    {
+                        skipped.Add($"{Key(us)}：ユニットのサイクルもマスターサイクルも 0");
+                        continue;
+                    }
+                    if (!motion.TryBuildCycle(out var epos, out var ecyc, true) || (ecyc <= 0) || (motion.exScript.MechInfo == null))
+                    {
+                        skipped.Add($"{Key(us)}：拡張機構の 1 ms 刻みの動きを作れない");
+                        continue;
+                    }
+                    var ed = new ExMechDriver { Name = us.name, Motion = motion, Ex = motion.exScript, Pos = epos, Cycle = ecyc, ModeChange = motion.IsExModeChange };
+                    ed.Init();
+                    var exParts = ExMechParts(us).Where(p => p != null).ToList();
+                    var exObj = (us.unitObject != null) ? us.unitObject.transform.Find(us.name + "(ExMech)") : null;
+                    var roots = new List<Transform> { us.moveObject.transform };
+                    if (exObj != null)
+                    {
+                        roots.Add(exObj);
+                    }
+                    roots.AddRange(exParts);
+                    var drv = motion.exScript.DriveTransform;
+                    if (drv != null)
+                    {
+                        roots.Add(drv);
+                    }
+                    roots = roots.Distinct().ToList();
+                    ed.Roots.AddRange(roots.Where(r => !roots.Exists(o => (o != r) && r.IsChildOf(o))));
+                    ed.Moves.AddRange(roots);
+                    ed.Moves.AddRange(motion.ChuckChildUnits.Select(c => c.moveObject.transform));
+                    drivers.Add(ed);
+                    AddLink(Key(us), us.name, us.moveObject.transform);
+                    SetLinkAxis(us.moveObject.transform, ed);
+                    foreach (var p in exParts.Where(p => p != us.moveObject.transform))
+                    {
+                        boundaries.Add(p);
+                        AddLink(Key(us), $"{us.name} {p.name}", p);
+                        SetLinkAxis(p, ed);
+                    }
+                    foreach (var child in motion.ChuckChildUnits)
+                    {
+                        boundaries.Add(child.moveObject.transform);
+                        AddLink(Key(child), child.name, child.moveObject.transform);
+                        SetLinkAxis(child.moveObject.transform, ed);
+                    }
+                    continue;
+                }
                 if (motion == null)
                 {
                     skipped.Add($"{Key(us)}：内部動作の軸ではない（リニア・バケット・拡張機構など）");
@@ -892,6 +1133,12 @@ namespace KMX.Interference
                     root = root.parent;
                 }
             }
+            // ユニットの無いプレハブ（フレームだけ・隣の機械など）も当たる可能性があるので、読み込んだプレハブ全部（PrefabObjects）から探す
+            var prefabs = GameObject.Find("PrefabObjects");
+            if ((prefabs != null) && ((root == null) || root.IsChildOf(prefabs.transform)))
+            {
+                root = prefabs.transform;
+            }
             if (root != null)
             {
                 frame = new Link { Unit = "(動かない部分)", Name = "動かない部分", Body = root, IsStatic = true };
@@ -899,7 +1146,41 @@ namespace KMX.Interference
             }
         }
 
-        /// <summary>動かない部分のリンク（共通の親）</summary>
+        /// <summary>
+        /// 動く部品の動く範囲（1 周の箱に余裕代の 2 倍を足した物）に近くて調べる、動かない部品の一覧を
+        /// StreamingAssets/Datas/InterferenceStaticNear.csv に書く（Excel で開けるよう BOM 付きの UTF-8）
+        /// </summary>
+        private static void WriteNearStaticCsv(List<(PartShapeBuilder.Item item, HashSet<string> links)> nearBy)
+        {
+            try
+            {
+                static string Q(string s) => "\"" + (s ?? "").Replace("\"", "\"\"") + "\"";
+                var sb = new StringBuilder();
+                sb.AppendLine("部品,CAD のパス,近くを動くリンク");
+                foreach (var (it, ls) in nearBy.OrderBy(d => d.item.Node != null ? d.item.Node.name : ""))
+                {
+                    var node = it.Node;
+                    string path = null;
+                    for (var n = node; (n != null) && (path == null); n = n.parent)
+                    {
+                        if (GlobalScript.designPaths.TryGetValue(n.gameObject, out var dp))
+                        {
+                            path = dp.Replace('\\', '/');
+                        }
+                    }
+                    sb.AppendLine($"{Q(node != null ? node.name : it.Name)},{Q(path)},{Q(string.Join("・", ls.OrderBy(x => x)))}");
+                }
+                var file = Path.Combine(Application.streamingAssetsPath, "Datas", "InterferenceStaticNear.csv");
+                File.WriteAllText(file, sb.ToString(), new UTF8Encoding(true));
+                Debug.Log($"{Tag} 動く範囲に近い動かない部品 {nearBy.Count} 個を {file} に書きました");
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning($"{Tag} 動く範囲に近い動かない部品の一覧を書けませんでした：{ex.Message}");
+            }
+        }
+
+        /// <summary>動かない部分のリンク（読み込んだプレハブ全部）</summary>
         private Link frame;
 
         private static long Gcd(long a, long b)
@@ -1135,21 +1416,29 @@ namespace KMX.Interference
             {
                 Status = "動かない部分の形を作っています";
                 work.Restart();
-                var moving = parts.Where(p => !p.IsStatic).Select(p => { var b = p.Box; b.Expand(2f * Margin); return b; }).ToList();
+                var moving = parts.Where(p => !p.IsStatic).Select(p => { var b = p.Box; b.Expand(2f * Margin); return (box: b, link: p.Link); }).ToList();
                 var fm = frame.Body.localToWorldMatrix;
                 var near = new List<PartShapeBuilder.Item>();
+                var nearBy = new List<(PartShapeBuilder.Item item, HashSet<string> links)>();
                 foreach (var it in frameItems)
                 {
                     var wb = it.WorldBounds(fm);
-                    foreach (var b in moving)
+                    HashSet<string> hit = null;
+                    foreach (var (b, ml) in moving)
                     {
                         if (b.Intersects(wb))
                         {
-                            near.Add(it);
-                            break;
+                            hit ??= new HashSet<string>();
+                            hit.Add(ml.Name);
                         }
                     }
+                    if (hit != null)
+                    {
+                        near.Add(it);
+                        nearBy.Add((it, hit));
+                    }
                 }
+                WriteNearStaticCsv(nearBy);
                 computeMs += work.Elapsed.TotalMilliseconds;
                 var frameBuilder = new PartShapeBuilder
                 {

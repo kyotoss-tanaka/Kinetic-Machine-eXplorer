@@ -69,6 +69,10 @@ namespace KMX.Interference
         private Button cycleTab;
         private Button potentialTab;
         private TMP_Text csvLabel;
+        private Button stopPreviewButton;
+        private TMP_Text previewLabel;
+        /// <summary>表を作った時に見せていた行（変わったら選んだ行の色を付け直す）</summary>
+        private object shownPreviewKey;
         private bool collapsed;
         private float expandedHeight = 200f;
 
@@ -83,6 +87,11 @@ namespace KMX.Interference
         {
             if (!show)
             {
+                // 表を閉じたら、見せている姿勢もやめる
+                if ((InterferenceMonitor.Instance != null) && InterferenceMonitor.Instance.IsPreviewing)
+                {
+                    InterferenceMonitor.Instance.EndPreview();
+                }
                 if ((panel != null) && panel.gameObject.activeSelf)
                 {
                     KmxWindows.SavePosition(panel, WindowKey);
@@ -101,9 +110,25 @@ namespace KMX.Interference
             {
                 dirty = true;
             }
+            var key = (mon != null) ? mon.PreviewKey : null;
+            if (!Equals(key, shownPreviewKey))
+            {
+                dirty = true;
+            }
+            if (previewLabel != null)
+            {
+                var on = (mon != null) && mon.IsPreviewing;
+                stopPreviewButton.gameObject.SetActive(on);
+                previewLabel.gameObject.SetActive(on);
+                if (on)
+                {
+                    previewLabel.text = mon.PreviewText;
+                }
+            }
             if (dirty)
             {
                 shownVersion = version;
+                shownPreviewKey = key;
                 BuildRows();
                 dirty = false;
             }
@@ -221,13 +246,25 @@ namespace KMX.Interference
                 }
             });
             csvLabel = csvBtn.GetComponentInChildren<TMP_Text>(true);
+            stopPreviewButton = KmxUiStyle.AddButton(body, "BtnStopPreview", new Vector2(Pad + 618f, y), new Vector2(200f, ButtonHeight), "表示をやめて動かす", () =>
+            {
+                InterferenceMonitor.Instance?.EndPreview();
+            });
+            stopPreviewButton.gameObject.SetActive(false);
+            y -= ButtonHeight + 4f;
+            previewLabel = KmxUiStyle.AddText(body, "PreviewText", new Vector2(Pad, y), new Vector2(PanelWidth - Pad * 2f, RowHeight), "", TextAlignmentOptions.MidlineLeft);
+            previewLabel.fontSize = KmxUiStyle.SmallFontSize;
+            previewLabel.color = KmxUiStyle.ButtonActive;
+            previewLabel.textWrappingMode = TextWrappingModes.NoWrap;
+            previewLabel.overflowMode = TextOverflowModes.Ellipsis;
+            previewLabel.gameObject.SetActive(false);
 
             tableRoot = new GameObject("Table", typeof(RectTransform)).GetComponent<RectTransform>();
             tableRoot.SetParent(body, false);
             tableRoot.anchorMin = new Vector2(0f, 1f);
             tableRoot.anchorMax = new Vector2(0f, 1f);
             tableRoot.pivot = new Vector2(0f, 1f);
-            tableRoot.anchoredPosition = new Vector2(0f, y - ButtonHeight - 6f);
+            tableRoot.anchoredPosition = new Vector2(0f, y - RowHeight - 4f);
             tableRoot.sizeDelta = new Vector2(PanelWidth, 0f);
 
             KmxPanelLayout.Register(panel);
@@ -275,6 +312,8 @@ namespace KMX.Interference
             var cols = (tab == 0) ? CycleCols : PotentialCols;
             var rows = new List<string[]>();
             var colors = new List<Color>();
+            var keys = new List<object>();
+            var clicks = new List<System.Action>();
             string note;
             if ((mon == null) || !mon.HasResult)
             {
@@ -290,8 +329,15 @@ namespace KMX.Interference
                         s.FirstStart.ToString("0"), Mm(s.MinClearance), s.TimeOfMin.ToString("0"),
                     });
                     colors.Add(s.Kind == Severity.Interference ? new Color(1f, 0.45f, 0.45f) : new Color(1f, 0.75f, 0.3f));
+                    // 行の鍵（表を作り直しても同じ行とわかるように文字で）
+                    var k = $"C|{s.Kind}|{s.A.Name}|{s.B.Name}";
+                    var label = $"{s.A.Name} ↔ {s.B.Name}";
+                    var at = (long)Mathf.Round(s.TimeOfMin);
+                    keys.Add(k);
+                    clicks.Add(() => mon.PreviewTime(at, label, k));
                 }
-                note = $"1 周 {mon.CycleMs} ms を、時刻どおりに動かした結果です（余裕代 {mon.Setting.marginMm} mm 未満を警告）。同じユニットの組は 1 行にまとめ、部品の組はログと CSV にあります。";
+                note = $"1 周 {mon.CycleMs} ms を、時刻どおりに動かした結果です（余裕代 {mon.Setting.marginMm} mm 未満を警告）。同じユニットの組は 1 行にまとめ、部品の組はログと CSV にあります。"
+                    + "行を押すと、全体の時間を止めて「時刻 ms」（すき間が一番小さい時刻）の姿勢を表示します。もう一度押すか「表示をやめて動かす」で続きから動きます。";
             }
             else
             {
@@ -307,13 +353,18 @@ namespace KMX.Interference
                             Mm(p.MinClearance), p.HitInCycle ? "干渉" : p.WarnInCycle ? "警告" : "なし",
                         });
                         colors.Add(r.Kind == Severity.Interference ? new Color(1f, 0.45f, 0.45f) : new Color(1f, 0.75f, 0.3f));
+                        var pp = p;
+                        var rr = r;
+                        keys.Add(rr);
+                        clicks.Add(() => mon.PreviewRange(pp, rr, rr));
                     }
                 }
                 note = "各軸をストロークの端から端まで（1 周で通る位置の最小〜最大）動かし、2 つのユニットの位置を全部組み合わせて調べた結果です。"
                     + "A が「A が この範囲」にいる間に B が「B が この範囲」に入ると当たります（範囲は刻みの半分だけ広げた安全側。直動 5 mm・回転 2° ごと）。"
                     + "どちらか片方を範囲の外に保てば当たらないので、カムポジ・インターロックの範囲に使えます。B が（動かない）の行は、A がその範囲に入るだけで当たります。"
                     + "「1 周では なし」の組は、今のタイミングで避けている組です。位置は KMX の値（動作設定の位置）で、PLC の座標とずれる時はオフセットを足してください。"
-                    + "ロボットと、載っている先の軸どうしの組は含みません。";
+                    + "ロボットと、載っている先の軸どうしの組は含みません。"
+                    + "行を押すと、全体の時間を止めて、その組の 2 つの軸を「この範囲」の端から端まで行き来させます。もう一度押すか「表示をやめて動かす」で続きから動きます。";
             }
 
             var width = Width(cols);
@@ -337,10 +388,34 @@ namespace KMX.Interference
             for (var r = page * PageRows; r < Mathf.Min(rows.Count, (page + 1) * PageRows); r++)
             {
                 var row = NewRow("Row" + r, y, width, RowHeight);
-                if (r % 2 == 1)
+                var selected = (mon != null) && mon.IsPreviewing && Equals(mon.PreviewKey, keys[r]);
+                if (selected)
+                {
+                    KmxUiStyle.AddBand(row, "Selected", 0f, RowHeight, new Color(KmxUiStyle.ButtonActive.r, KmxUiStyle.ButtonActive.g, KmxUiStyle.ButtonActive.b, 0.35f));
+                }
+                else if (r % 2 == 1)
                 {
                     KmxUiStyle.AddBand(row, "Stripe", 0f, RowHeight, KmxUiStyle.RowStripe);
                 }
+                // 行を押すとその姿勢を見せる（もう一度押すとやめる）
+                var hit = row.gameObject.AddComponent<Image>();
+                hit.color = new Color(1f, 1f, 1f, 0f);
+                var rowBtn = row.gameObject.AddComponent<Button>();
+                rowBtn.transition = Selectable.Transition.None;
+                var click = clicks[r];
+                var rowKey = keys[r];
+                rowBtn.onClick.AddListener(() =>
+                {
+                    if ((mon != null) && mon.IsPreviewing && Equals(mon.PreviewKey, rowKey))
+                    {
+                        mon.EndPreview();
+                    }
+                    else
+                    {
+                        click();
+                    }
+                    dirty = true;
+                });
                 x = Pad;
                 for (var c = 0; c < cols.Length; c++)
                 {

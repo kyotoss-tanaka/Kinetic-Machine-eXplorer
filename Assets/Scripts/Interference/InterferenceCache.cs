@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -288,7 +288,7 @@ namespace KMX.Interference
             }
         }
 
-        /// <summary>このリンクたちを動かすのに当てる物（ロボットは最後）</summary>
+        /// <summary>このリンクたちを動かすのに当てる物（拡張機構は載っている軸の後、ロボットは最後）</summary>
         private List<Driver> DriversFor(IEnumerable<Link> ls)
         {
             var set = new HashSet<Driver>();
@@ -299,7 +299,7 @@ namespace KMX.Interference
                     set.UnionWith(deps);
                 }
             }
-            return drivers.Where(set.Contains).OrderBy(d => (d is RobotDriver) ? 1 : 0).ToList();
+            return drivers.Where(set.Contains).OrderBy(ApplyOrder).ToList();
         }
 
         /// <summary>一部の物だけ時刻 t の姿勢にする（ds はロボットが最後）</summary>
