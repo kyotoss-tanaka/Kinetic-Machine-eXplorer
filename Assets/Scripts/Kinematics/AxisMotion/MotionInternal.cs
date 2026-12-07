@@ -829,6 +829,47 @@ public class MotionInternal : AxisMotionBase
         return prevEndSpeed;
     }
 
+    private float armRadiusMm = -1f;
+
+    /// <summary>
+    /// 回転の軸の腕の長さ [mm]：回転の中心（動作オブジェクトの原点）から、この軸で回る部品（動作オブジェクトの下のメッシュ）の
+    /// 一番遠い所までの、回転軸からの距離（メッシュの箱の角で測る）。部品が無ければ 0
+    /// </summary>
+    private float ArmRadiusMm()
+    {
+        if (armRadiusMm >= 0f)
+        {
+            return armRadiusMm;
+        }
+        armRadiusMm = 0f;
+        if (moveObject == null)
+        {
+            return 0f;
+        }
+        var tr = moveObject.transform;
+        var axis = ((tr.parent != null) ? tr.parent.TransformDirection(moveDir) : moveDir).normalized;
+        var c = tr.position;
+        var r = 0f;
+        foreach (var mf in tr.GetComponentsInChildren<MeshFilter>(true))
+        {
+            var mesh = mf.sharedMesh;
+            if (mesh == null)
+            {
+                continue;
+            }
+            var m = mf.transform.localToWorldMatrix;
+            var b = mesh.bounds;
+            for (var i = 0; i < 8; i++)
+            {
+                var p = m.MultiplyPoint3x4(b.center + Vector3.Scale(b.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1)));
+                var d = p - c;
+                r = Mathf.Max(r, (d - Vector3.Dot(d, axis) * axis).magnitude);
+            }
+        }
+        armRadiusMm = r * Thousand;
+        return armRadiusMm;
+    }
+
     /// <summary>
     /// 作った位置を見た目に仮に当てる（計算のため。終わったら RestorePose で戻す）
     /// </summary>
@@ -989,9 +1030,30 @@ public class MotionInternal : AxisMotionBase
                 // 加速度設定
                 if (isRotate)
                 {
-                    // ★回転時は加速度は現状無効
-                    action.aclVal = 0;
-                    action.dclVal = 0;
+                    // 回転の軸の加速度（G）は、腕の先の加速度とみなす（田中さん 12/7）。
+                    // 角加速度 [°/s²] = G × 9800 mm/s² ÷ 腕の長さ [mm] × 180/π（腕の長さ＝回転の中心から、この軸で回る部品の一番遠い所まで）
+                    var armMm = ArmRadiusMm();
+                    if (armMm > 1f)
+                    {
+                        var toDeg = Mathf.Rad2Deg / armMm;
+                        action.aclVal = action.acl * 9800 * toDeg;
+                        action.dclVal = action.dcl * 9800 * toDeg;
+                        if ((action.acl > 0) || (action.dcl > 0))
+                        {
+                            UnityEngine.Debug.Log($"[動作] {unitSetting.name}「{action.startName}→{action.endName}」: 回転の加速度 {action.acl}G・減速度 {action.dcl}G を腕の先（回転の中心から {armMm:0} mm）の加速度とみなし、" +
+                                $"角加速度 {action.aclVal:0}°/s²・角減速度 {action.dclVal:0}°/s² で動かします");
+                        }
+                    }
+                    else
+                    {
+                        // 腕の長さが取れない（回る部品が無い）時は、今までどおり加減速なし
+                        action.aclVal = 0;
+                        action.dclVal = 0;
+                        if ((action.acl > 0) || (action.dcl > 0))
+                        {
+                            UnityEngine.Debug.LogWarning($"[動作] {unitSetting.name}: 回転の腕の長さが取れないので、加速度 {action.acl}G を使わず加減速なしで動かします");
+                        }
+                    }
                 }
                 else
                 {
@@ -1011,7 +1073,7 @@ public class MotionInternal : AxisMotionBase
                 if ((invAcl == 0f) && (invDcl == 0f))
                 {
                     // 加減速なし：全体を一定速度（ストローク÷時間）で動かす。
-                    // ★回転は上で加速度を無効化(aclVal=dclVal=0)しているため必ずここを通る。
+                    // ★回転で腕の長さが取れない時は上で加速度を 0 にしているので、ここを通る。
                     //   以前は !isRotate で除外しており、その場合 a=0 の二次方程式で velocity=NaN となって
                     //   aclTime/dclTime=NaN → CreateCurve が全区間ストローク値（終端else）になり、
                     //   回転軸（および回転が主軸の拡張機構）が開始→終了へ一気に飛んで途中波形が出なかった。
