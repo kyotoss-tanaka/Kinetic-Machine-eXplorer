@@ -94,6 +94,8 @@ public class KssBaseScript : BaseBehaviour
         public float max = float.PositiveInfinity;
         /// <summary>整数の値か</summary>
         public bool integer;
+        /// <summary>行の下に出す説明（可動範囲・動作設定の位置など。無ければ null）</summary>
+        public string note;
     }
 
     /// <summary>

@@ -37,6 +37,33 @@ public static class AppSettings
     private static bool useHistory;
     private static bool historyLoaded;
 
+    private const string KeyEstimatedStroke = "kmx.setting.useEstimatedStroke";
+
+    /// <summary>
+    /// 推定の可動範囲を使う（KMXTool で可動範囲を入れていないユニットは、CAD から推定した範囲を使う。
+    /// 往復のゴーストと干渉チェックの動作範囲に効く）。既定は ON
+    /// </summary>
+    public static bool UseEstimatedStroke
+    {
+        get
+        {
+            if (!estimatedStrokeLoaded)
+            {
+                useEstimatedStroke = Get(KeyEstimatedStroke, true);
+                estimatedStrokeLoaded = true;
+            }
+            return useEstimatedStroke;
+        }
+        set
+        {
+            useEstimatedStroke = value;
+            estimatedStrokeLoaded = true;
+            Set(KeyEstimatedStroke, value);
+        }
+    }
+    private static bool useEstimatedStroke;
+    private static bool estimatedStrokeLoaded;
+
     /// <summary>
     /// 輪郭線の表示（既定は Prefab と同じ ON）
     /// </summary>
@@ -170,6 +197,7 @@ public static class AppSettings
     private static void ApplySaved()
     {
         historyLoaded = false;
+        estimatedStrokeLoaded = false;
         GlobalScript.isLiens = UseLines;
         Physics.simulationMode = UsePhysics ? SimulationMode.FixedUpdate : SimulationMode.Script;
         GlobalScript.isCollision = UseCollision;

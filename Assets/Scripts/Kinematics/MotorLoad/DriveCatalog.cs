@@ -545,6 +545,43 @@ public static class DriveCatalog
     }
 
     /// <summary>
+    /// SMC のシリンダ・スライドテーブル（型式の「-」の後がストローク mm）。
+    /// CDQ2B12-20DM・CDJ2B16-50・CDG1BN20-75Z・CDUJB20-5D・MGPL12-50Z・MXS8L-50・MXQ12B-30Z・CY3B25-300 など
+    /// </summary>
+    private static readonly Regex LinearStrokeCode = new(
+        @"^(?:CD?Q2|CD?J2|CD?G1|CD?M2|CD?U[JK]?|CD?85|CD?A2|CD?S1|CY[13]|MY1|MGP|MGJ|MGQ|MGG|MGC|MX[SQHUJPWYZ])[A-Z]*\d+[A-Z]*-(\d+(?:\.\d+)?)",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// SMC のロータリアクチュエータ（型式の「-」の後が回転角 °）。CDRBT40-90・CDRB1BW50-180S・CDRQ2BS20-90・CDRA1BS50-90 など
+    /// </summary>
+    private static readonly Regex RotaryAngleCode = new(
+        @"^(?:CD?RB[A-Z0-9]*?|CD?RQ2|CD?RA1)[A-Z]*\d+[A-Z]*-(\d+)",
+        RegexOptions.Compiled);
+
+    /// <summary>
+    /// エア機器の型式から、動ける長さ（直動のストローク mm）か回転角（°）を読む。読めなければ false
+    /// （エアチャックなど、型式に動ける長さの無い物も false）
+    /// </summary>
+    public static bool CylinderStroke(string code, out float value, out bool rotary)
+    {
+        value = 0f;
+        var c = Normalize(code);
+        var m = RotaryAngleCode.Match(c);
+        rotary = m.Success;
+        if (!m.Success)
+        {
+            m = LinearStrokeCode.Match(c);
+        }
+        if (!m.Success)
+        {
+            return false;
+        }
+        value = float.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        return value > 0f;
+    }
+
+    /// <summary>
     /// 型式を比べやすい形に（全角を半角に・大文字・空白なし）
     /// </summary>
     public static string Normalize(string code)

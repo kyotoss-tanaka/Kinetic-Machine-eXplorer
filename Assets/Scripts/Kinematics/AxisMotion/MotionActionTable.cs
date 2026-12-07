@@ -111,7 +111,7 @@ public class MotionActionTable : AxisMotionBase
     private decimal ShowToValue(float p) => (decimal)(p / (isRotate ? 1f : 1000f) * (rate == 0 ? 1000f : rate));
 
     /// <summary>
-    /// マニュアルで動かせる軸（位置。直動 mm・回転 °）。範囲はテーブルの位置の最小〜最大。
+    /// マニュアルで動かせる軸（位置。直動 mm・回転 °）。範囲は、直動はテーブルの位置の最小〜最大、回転は ±180°。
     /// KMXTool で可動範囲を入れていれば、その範囲（テーブルの位置と同じ基準）
     /// </summary>
     public override List<ManualAxis> GetManualAxes()
@@ -127,17 +127,34 @@ public class MotionActionTable : AxisMotionBase
                 hi = Mathf.Max(hi, p);
             }
         }
+        var u = isRotate ? "°" : "mm";
+        var table = (hi >= lo) ? $"テーブルの位置：{lo:0.#}〜{hi:0.#}{u}" : "";
+        string note;
         var s = unitSetting?.actionSetting;
         if ((s != null) && s.useStroke && (s.strokeMax > s.strokeMin))
         {
+            // 可動範囲の中だけ
             lo = s.strokeMin;
             hi = s.strokeMax;
+            note = $"可動範囲 {lo:0.#}〜{hi:0.#}{u} の中で動かせます（KMXTool で入れた値）";
+        }
+        else if (isRotate)
+        {
+            // 可動範囲が無い回転は、角度を確かめられるように ±180°（テーブルの位置がそれより外なら、そこまで）
+            lo = (hi >= lo) ? Mathf.Min(-180f, lo) : -180f;
+            hi = Mathf.Max(180f, hi);
+            note = $"可動範囲が無いので {lo:0.#}〜{hi:0.#}{u} で動かせます";
+        }
+        else
+        {
+            note = $"可動範囲が無いので、テーブルの範囲で動かせます";
         }
         if (!(hi > lo))
         {
             lo = float.NegativeInfinity;
             hi = float.PositiveInfinity;
         }
+        note = string.IsNullOrEmpty(table) ? note : $"{note}\n{table}";
         return new List<ManualAxis>
         {
             new ManualAxis
@@ -149,6 +166,7 @@ public class MotionActionTable : AxisMotionBase
                 dragStep = isRotate ? 0.5f : 1f,
                 min = lo,
                 max = hi,
+                note = note,
             },
         };
     }

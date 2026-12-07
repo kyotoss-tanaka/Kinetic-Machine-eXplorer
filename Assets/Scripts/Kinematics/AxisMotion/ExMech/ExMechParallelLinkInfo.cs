@@ -260,6 +260,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
     /// </summary>
     public override void RenewPos()
     {
+        solveOk = true;
         // 必須モデルが欠けている設定では axisInfos[i].root 参照で NRE になるためスキップ（設定不備）
         if (!RequiredModelsReady)
         {
@@ -301,6 +302,10 @@ public class ExMechParallelLinkInfo : ExMechInfo
                 var a = (d * d + linkR * linkR - rodLen * rodLen) / (2f * d);
                 var h2 = linkR * linkR - a * a;
                 var h = h2 > 0f ? Mathf.Sqrt(h2) : 0f;   // 交点なし（リンク伸び切り）は直線状とみなす
+                if (h2 < -1e-7f)
+                {
+                    solveOk = false;
+                }
                 var basePnt = p2 * (a / d);
                 var perp = new Vector2(-p2.y, p2.x) / d;
                 var j1 = basePnt + perp * h;
@@ -424,6 +429,10 @@ public class ExMechParallelLinkInfo : ExMechInfo
         var k = (d * d + radius * radius - rodIn * rodIn) / (2f * d);
         var h2 = radius * radius - k * k;
         var h = h2 > 0f ? Mathf.Sqrt(h2) : 0f;   // 交点なし（伸び切り）は直線状とみなす
+        if (h2 < -1e-7f)
+        {
+            solveOk = false;
+        }
         var basePnt = a2 * (k / d);
         var perp = new Vector2(-a2.y, a2.x) / d;
         var j1 = basePnt + perp * h;

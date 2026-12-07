@@ -573,10 +573,8 @@ namespace KMX.Interference
                 var d = hi - lo;
                 Comp = (d.x >= d.y && d.x >= d.z) ? 0 : (d.y >= d.z) ? 1 : 2;
                 SetRange(Pos);
-                if (!ModeChange)
-                {
-                    UseStroke(Motion);
-                }
+                // 可動範囲（モード変更は出力側の、機構が解ける範囲）
+                UseStroke(Motion);
             }
 
             public override float ValueAt(long t) => Pos[(int)(t % Cycle)][Comp];

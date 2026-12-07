@@ -1,6 +1,7 @@
 ﻿using Parameters;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using TMPro;
 using UnityEngine;
 using UnityEngine.EventSystems;
@@ -220,6 +221,18 @@ public class UnitManualPanel : MonoBehaviour
             {
                 rows.Add(MakeRow(axes[i], i, y));
                 y -= RowHeight;
+            }
+            // 軸の説明（可動範囲・動作設定の位置など）
+            var notes = string.Join("\n", axes.Where(a => !string.IsNullOrEmpty(a.note)).Select(a => a.note));
+            if (notes.Length > 0)
+            {
+                var lbl = MakeLabel(body, "AxisNote", notes, (int)KmxUiStyle.SmallFontSize, new Vector2(8f, y), Width - 16f, 24f);
+                lbl.raycastTarget = false;
+                lbl.textWrappingMode = TextWrappingModes.Normal;
+                var h = lbl.GetPreferredValues(notes, Width - 16f, 0f).y;
+                lbl.rectTransform.sizeDelta = new Vector2(Width - 16f, h);
+                rowObjects.Add(lbl.gameObject);
+                y -= h + 4f;
             }
         }
         expandedHeight = -y + 8f;

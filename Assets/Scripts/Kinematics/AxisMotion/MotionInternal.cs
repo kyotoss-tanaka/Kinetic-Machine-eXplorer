@@ -838,7 +838,20 @@ public class MotionInternal : AxisMotionBase
         var s = unitSetting?.actionSetting;
         comp = Mathf.Clamp(s?.axis ?? 0, 0, 2);
         min = max = 0f;
-        if ((s == null) || !s.useStroke || exModeChange)
+        StrokeSource = null;
+        StrokeWarning = null;
+        if (s == null)
+        {
+            return false;
+        }
+        float lo, hi;
+        if (s.useStroke && !exModeChange)
+        {
+            lo = s.strokeMin;
+            hi = s.strokeMax;
+            StrokeSource = "KMXTool で入れた値";
+        }
+        else if (!AppSettings.UseEstimatedStroke || !TryEstimatedStroke(s, out lo, out hi))
         {
             return false;
         }
@@ -847,14 +860,212 @@ public class MotionInternal : AxisMotionBase
         var offset = (first != null) ? first.offset : s.offset;
         float Conv(float v)
         {
+            if (exModeChange)
+            {
+                // モード変更の値は出力側（向きとオフセットは拡張機構が持つ。動作設定の位置 ÷ 1000）
+                return v / Thousand;
+            }
             var x = v * dir + offset;
             return isRotate ? x : x / Thousand;
         }
-        var a = Conv(s.strokeMin);
-        var b = Conv(s.strokeMax);
+        var a = Conv(lo);
+        var b = Conv(hi);
         min = Mathf.Min(a, b);
         max = Mathf.Max(a, b);
         return max > min;
+    }
+
+    /// <summary>可動範囲をどこから出したか（KMXTool の値・CAD のシリンダの型式から推定。無ければ null）。TryStrokeRange の後に読む</summary>
+    public string StrokeSource { get; private set; }
+
+    /// <summary>推定した可動範囲と動作設定が合わない時の知らせ（シリンダのストロークと位置の幅が違うなど。無ければ null）。TryStrokeRange の後に読む</summary>
+    public string StrokeWarning { get; private set; }
+
+    /// <summary>
+    /// KMXTool で可動範囲を入れていない時、CAD から可動範囲を推定して、タイムチャートの位置と同じ基準の範囲にする。
+    /// - シリンダ・ロータリアクチュエータ：端から端まで動くので、型式のストローク（回転角）と位置の幅は一致しているはず。
+    ///   一致すればその範囲、一致しなければ使わずに StrokeWarning で知らせる（図面・設定の確かめ）
+    /// - モータの直動：LM ガイドのレールとブロック（無ければベルトのプーリ）の端（StrokeEstimator.GuideOf）
+    /// </summary>
+    private bool TryEstimatedStroke(UnitActionSetting s, out float lo, out float hi)
+    {
+        lo = hi = 0f;
+        StrokeWarning = null;
+        if ((s.actions == null) || (s.actions.Count == 0))
+        {
+            return false;
+        }
+        var pmin = float.PositiveInfinity;
+        var pmax = float.NegativeInfinity;
+        foreach (var d in s.actions)
+        {
+            pmin = Mathf.Min(pmin, d.target);
+            pmax = Mathf.Max(pmax, d.target);
+        }
+        var span = pmax - pmin;
+        if (exModeChange)
+        {
+            // 拡張機構のモード変更：値は出力側なので、機構が解ける範囲だけ
+            return TryExMechStroke(s, pmin, pmax, out lo, out hi);
+        }
+        var est = StrokeEstimator.CylinderOf(unitSetting);
+        if (est != null)
+        {
+            if (est.rotary != isRotate)
+            {
+                return false;
+            }
+            var tol = isRotate ? 1f : 0.5f;
+            if (Mathf.Abs(span - est.value) > tol)
+            {
+                var u = isRotate ? "°" : " mm";
+                StrokeWarning = $"{est.code} の{(est.rotary ? "回転角" : "ストローク")} {est.value:0.#}{u} と、タイムチャートの位置の幅 {span:0.#}{u}（{pmin:0.#}〜{pmax:0.#}）が合いません。シリンダは端から端まで動くので、位置かシリンダを確かめてください";
+                if (!strokeMismatchLogged)
+                {
+                    strokeMismatchLogged = true;
+                    UnityEngine.Debug.LogWarning($"可動範囲の推定（{unitSetting.name}）：{StrokeWarning}");
+                }
+                return false;
+            }
+            lo = pmin;
+            hi = pmax;
+            StrokeSource = $"推定：{est.note}。タイムチャートの位置と一致";
+            return true;
+        }
+        // 拡張機構：主軸を動かして、機構が解ける（リンクが届く）範囲
+        if ((exScript != null) && TryExMechStroke(s, pmin, pmax, out lo, out hi))
+        {
+            return true;
+        }
+        if (!string.IsNullOrEmpty(StrokeWarning))
+        {
+            return false;
+        }
+        // モータの直動：LM ガイド・プーリの端（今の姿勢で測った、今の位置からの前後の余裕）
+        if (isRotate || (moveObject == null) || (moveDir.sqrMagnitude < 1e-12f))
+        {
+            return false;
+        }
+        var guide = StrokeEstimator.GuideOf(unitSetting, moveObject.transform, moveDir);
+        if (guide == null)
+        {
+            return false;
+        }
+        var first = s.actions[0];
+        var dir = (first.dir == 0) ? 1 : first.dir;
+        // 位置（ローカルの m）→ テーブルの値：x[m] = (v × dir ＋ offset) / 1000
+        float ToTable(float x) => (x * Thousand - first.offset) / dir;
+        var a = ToTable(guide.minPos);
+        var b = ToTable(guide.maxPos);
+        lo = Mathf.Min(a, b);
+        hi = Mathf.Max(a, b);
+        StrokeSource = $"推定：{guide.note}";
+        if ((pmin < lo - 0.5f) || (pmax > hi + 0.5f))
+        {
+            StrokeWarning = $"タイムチャートの位置（{pmin:0.#}〜{pmax:0.#} mm）が、推定した可動範囲（{lo:0.#}〜{hi:0.#} mm）の外に出ています";
+        }
+        return hi > lo;
+    }
+
+    private bool strokeMismatchLogged;
+
+    /// <summary>拡張機構の推定（1 回だけ。機構を刻んで動かすので重い）</summary>
+    private bool exMechEstimated;
+    private StrokeEstimator.ExMechResult exMechRange;
+
+    private static readonly string[] ExMechNames = { "スライダクランク", "ゼネバ", "レバー", "平行リンク", "揺動" };
+
+    /// <summary>
+    /// 拡張機構の可動範囲：主軸（モード変更なら出力）を動かして機構を解き、解ける（リンク・ロッドが届く）範囲を、
+    /// 動作設定の位置と同じ値（直動 mm・回転 °）で返す。
+    /// 全周回れる回転・端が見つからない時は false（StrokeSource に知らせを入れる）。
+    /// タイムチャートの位置で解けない時は false で StrokeWarning
+    /// </summary>
+    private bool TryExMechStroke(UnitActionSetting s, float pmin, float pmax, out float lo, out float hi)
+    {
+        lo = hi = 0f;
+        var ex = exScript;
+        if ((ex == null) || (ex.MechInfo == null) || (s.actions == null) || (s.actions.Count == 0))
+        {
+            return false;
+        }
+        // 値の表し方：モード変更は出力側（主軸が回転なら直動、直動なら回転）
+        var rotary = exModeChange ? !isRotate : isRotate;
+        var name = ((ex.MechType >= 0) && (ex.MechType < ExMechNames.Length)) ? ExMechNames[ex.MechType] : "拡張機構";
+        if (!exMechEstimated)
+        {
+            exMechEstimated = true;
+            var first = s.actions[0];
+            var dir = (first.dir == 0) ? 1 : first.dir;
+            Func<float, bool> apply;
+            var start = float.NaN;
+            if (exModeChange)
+            {
+                apply = v =>
+                {
+                    ex.SetExTarget(moveDir * (v / Thousand));
+                    ex.RenewNow();
+                    return ex.MechInfo.solveOk;
+                };
+            }
+            else
+            {
+                apply = v =>
+                {
+                    ex.WriteMainValue(v * dir + first.offset);
+                    ex.RenewNow();
+                    return ex.MechInfo.solveOk;
+                };
+                start = (ex.ReadMainValue() - first.offset) / dir;
+                if (rotary)
+                {
+                    // 読み返しは -180〜180 なので、タイムチャートの範囲に近い同じ角度にする
+                    start = pmin + Mathf.DeltaAngle(pmin, start);
+                }
+            }
+            var roots = new List<Transform>();
+            if (unitSetting.unitObject != null)
+            {
+                roots.Add(unitSetting.unitObject.transform);
+            }
+            if (moveObject != null)
+            {
+                roots.Add(moveObject.transform);
+            }
+            var step = rotary ? 1f : 0.5f;
+            var reach = rotary ? 360f : Mathf.Max(1000f, 5f * (pmax - pmin));
+            try
+            {
+                exMechRange = StrokeEstimator.ExMechRange(ex, apply, start, pmin, pmax, step, reach, roots);
+            }
+            catch (Exception e)
+            {
+                UnityEngine.Debug.LogWarning($"拡張機構の可動範囲の推定（{unitSetting.name}）：{e.Message}");
+                exMechRange = null;
+            }
+        }
+        var r = exMechRange;
+        if (r == null)
+        {
+            return false;
+        }
+        var u = rotary ? "°" : " mm";
+        if (r.chartFailed)
+        {
+            StrokeWarning = $"タイムチャートの位置 {r.chartFailAt:0.#}{u} で{name}機構が解けません（リンク・ロッドが届かない）。位置か機構の寸法を確かめてください";
+            return false;
+        }
+        if (!r.loLimited && !r.hiLimited)
+        {
+            StrokeSource = (rotary && !exModeChange) ? $"推定：{name}機構は全周回れる（端なし）" : $"推定：{name}機構は探した範囲で端なし";
+            return false;
+        }
+        // 端の見つからない側はタイムチャートの端まで
+        lo = r.loLimited ? r.lo : pmin;
+        hi = r.hiLimited ? r.hi : pmax;
+        var side = (r.loLimited && r.hiLimited) ? "" : (r.loLimited ? "（上側は端なし。タイムチャートの端まで）" : "（下側は端なし。タイムチャートの端まで）");
+        StrokeSource = $"推定：{name}機構が解ける（リンク・ロッドが届く）範囲 {lo:0.#}〜{hi:0.#}{u}{side}";
+        return hi > lo;
     }
 
     private float armRadiusMm = -1f;
@@ -924,6 +1135,136 @@ public class MotionInternal : AxisMotionBase
     public void RestorePose()
     {
         PoseAt(appliedPosition);
+    }
+
+    /// <summary>
+    /// マニュアルで入れた位置（動作設定の位置と同じ表し方：直動 mm・回転 °。NaN＝入れていない＝タイムチャートの位置）
+    /// </summary>
+    private float manualPos = float.NaN;
+
+    /// <summary>動作設定の位置 → 見た目の位置（innerPosition と同じ表し方）</summary>
+    private Vector3 ManualToPosition(float v)
+    {
+        if (exModeChange)
+        {
+            return moveDir * (v / Thousand);
+        }
+        var first = FirstAction();
+        var x = v * ((first == null || first.dir == 0) ? 1 : first.dir) + (first?.offset ?? 0f);
+        return moveDir * (isRotate ? x : x / Thousand);
+    }
+
+    /// <summary>見た目の位置 → 動作設定の位置</summary>
+    private float PositionToManual(Vector3 p)
+    {
+        var c = Vector3.Dot(p, moveDir);
+        if (exModeChange)
+        {
+            return c * Thousand;
+        }
+        if (isRotate)
+        {
+            c = Mathf.DeltaAngle(0f, c);
+        }
+        else
+        {
+            c *= Thousand;
+        }
+        var first = FirstAction();
+        var v = (c - (first?.offset ?? 0f)) / ((first == null || first.dir == 0) ? 1 : first.dir);
+        return isRotate ? Mathf.DeltaAngle(0f, v) : v;
+    }
+
+    private UnitAction FirstAction()
+    {
+        var a = unitSetting?.actionSetting?.actions;
+        return (a != null) && (a.Count > 0) ? a[0] : null;
+    }
+
+    /// <summary>
+    /// マニュアルで動かせる軸（位置。動作設定の位置と同じ値：直動 mm・回転 °）。
+    /// 可動範囲（シリンダの型式・KMXTool の値・LM ガイド・拡張機構）があればその範囲の中だけ。
+    /// 無ければ、回転は ±180°（角度を確かめられるように）、直動はタイムチャートの範囲。
+    /// 回り続ける軸・バケットは対応しない（null）
+    /// </summary>
+    public override List<ManualAxis> GetManualAxes()
+    {
+        var s = unitSetting?.actionSetting;
+        if ((s == null) || (s.actions == null) || (s.actions.Count == 0) || (moveObject == null) || isLoopAxis || isBacket || isBacketLogic)
+        {
+            return null;
+        }
+        // 値の表し方：モード変更は出力側（主軸が回転なら直動、直動なら回転）
+        var rotary = exModeChange ? !isRotate : isRotate;
+        var u = rotary ? "°" : "mm";
+        var pmin = float.PositiveInfinity;
+        var pmax = float.NegativeInfinity;
+        var names = new List<string>();
+        var seen = new HashSet<float>();
+        foreach (var d in s.actions)
+        {
+            pmin = Mathf.Min(pmin, d.target);
+            pmax = Mathf.Max(pmax, d.target);
+            if (seen.Add(d.target))
+            {
+                names.Add($"{(string.IsNullOrEmpty(d.endName) ? "" : d.endName + " ")}{d.target:0.#}{u}");
+            }
+        }
+        float lo, hi;
+        string range;
+        if (TryStrokeRange(out _, out var a, out var b))
+        {
+            // 可動範囲（見た目の位置）→ 動作設定の位置（TryStrokeRange の換算の逆。角度は -180〜180 に直さない）
+            float Back(float x)
+            {
+                if (exModeChange)
+                {
+                    return x * Thousand;
+                }
+                var f = FirstAction();
+                var dir = (f == null || f.dir == 0) ? 1 : f.dir;
+                return ((isRotate ? x : x * Thousand) - (f?.offset ?? 0f)) / dir;
+            }
+            var va = Back(a);
+            var vb = Back(b);
+            lo = Mathf.Min(va, vb);
+            hi = Mathf.Max(va, vb);
+            range = $"可動範囲 {lo:0.#}〜{hi:0.#}{u} の中で動かせます（{StrokeSource}）";
+        }
+        else if (rotary)
+        {
+            lo = Mathf.Min(-180f, pmin);
+            hi = Mathf.Max(180f, pmax);
+            range = $"可動範囲が無いので {lo:0.#}〜{hi:0.#}{u} で動かせます"
+                + (string.IsNullOrEmpty(StrokeSource) ? "" : $"（{StrokeSource}）");
+        }
+        else
+        {
+            lo = pmin;
+            hi = pmax;
+            range = $"可動範囲が無いので、タイムチャートの範囲 {lo:0.#}〜{hi:0.#}{u} で動かせます";
+        }
+        if (!(hi > lo))
+        {
+            lo = float.NegativeInfinity;
+            hi = float.PositiveInfinity;
+        }
+        var note = $"{range}\nタイムチャートの位置：{string.Join("・", names)}"
+            + (string.IsNullOrEmpty(StrokeWarning) ? "" : $"\n注意：{StrokeWarning}");
+        return new List<ManualAxis>
+        {
+            new ManualAxis
+            {
+                name = "位置",
+                unit = u,
+                get = () => float.IsNaN(manualPos) ? PositionToManual(appliedPosition) : manualPos,
+                set = v => manualPos = v,
+                dragStep = rotary ? 0.5f : 1f,
+                min = lo,
+                max = hi,
+                note = note,
+            },
+        };
     }
     #endregion
 
@@ -1333,6 +1674,16 @@ public class MotionInternal : AxisMotionBase
             pos = tickPos;
             position = innerPosition;
             TrackFrameGap(now);
+        }
+        if (!isManual)
+        {
+            // マニュアルをやめたら、入れた位置は忘れる（タイムチャートの位置へ戻る。次にマニュアルにした時は今の位置から）
+            manualPos = float.NaN;
+        }
+        else if (!float.IsNaN(manualPos) && !isBacket)
+        {
+            // マニュアルで入れた位置（タイムチャートの判定・IO はそのまま進む。見た目だけ入れた位置にする）
+            position = ManualToPosition(manualPos);
         }
 
         // 見た目への反映

@@ -18,6 +18,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
     private Toggle useLiensToggle;
     private Toggle usePhysicsToggle;
     private Toggle useHistoryToggle;
+    private Toggle useEstimatedStrokeToggle;
     private List<float> times = new();
     private List<float> fpss = new();
     private float fpsRefreshTimer;   // FPS表示の更新間引き用
@@ -54,6 +55,8 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         AddEmuSyncRow();
         // 共有の時計の番号の行を時間合わせの下に足す
         AddEmuClockRow();
+        // 推定の可動範囲のチェックを時計の番号の下に足す
+        AddEstimatedStrokeToggle();
         // 干渉チェック（Use Collision Detection）・モータの負荷・HMX の書き出しは Analysis のパネル（CanvasMenuAnalysisScript）
 
         base.Awake();
@@ -73,6 +76,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         useLiensToggle = GetComponentsInChildren<Toggle>().ToList().Find(d => d.name == "UseLinesToggle");
         usePhysicsToggle = GetComponentsInChildren<Toggle>().ToList().Find(d => d.name == "UsePhysicsToggle");
         useHistoryToggle = GetComponentsInChildren<Toggle>().ToList().Find(d => d.name == "UseHistoryToggle");
+        useEstimatedStrokeToggle = GetComponentsInChildren<Toggle>().ToList().Find(d => d.name == "UseEstimatedStrokeToggle");
 
         // 保存してある値でチェックを始める（Prefab の初期値ではなく前回の値。値そのものは起動時に AppSettings が反映済み）
         useLiensToggle.SetIsOnWithoutNotify(AppSettings.UseLines);
@@ -80,6 +84,10 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         if (useHistoryToggle != null)
         {
             useHistoryToggle.SetIsOnWithoutNotify(AppSettings.UseHistory);
+        }
+        if (useEstimatedStrokeToggle != null)
+        {
+            useEstimatedStrokeToggle.SetIsOnWithoutNotify(AppSettings.UseEstimatedStroke);
         }
     }
 
@@ -219,6 +227,47 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
     }
 
     /// <summary>
+    /// 推定の可動範囲のチェックを足す（履歴のチェックを複製して、時計の番号の行の下に置く）。
+    /// ON の時、KMXTool で可動範囲を入れていないユニットは CAD から推定した範囲を使う
+    /// </summary>
+    private void AddEstimatedStrokeToggle()
+    {
+        var src = GetComponentsInChildren<Toggle>(true).FirstOrDefault(d => d.name == "UseHistoryToggle");
+        if ((src == null) || (emuClockButton == null))
+        {
+            return;
+        }
+        var srcRt = (RectTransform)src.transform;
+        var clone = Instantiate(src.gameObject, srcRt.parent);
+        clone.name = "UseEstimatedStrokeToggle";
+        var rowHeight = srcRt.sizeDelta.y;
+        var below = (RectTransform)emuClockButton.transform;
+        var rt = (RectTransform)clone.transform;
+        rt.anchoredPosition = new Vector2(srcRt.anchoredPosition.x, below.anchoredPosition.y + 3f - (below.sizeDelta.y + 6f));
+        clone.GetComponent<Toggle>().onValueChanged.RemoveAllListeners();
+        const string label = "Use Estimated Stroke (CAD)";
+        var legacy = clone.GetComponentInChildren<UnityEngine.UI.Text>(true);
+        if (legacy != null)
+        {
+            legacy.text = label;
+        }
+        else
+        {
+            var tmp = clone.GetComponentInChildren<TMP_Text>(true);
+            if (tmp != null)
+            {
+                tmp.text = label;
+            }
+        }
+        var contents = srcRt.parent as RectTransform;
+        if (contents != null)
+        {
+            contents.sizeDelta += new Vector2(0f, rowHeight);
+        }
+        ((RectTransform)transform).sizeDelta += new Vector2(0f, rowHeight);
+    }
+
+    /// <summary>
     /// 時計の番号のボタンの文字（Auto は今の番号を括弧で。例「Auto (#1)」「#2」）
     /// </summary>
     private static string EmuClockLabel()
@@ -303,6 +352,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         useLiensToggle.onValueChanged.AddListener(useLiensToggle_onValueChanged);
         usePhysicsToggle.onValueChanged.AddListener(usePhysicsToggle_onValueChanged);
         useHistoryToggle?.onValueChanged.AddListener(useHistoryToggle_onValueChanged);
+        useEstimatedStrokeToggle?.onValueChanged.AddListener(v => AppSettings.UseEstimatedStroke = v);
     }
 
     /// <summary>
@@ -314,6 +364,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         useLiensToggle.onValueChanged.RemoveAllListeners();
         usePhysicsToggle.onValueChanged.RemoveAllListeners();
         useHistoryToggle?.onValueChanged.RemoveAllListeners();
+        useEstimatedStrokeToggle?.onValueChanged.RemoveAllListeners();
     }
     #endregion 初期化処理
 

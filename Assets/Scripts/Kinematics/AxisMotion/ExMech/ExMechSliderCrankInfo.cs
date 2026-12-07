@@ -198,6 +198,7 @@ public class SliderCrankInfo : ExMechInfo
     /// </summary>
     public override void RenewPos()
     {
+        solveOk = true;
         if (exModeChange)
         {
             // スライダ位置計算
@@ -211,6 +212,7 @@ public class SliderCrankInfo : ExMechInfo
             sliderAxis.root.position = calcSpace.transform.TransformPoint(sliderOffset + move);
             // 逆解
             var result = InverseKinematics(new Vector3(initSliderZeroX + m, yOffset, 0));
+            solveOk = result.valid;
             if (result.valid)
             {
                 var th = result.theta[0] > result.theta[1] ? result.theta[0] : result.theta[1];
@@ -223,6 +225,8 @@ public class SliderCrankInfo : ExMechInfo
         {
             // 2次元で計算
             var y = pntAGuidePos.y - yOffset;
+            // コンロッドがガイドに届かない（|y| > コンロッド長）と解が無い
+            solveOk = Mathf.Abs(y) <= armM * (1f + 1e-5f);
             var x = MathF.Sqrt(armM * armM - y * y);
             pntBGuidePos = new Vector2(pntAGuidePos.x + x, yOffset);
             // スライダの位置

@@ -374,7 +374,10 @@ public static class UnitRangeSweep
         // ゴーストは、可動範囲の端（赤）と、タイムチャートの範囲の端（ROS のゴーストと同じ水色）
         var sComp = 0;
         float sMin = 0f, sMax = 0f;
-        var hasStroke = !modeChange && mi.TryStrokeRange(out sComp, out sMin, out sMax);
+        var hasStroke = mi.TryStrokeRange(out sComp, out sMin, out sMax);
+        // 可動範囲が無くても、推定の知らせ（全周回れる・解けない所がある など）は出す
+        var strokeSource = mi.StrokeSource;
+        var strokeWarning = mi.StrokeWarning;
         if (hasStroke)
         {
             comp = sComp;
@@ -386,8 +389,17 @@ public static class UnitRangeSweep
             ghostMarks.Add((1f, StrokeHiColor));
             if (tcMax - tcMin > 1e-6f)
             {
-                ghostMarks.Add((Mathf.InverseLerp(min, max, tcMin), GhostLoColor));
-                ghostMarks.Add((Mathf.InverseLerp(min, max, tcMax), GhostHiColor));
+                // タイムチャートの端が可動範囲の端と同じ所（シリンダなど）なら、重ねて出さない（赤と水色が混ざって紫に見えるので）
+                var kLo = Mathf.InverseLerp(min, max, tcMin);
+                var kHi = Mathf.InverseLerp(min, max, tcMax);
+                if (kLo > 0.005f)
+                {
+                    ghostMarks.Add((kLo, GhostLoColor));
+                }
+                if (kHi < 0.995f)
+                {
+                    ghostMarks.Add((kHi, GhostHiColor));
+                }
             }
         }
         else
@@ -404,7 +416,8 @@ public static class UnitRangeSweep
         var basePos = pos[0];
         // 出力の表し方：モード変更は主軸の逆（回転↔直動）
         var rotary = modeChange ? !mi.isRotate : mi.isRotate;
-        string Show(float v) => rotary ? $"{v:0.#}°" : $"{v * 1000f:0.#} mm";
+        // モード変更の値は、回転でも動作設定の位置 ÷ 1000
+        string Show(float v) => rotary ? $"{(modeChange ? v * 1000f : v):0.#}°" : $"{v * 1000f:0.#} mm";
 
         // 元に戻すため、動く物の姿勢と機構の状態を取っておく
         var saved = new List<(Transform tr, Vector3 p, Quaternion r)>();
@@ -444,7 +457,7 @@ public static class UnitRangeSweep
             var v = Mathf.Lerp(min, max, k);
             // 拡張機構は前の解に近い方を選ぶので、大きく飛ばさない（1 フレームの変化は小さいが、念のため刻んでたどる）
             var from = float.IsNaN(last) ? basePos[comp] : last;
-            var stepMax = rotary ? 2f : 0.002f;
+            var stepMax = (rotary && !modeChange) ? 2f : 0.002f;
             var steps = Mathf.Clamp(Mathf.CeilToInt(Mathf.Abs(v - from) / stepMax), 1, 360);
             for (var s = 1; s <= steps; s++)
             {
@@ -463,7 +476,9 @@ public static class UnitRangeSweep
             last = v;
         };
         describe = k => $"{us.name} を{(hasStroke ? "可動範囲" : "タイムチャートの範囲")} {Show(min)}〜{Show(max)} で往復中（今 {Show(Mathf.Lerp(min, max, k))}）。"
-            + (hasStroke ? "赤＝可動範囲の端、水色＝タイムチャートの端" : "水色＝下限と上限（可動範囲は KMXTool で未設定）");
+            + (hasStroke ? "赤＝可動範囲の端、水色＝タイムチャートの端（同じ所は赤だけ）" : (string.IsNullOrEmpty(strokeSource) ? "水色＝下限と上限（可動範囲は KMXTool で未設定・CAD からも推定できず）" : "水色＝下限と上限"))
+            + (string.IsNullOrEmpty(strokeSource) ? "" : $"\n可動範囲：{strokeSource}")
+            + (string.IsNullOrEmpty(strokeWarning) ? "" : $"\n注意：{strokeWarning}");
         restore = () =>
         {
             if (!modeChange)

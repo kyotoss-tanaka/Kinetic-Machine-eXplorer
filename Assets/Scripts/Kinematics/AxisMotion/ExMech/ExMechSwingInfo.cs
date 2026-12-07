@@ -198,6 +198,7 @@ public class ExMechSwingInfo : ExMechInfo
     /// </summary>
     public override void RenewPos()
     {
+        solveOk = true;
         if (!solverReady)
         {
             if (Time.unscaledTime - lastLogTime > 1f)
@@ -234,8 +235,11 @@ public class ExMechSwingInfo : ExMechInfo
         var mag = Mathf.Sqrt(alpha * alpha + beta * beta);
         if (mag < 1e-9f)
         {
+            solveOk = false;
             return;
         }
+        // リンクが届かない（伸び切り・縮み切り）と解が無い
+        solveOk = Mathf.Abs(k / mag) <= 1f + 1e-5f;
         var ratio = Mathf.Clamp(k / mag, -1f, 1f);   // 範囲外（リンク伸び切り）は端でクランプ
         var phi = Mathf.Atan2(beta, alpha) * Mathf.Rad2Deg;
         var delta = Mathf.Acos(ratio) * Mathf.Rad2Deg;

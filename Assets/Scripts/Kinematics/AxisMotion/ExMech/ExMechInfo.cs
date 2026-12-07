@@ -20,6 +20,11 @@ public class ExMechInfo
     }
 
     public bool exModeChange;
+    /// <summary>
+    /// 最後の RenewPos で機構が閉じたか（リンク・ロッドが届いた）。届かず端で止めた・解が無い時 false。
+    /// 可動範囲の推定（StrokeEstimator.ExMechRange）が、主軸を動かして解ける範囲の端を探すのに使う
+    /// </summary>
+    public bool solveOk = true;
     public Vector3 nowPos;
     public Vector3 nowAngle;
     public Vector3 initAngle;
@@ -203,6 +208,7 @@ public class ExMechInfo
     /// </summary>
     public virtual void RenewPos()
     {
+        solveOk = true;
         // メイン角度算出
         Quaternion worldRot = mainAxis.model.transform.rotation;
         Quaternion workspaceLocalRot = Quaternion.Inverse(workSpace.transform.rotation) * worldRot;
