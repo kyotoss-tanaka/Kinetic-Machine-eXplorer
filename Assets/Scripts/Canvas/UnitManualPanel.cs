@@ -22,7 +22,7 @@ public class UnitManualPanel : MonoBehaviour
     /// <summary>本文（マニュアルのチェック・注記・軸の行）の始まり</summary>
     private const float BodyTop = -KmxUiStyle.MenuTitleHeight - 6f;
     /// <summary>「このユニットだけ表示」の行の下（マニュアルのチェック・注記・軸の行の始まり）</summary>
-    private const float ContentTop = BodyTop - 26f;
+    private const float ContentTop = BodyTop - 78f;
 
     /// <summary>
     /// 名前をドラッグした時の変化量の倍率（軸ごとの刻み × この倍率 が 1ピクセルあたりの変化量）
@@ -38,6 +38,8 @@ public class UnitManualPanel : MonoBehaviour
     private TMP_Text titleText;
     private Toggle manualToggle;
     private Toggle isolateToggle;
+    private Toggle sweepToggle;
+    private TMP_Text sweepText;
     private TMP_Text noteText;
     private readonly List<Row> rows = new();
     private readonly List<GameObject> rowObjects = new();
@@ -124,6 +126,12 @@ public class UnitManualPanel : MonoBehaviour
         body.anchoredPosition = Vector2.zero;
         body.sizeDelta = new Vector2(Width, 0f);
         isolateToggle = MakeToggle(body, "TogIsolate", "このユニットだけ表示（ほかの部品を隠す）", new Vector2(8f, BodyTop), OnIsolateChanged);
+        sweepToggle = MakeToggle(body, "TogSweep", "可動範囲を往復（ほかのユニットは止める）", new Vector2(8f, BodyTop - 26f), OnSweepChanged);
+        sweepText = MakeLabel(body, "SweepText", "", (int)KmxUiStyle.SmallFontSize, new Vector2(8f, BodyTop - 50f), Width - 16f, 24f);
+        sweepText.color = KmxUiStyle.ButtonActive;
+        sweepText.textWrappingMode = TextWrappingModes.NoWrap;
+        sweepText.overflowMode = TextOverflowModes.Ellipsis;
+        sweepText.raycastTarget = false;
         manualToggle = MakeToggle(body, "TogManual", "マニュアル（タグを無視してここの値で動かす）", new Vector2(8f, ContentTop), OnManualChanged);
         noteText = MakeLabel(body, "Note", "", (int)KmxUiStyle.SmallFontSize, new Vector2(8f, ContentTop - 26f), Width - 16f, 36f);
         noteText.color = KmxUiStyle.Placeholder;
@@ -186,6 +194,13 @@ public class UnitManualPanel : MonoBehaviour
             UnitIsolateView.Clear();
         }
         isolateToggle.SetIsOnWithoutNotify(UnitIsolateView.Current == unitSetting);
+        // 往復はほかのユニットを選んだらやめる
+        if ((UnitRangeSweep.Current != null) && (UnitRangeSweep.Current != unitSetting))
+        {
+            UnitRangeSweep.Stop();
+        }
+        sweepToggle.SetIsOnWithoutNotify(UnitRangeSweep.Current == unitSetting);
+        sweepText.text = "";
         float y;
         if (axes == null)
         {
@@ -231,8 +246,13 @@ public class UnitManualPanel : MonoBehaviour
     /// </summary>
     public void Hide()
     {
-        // 閉じたら全部表示に戻す
+        // 閉じたら全部表示に戻し、往復もやめる
         UnitIsolateView.Clear();
+        UnitRangeSweep.Stop();
+        if (sweepToggle != null)
+        {
+            sweepToggle.SetIsOnWithoutNotify(false);
+        }
         if (isolateToggle != null)
         {
             isolateToggle.SetIsOnWithoutNotify(false);
@@ -246,6 +266,24 @@ public class UnitManualPanel : MonoBehaviour
                 KmxWindows.SavePosition(panel, WindowKey);
             }
             gameObject.SetActive(false);
+        }
+    }
+
+    /// <summary>「可動範囲を往復」の切り替え</summary>
+    private void OnSweepChanged(bool on)
+    {
+        if (on && (unit != null))
+        {
+            if (!UnitRangeSweep.Start(unit, out var reason))
+            {
+                sweepToggle.SetIsOnWithoutNotify(false);
+                sweepText.text = reason;
+            }
+        }
+        else
+        {
+            UnitRangeSweep.Stop();
+            sweepText.text = "";
         }
     }
 
@@ -308,6 +346,18 @@ public class UnitManualPanel : MonoBehaviour
             return;
         }
         Refresh(false);
+        // 往復の今の値
+        if ((sweepToggle != null) && sweepToggle.isOn)
+        {
+            if (UnitRangeSweep.Current == unit)
+            {
+                sweepText.text = UnitRangeSweep.Text;
+            }
+            else
+            {
+                sweepToggle.SetIsOnWithoutNotify(false);
+            }
+        }
     }
 
     /// <summary>
