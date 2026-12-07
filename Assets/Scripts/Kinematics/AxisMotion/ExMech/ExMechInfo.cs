@@ -387,7 +387,8 @@ public sealed class ExMechState
         if (ex != null)
         {
             s.Add(ex.MechInfo, typeof(object));
-            s.Add(ex, typeof(MonoBehaviour));
+            // ExMechScript は自分の値だけ（基のクラス（タグ・通信）の値は通信のスレッドも書くので、古い値に戻さない）
+            s.Add(ex, ex.GetType().BaseType);
         }
         return s;
     }
