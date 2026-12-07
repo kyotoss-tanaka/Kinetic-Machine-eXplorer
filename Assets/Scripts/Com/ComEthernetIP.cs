@@ -862,9 +862,9 @@ public class ComEthernetIP : ComProtocolBase
             var count = regTypeBit.Contains(chunk.RegisterType)
                 ? (int)Math.Ceiling(chunk.AllDataCount / (double)BIT_COUNT)
                 : chunk.AllDataCount;
-            var tagName = string.IsNullOrEmpty(chunk.NodeId) ? chunk.RegisterType : chunk.NodeId;
-            // 要求: パス(2+名前長+パディング) + サービス系(6) + 書き込みなら型/点数/データ
-            var requestSize = 2 + tagName.Length + (tagName.Length % 2) + 6 + (isRead ? 0 : (4 + count * elemSize));
+            // 要求: パス（メンバーや多次元の配列は区切りごとのセグメント） + サービス系(6) + 書き込みなら型/点数/データ
+            var pathSize = MakeTagPath(chunk, chunk.RegisterNo).Count;
+            var requestSize = pathSize + 6 + (isRead ? 0 : (4 + count * elemSize));
             // 応答: データ + ヘッダ系(8)
             var responseSize = (isRead ? count * elemSize : 0) + 8;
             var estimatedSize = Math.Max(requestSize, responseSize);
@@ -1482,7 +1482,8 @@ public class ComEthernetIP : ComProtocolBase
 
     /// <summary>
     /// タグのCIP Request Pathを生成する
-    /// NodeId（KMXTool出力の標準形式）を優先し、"Tag[5]"形式の添字にも対応する。
+    /// NodeId（KMXTool出力の標準形式＝PLC のタグ名）を優先し、Logix の書き方（Arr[5]・Arr[1,2]・Axis.Pos・
+    /// Station[3].Count・Program:Main.Start）を区切りごとのセグメントにする（CipTagPath）。
     /// NodeIdが空の場合はRegisterTypeを配列タグ名として添字(index)を付与する。
     /// </summary>
     /// <param name="data"></param>
@@ -1492,14 +1493,7 @@ public class ComEthernetIP : ComProtocolBase
     {
         if (!string.IsNullOrEmpty(data.NodeId))
         {
-            var tagName = data.NodeId;
-            var match = Regex.Match(tagName, @"^(.+)\[(\d+)\]$");
-            if (match.Success)
-            {
-                tagName = match.Groups[1].Value;
-                index = int.Parse(match.Groups[2].Value);
-            }
-            return MakeSymbolicPath(tagName, index);
+            return CipTagPath.Build(data.NodeId, index);
         }
         return MakeSymbolicPath(data.RegisterType, index);
     }
