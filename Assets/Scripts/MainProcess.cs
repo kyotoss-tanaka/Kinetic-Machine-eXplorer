@@ -227,6 +227,9 @@ public class MainProcess : KssBaseScript
             {
                 pickMask |= 1 << ParameterLoader.PickLayer;
             }
+            // 物理演算を使わない設定（SimulationMode.Script）や Stop・履歴の表示中は、動いた部品の当たり判定の位置が物理へ送られず、
+            // 古い位置に残ってクリックが床に抜ける。光線を飛ばす前に今の位置へ揃える
+            Physics.SyncTransforms();
             var hits = Physics.RaycastAll(ray, 100, pickMask, QueryTriggerInteraction.Collide).ToList();
             hits = hits.Where(h => !float.IsNaN(h.distance)).ToList();
             try

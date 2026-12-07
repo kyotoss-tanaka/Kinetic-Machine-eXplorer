@@ -21,6 +21,8 @@ public class UnitManualPanel : MonoBehaviour
     private const string WindowKey = "UnitManualPanel";
     /// <summary>本文（マニュアルのチェック・注記・軸の行）の始まり</summary>
     private const float BodyTop = -KmxUiStyle.MenuTitleHeight - 6f;
+    /// <summary>「このユニットだけ表示」の行の下（マニュアルのチェック・注記・軸の行の始まり）</summary>
+    private const float ContentTop = BodyTop - 26f;
 
     /// <summary>
     /// 名前をドラッグした時の変化量の倍率（軸ごとの刻み × この倍率 が 1ピクセルあたりの変化量）
@@ -35,6 +37,7 @@ public class UnitManualPanel : MonoBehaviour
     private RectTransform anchorPanel;
     private TMP_Text titleText;
     private Toggle manualToggle;
+    private Toggle isolateToggle;
     private TMP_Text noteText;
     private readonly List<Row> rows = new();
     private readonly List<GameObject> rowObjects = new();
@@ -120,8 +123,9 @@ public class UnitManualPanel : MonoBehaviour
         body.pivot = new Vector2(0f, 1f);
         body.anchoredPosition = Vector2.zero;
         body.sizeDelta = new Vector2(Width, 0f);
-        manualToggle = MakeToggle(body, "TogManual", "マニュアル（タグを無視してここの値で動かす）", new Vector2(8f, BodyTop), OnManualChanged);
-        noteText = MakeLabel(body, "Note", "", (int)KmxUiStyle.SmallFontSize, new Vector2(8f, BodyTop - 26f), Width - 16f, 36f);
+        isolateToggle = MakeToggle(body, "TogIsolate", "このユニットだけ表示（ほかの部品を隠す）", new Vector2(8f, BodyTop), OnIsolateChanged);
+        manualToggle = MakeToggle(body, "TogManual", "マニュアル（タグを無視してここの値で動かす）", new Vector2(8f, ContentTop), OnManualChanged);
+        noteText = MakeLabel(body, "Note", "", (int)KmxUiStyle.SmallFontSize, new Vector2(8f, ContentTop - 26f), Width - 16f, 36f);
         noteText.color = KmxUiStyle.Placeholder;
         noteText.textWrappingMode = TextWrappingModes.Normal;
         noteText.alignment = TextAlignmentOptions.TopLeft;
@@ -171,21 +175,32 @@ public class UnitManualPanel : MonoBehaviour
         rows.Clear();
 
         titleText.text = $"マニュアル操作：{unitSetting.name}";
+        // だけ表示の途中でほかのユニットを選んだら、そのユニットだけの表示に切り替える
+        // （F5 で読み直した後は前のユニットが無くなっているので、全部表示に戻す）
+        if ((UnitIsolateView.Current != null) && (UnitIsolateView.Current.unitObject != null))
+        {
+            UnitIsolateView.Show(unitSetting);
+        }
+        else
+        {
+            UnitIsolateView.Clear();
+        }
+        isolateToggle.SetIsOnWithoutNotify(UnitIsolateView.Current == unitSetting);
         float y;
         if (axes == null)
         {
             manualToggle.gameObject.SetActive(false);
             noteText.text = script == null ? "動かすユニットではありません" : "このユニットはマニュアルに対応していません";
-            noteText.rectTransform.anchoredPosition = new Vector2(8f, BodyTop);
-            y = BodyTop - NoteHeight();
+            noteText.rectTransform.anchoredPosition = new Vector2(8f, ContentTop);
+            y = ContentTop - NoteHeight();
         }
         else
         {
             manualToggle.gameObject.SetActive(true);
             manualToggle.SetIsOnWithoutNotify(script.ManualMode);
             noteText.text = "軸の名前を左右にドラッグしても値を変えられます（Shift で 10 倍、Ctrl で 1/10）";
-            noteText.rectTransform.anchoredPosition = new Vector2(8f, BodyTop - 26f);
-            y = BodyTop - 26f - NoteHeight() - 4f;
+            noteText.rectTransform.anchoredPosition = new Vector2(8f, ContentTop - 26f);
+            y = ContentTop - 26f - NoteHeight() - 4f;
             for (var i = 0; i < axes.Count; i++)
             {
                 rows.Add(MakeRow(axes[i], i, y));
@@ -216,6 +231,12 @@ public class UnitManualPanel : MonoBehaviour
     /// </summary>
     public void Hide()
     {
+        // 閉じたら全部表示に戻す
+        UnitIsolateView.Clear();
+        if (isolateToggle != null)
+        {
+            isolateToggle.SetIsOnWithoutNotify(false);
+        }
         unit = null;
         script = null;
         if (gameObject.activeSelf)
@@ -225,6 +246,19 @@ public class UnitManualPanel : MonoBehaviour
                 KmxWindows.SavePosition(panel, WindowKey);
             }
             gameObject.SetActive(false);
+        }
+    }
+
+    /// <summary>「このユニットだけ表示」の切り替え</summary>
+    private void OnIsolateChanged(bool on)
+    {
+        if (on && (unit != null))
+        {
+            UnitIsolateView.Show(unit);
+        }
+        else
+        {
+            UnitIsolateView.Clear();
         }
     }
 
