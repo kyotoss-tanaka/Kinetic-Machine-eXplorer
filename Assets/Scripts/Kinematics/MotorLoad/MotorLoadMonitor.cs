@@ -2602,25 +2602,32 @@ public partial class MotorLoadMonitor : MonoBehaviour
 
         // 元に戻すため、機構が動かす物の今の姿勢を取っておく
         var saved = new List<(Transform tr, Vector3 p, Quaternion r)>();
-        Vector3 savedTarget = Vector3.zero;
-        var savedHas = false;
+        // 機構が覚えている値（四節リンクの前回の解など）。戻さないと次に本当に動かした時に反対側の解を選んで腕が裏返る
+        ExMechState state = null;
         void Save()
         {
             saved.Clear();
-            foreach (var r in t.exRoots)
+            var seen = new HashSet<Transform>();
+            foreach (var r in t.exRoots.Concat(ExMechState.MovedRoots(info)))
             {
+                if (r == null)
+                {
+                    continue;
+                }
                 foreach (var tr in r.GetComponentsInChildren<Transform>(true))
                 {
-                    saved.Add((tr, tr.localPosition, tr.localRotation));
+                    if (seen.Add(tr))
+                    {
+                        saved.Add((tr, tr.localPosition, tr.localRotation));
+                    }
                 }
             }
             var dt = ex.DriveTransform;
-            if (dt != null)
+            if ((dt != null) && seen.Add(dt))
             {
                 saved.Add((dt, dt.localPosition, dt.localRotation));
             }
-            savedTarget = info.moveExPos;
-            savedHas = info.hasMovePos;
+            state = ExMechState.Capture(ex);
         }
         void Restore()
         {
@@ -2632,8 +2639,7 @@ public partial class MotorLoadMonitor : MonoBehaviour
                     tr.localRotation = r;
                 }
             }
-            info.moveExPos = savedTarget;
-            info.hasMovePos = savedHas;
+            state?.Restore();
         }
         void Drive(Vector3 p)
         {
@@ -2649,6 +2655,34 @@ public partial class MotorLoadMonitor : MonoBehaviour
         }
         // 主軸の値（回転 度・直動 mm）を、rad・m に
         double ToSi(float d) => t.rotary ? d * Mathf.Deg2Rad : d / 1000.0;
+        // 本物の姿勢から計算の姿勢へ大きく飛ばす時は、2°（直動 2mm）ずつ機構を解いてたどる。
+        // 四節リンクは前回の解に近い方を選ぶので、一気に飛ばすと計算の中で腕が反対側の解に裏返り、部品の動きが大きく測られる
+        var mainAxis = ex.MainAxisVector;
+        var mainComp = (mainAxis.x != 0f) ? 0 : (mainAxis.y != 0f) ? 1 : 2;
+        void WalkTo(Vector3 p)
+        {
+            if (modeChange)
+            {
+                return;
+            }
+            var target = t.rotary ? p[mainComp] : p[mainComp] * 1000f;
+            var cur = ex.ReadMainValue();
+            var diff = t.rotary ? Mathf.DeltaAngle(cur, target) : target - cur;
+            var steps = Mathf.Min(360, Mathf.CeilToInt(Mathf.Abs(diff) / 2f));
+            for (var k = 1; k < steps; k++)
+            {
+                var v = cur + diff * k / steps;
+                var q = p;
+                q[mainComp] = t.rotary ? v : v / 1000f;
+                motion.PoseAt(q);
+                ex.RenewNow();
+            }
+        }
+        // 一番大きいトルクの点の中身（ログ用）
+        var peakI = -1;
+        var peakJ = 0f;
+        var peakQ = 0f;
+        string peakBlob = null;
 
         var nb = t.blobs.Count;
         var g = Gravity();
@@ -2672,6 +2706,7 @@ public partial class MotorLoadMonitor : MonoBehaviour
         }
         var singular = 0;
         Save();
+        WalkTo(pos[DiffStep % n]);
         try
         {
             for (var i = 0; i < n; i++)
@@ -2751,13 +2786,29 @@ public partial class MotorLoadMonitor : MonoBehaviour
                     jSum += blob.sign * (blob.mass * jp[b].sqrMagnitude + Vector3.Dot(InertiaTimes(blob, jw[b], cogMap), jw[b]));
                 }
                 MotorFromLoad(t, v, a, load, jSum * t.k * t.k, out rpm[i], out torque[i], out jr[i]);
+                if ((peakI < 0) || (Mathf.Abs(torque[i]) > Mathf.Abs(torque[peakI])))
+                {
+                    peakI = i;
+                    peakJ = jSum;
+                    peakQ = q0;
+                    var bigB = -1;
+                    for (var b = 0; b < nb; b++)
+                    {
+                        if ((t.blobs[b].node != null) && ((bigB < 0) || (jp[b].sqrMagnitude > jp[bigB].sqrMagnitude)))
+                        {
+                            bigB = b;
+                        }
+                    }
+                    peakBlob = (bigB >= 0) ? $"{t.blobs[bigB].node.name}（{t.blobs[bigB].mass:0.###}kg・主軸 1 rad で {jp[bigB].magnitude * 1000f:0.#}mm 動く）" : "—";
+                }
                 if (sw.Elapsed.TotalMilliseconds > SimBudgetMs)
                 {
                     Restore();
                     yield return null;
                     sw.Restart();
-                    // 待っている間に動いた姿勢を、戻す姿勢として取り直す
+                    // 待っている間に動いた姿勢を、戻す姿勢として取り直し、次の点までたどる
                     Save();
+                    WalkTo(pos[(i + 1 + DiffStep) % n]);
                 }
             }
         }
@@ -2773,6 +2824,11 @@ public partial class MotorLoadMonitor : MonoBehaviour
         if (singular > 0)
         {
             Debug.Log($"[MotorLoad] {t.unit.mechId} {t.name}（拡張機構）：死点に近く、主軸の負荷を測れなかった点が {singular} 点（0 として計算）");
+        }
+        if (peakI >= 0)
+        {
+            Debug.Log($"[MotorLoad] {t.unit.mechId} {t.name}（拡張機構）：一番大きいトルク {torque[peakI]:0.###} N·m は {peakI} ms（主軸 {peakQ:0.##}{(t.rotary ? "°" : "mm")}）。" +
+                $"出力側の慣性 {peakJ:0.####} kg·m²{(t.rotary ? "" : "（直動は kg）")}・一番動く部品 {peakBlob}");
         }
         t.SetCycle(rpm, torque, jr, posOut);
         done(true);

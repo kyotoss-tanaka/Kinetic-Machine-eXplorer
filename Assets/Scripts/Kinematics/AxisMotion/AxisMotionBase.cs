@@ -645,6 +645,9 @@ public class AxisMotionBase : KinematicsBase
     /// </summary>
     private void SetExMechSetting()
     {
+        // 腕に付いているのに CAD では組立の直下にある部品（継手・配管など）を、どの腕に付けるか先に決めておく
+        // （腕を拡張機構の入れ物へ移す前に、組立の中で見る）。付け替えはこの関数の終わり
+        var loosePlan = ExMechLooseParts.Make(unitSetting, (unitSetting.moveObject != null) ? unitSetting.moveObject.transform : null);
         // 主軸の回転中心指定（主軸タブの種別=回転中心の子モデル）があれば、動作部モデルをピボット空間で包んで差し替える。
         // 主軸はMotionInternalがmoveObjectを直接回すため、moveObject自体をピボットにする必要がある。
         var mainPivot = unitSetting.exMechSetting.main?.children?.Find(d => (d.type >= 1) && (d.gameObject != null));
@@ -736,6 +739,8 @@ public class AxisMotionBase : KinematicsBase
                 }
             }
         }
+        // 組立の直下で腕に入っていない部品を、触れている腕に付ける
+        ExMechLooseParts.Apply(unitSetting, loosePlan);
     }
 
     /// <summary>

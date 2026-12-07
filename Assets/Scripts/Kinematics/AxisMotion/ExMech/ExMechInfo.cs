@@ -370,3 +370,96 @@ public class ExMechInfo
         hasMovePos = true;
     }
 }
+
+/// <summary>
+/// 機構を計算のために仮に動かす（干渉チェック・モータ負荷の 1 ms 計算）前に、機構が覚えている値を取っておき、終わったら戻す。
+/// 四節リンクの「前回の解に近い方を選ぶ」ための前回の連結点（lastJ2）や板の角度のように、RenewPos が次の解き方に使う値が
+/// 仮に動かした最後の姿勢のまま残ると、次に本当に動かした時に反対側の解を選んで腕が裏返る。
+/// 機構（ExMechInfo とその派生）と ExMechScript の、値の型（数・ベクトル・回転・構造体）と文字列のフィールドを全部取っておく
+/// </summary>
+public sealed class ExMechState
+{
+    private readonly List<(object target, System.Reflection.FieldInfo field, object value)> items = new();
+
+    public static ExMechState Capture(ExMechScript ex)
+    {
+        var s = new ExMechState();
+        if (ex != null)
+        {
+            s.Add(ex.MechInfo, typeof(object));
+            s.Add(ex, typeof(MonoBehaviour));
+        }
+        return s;
+    }
+
+    private void Add(object o, Type stopAt)
+    {
+        if (o == null)
+        {
+            return;
+        }
+        const System.Reflection.BindingFlags flags = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public
+            | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.DeclaredOnly;
+        for (var t = o.GetType(); (t != null) && (t != stopAt) && (t != typeof(object)); t = t.BaseType)
+        {
+            foreach (var f in t.GetFields(flags))
+            {
+                if (f.IsInitOnly || f.IsLiteral)
+                {
+                    continue;
+                }
+                if (f.FieldType.IsValueType || (f.FieldType == typeof(string)))
+                {
+                    items.Add((o, f, f.GetValue(o)));
+                }
+            }
+        }
+    }
+
+    public void Restore()
+    {
+        foreach (var (o, f, v) in items)
+        {
+            f.SetValue(o, v);
+        }
+    }
+
+    /// <summary>機構が動かす軸の回転中心など（RenewPos が位置・回転を書き換える物）。戻す時に姿勢を取っておく</summary>
+    public static List<Transform> MovedRoots(ExMechInfo info)
+    {
+        var list = new List<Transform>();
+        if (info == null)
+        {
+            return list;
+        }
+        void Add(ExMechAxisInfo a)
+        {
+            if (a == null)
+            {
+                return;
+            }
+            try
+            {
+                var r = a.root;
+                if (r != null)
+                {
+                    list.Add(r);
+                }
+            }
+            catch (Exception)
+            {
+                // 設定不備でモデルが無い軸は飛ばす
+            }
+        }
+        Add(info.mainAxis);
+        Add(info.guideAxis);
+        Add(info.pntAAxis);
+        Add(info.sliderAxis);
+        foreach (var a in info.axisInfos ?? new List<ExMechAxisInfo>())
+        {
+            Add(a);
+        }
+        return list;
+    }
+}
+
