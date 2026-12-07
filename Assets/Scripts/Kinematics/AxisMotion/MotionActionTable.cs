@@ -100,14 +100,56 @@ public class MotionActionTable : AxisMotionBase
     /// 更新処理
     /// </summary>
     /// <summary>
-    /// マニュアルで動かせる軸（サイクル内の時刻。ドラッグは 300ピクセルで1サイクル）
+    /// マニュアルで入れた位置（テーブルの値と同じ基準。直動 mm・回転 °。NaN＝入れていない＝テーブルの時刻の位置）
+    /// </summary>
+    private float manualPos = float.NaN;
+
+    /// <summary>テーブルの値 → 位置の表示（直動 mm・回転 °。テーブルの値を倍率で割った物。オフセット・向きは掛けない）</summary>
+    private float ValueToShow(decimal v) => (float)v / (rate == 0 ? 1000f : rate) * (isRotate ? 1f : 1000f);
+
+    /// <summary>位置の表示 → テーブルの値</summary>
+    private decimal ShowToValue(float p) => (decimal)(p / (isRotate ? 1f : 1000f) * (rate == 0 ? 1000f : rate));
+
+    /// <summary>
+    /// マニュアルで動かせる軸（位置。直動 mm・回転 °）。範囲はテーブルの位置の最小〜最大。
+    /// KMXTool で可動範囲を入れていれば、その範囲（テーブルの位置と同じ基準）
     /// </summary>
     public override List<ManualAxis> GetManualAxes()
     {
-        var length = unitSetting.actionSetting.cycle == 0 ? 1000 : unitSetting.actionSetting.cycle;
+        var lo = float.PositiveInfinity;
+        var hi = float.NegativeInfinity;
+        if (actionTableData?.datas != null)
+        {
+            foreach (var d in actionTableData.datas)
+            {
+                var p = ValueToShow(d.value);
+                lo = Mathf.Min(lo, p);
+                hi = Mathf.Max(hi, p);
+            }
+        }
+        var s = unitSetting?.actionSetting;
+        if ((s != null) && s.useStroke && (s.strokeMax > s.strokeMin))
+        {
+            lo = s.strokeMin;
+            hi = s.strokeMax;
+        }
+        if (!(hi > lo))
+        {
+            lo = float.NegativeInfinity;
+            hi = float.PositiveInfinity;
+        }
         return new List<ManualAxis>
         {
-            new ManualAxis { name = "時刻", unit = "ms", get = () => cycle, set = v => cycle = Mathf.RoundToInt(v), dragStep = Mathf.Max(1f, length / 300f), min = 0, max = length - 1, integer = true },
+            new ManualAxis
+            {
+                name = "位置",
+                unit = isRotate ? "°" : "mm",
+                get = () => float.IsNaN(manualPos) ? ValueToShow(value) : manualPos,
+                set = v => manualPos = v,
+                dragStep = isRotate ? 0.5f : 1f,
+                min = lo,
+                max = hi,
+            },
         };
     }
 
@@ -176,8 +218,24 @@ public class MotionActionTable : AxisMotionBase
         if (!isManual)
         {
             cycle = time % (unitSetting.actionSetting.cycle == 0 ? 1000 : unitSetting.actionSetting.cycle);
+            // マニュアルをやめたら、入れた位置は忘れる（次にマニュアルにした時は今の位置から）
+            manualPos = float.NaN;
         }
-        if ((actionTableData != null) && (actionTableData.datas.Count > 0))
+        if (isManual && !float.IsNaN(manualPos) && (moveObject != null))
+        {
+            // マニュアルで入れた位置（テーブルの時刻ではなく位置で動かす）
+            value = ShowToValue(manualPos);
+            position = ((float)value / (rate == 0 ? 1000f : rate) + offset) * unitSetting.actionSetting.dir;
+            if (isRotate)
+            {
+                moveObject.transform.localEulerAngles = moveDir * position;
+            }
+            else
+            {
+                moveObject.transform.localPosition = moveDir * position;
+            }
+        }
+        else if ((actionTableData != null) && (actionTableData.datas.Count > 0))
         {
             value = 0;
             CommonFunction.FindActionSpan(actionTableData.datas, cycle, ref tableIndex, out var before, out var after);

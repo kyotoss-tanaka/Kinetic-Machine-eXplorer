@@ -16,7 +16,8 @@ namespace KMX.Interference
     ///   A がその範囲にいる間は B をその範囲に入れなければ（またはその逆）当たらない。
     /// - 動かない部分との組は、動く側の軸の範囲だけ（どこで当たるか）を出す。
     /// - ユニットが別の軸に載っている時（Z 軸が X 軸に載っているなど）、載っている先の軸は、1 周で取る位置の組み合わせ（代表 12 個まで）で動かす。
-    /// - 調べない組：同じユニット・すぐ上に載っている組・1 周ずっと重なっている組（取付）・ロボット・片方がもう片方の載っている先の軸で動く組。
+    /// - 時間割の軸で動くロボット（X・Y・Z）は、一番大きく動く軸を自分の軸に、残りを載っている先の軸と同じ扱いで端・真ん中・端の組み合わせで動かす。
+    /// - 調べない組：同じユニット・すぐ上に載っている組・1 周ずっと重なっている組（取付）・6 軸の多関節ロボット・片方がもう片方の載っている先の軸で動く組。
     /// </summary>
     public partial class InterferenceMonitor
     {
@@ -58,13 +59,48 @@ namespace KMX.Interference
         /// <summary>リンク → そのリンクを動かす軸（同期ユニットは元の軸）</summary>
         private readonly Dictionary<Link, ValueAxis> linkAxis = new();
 
-        private void SetLinkAxis(Transform body, ValueAxis axis)
+        /// <summary>
+        /// リンク → 自分の軸のほかに、載っている先の軸と同じ扱いで動かす軸（ロボットの目標の残りの軸）。
+        /// 1 周の代表ではなく、範囲の端・真ん中・端の組み合わせで調べる
+        /// </summary>
+        private readonly Dictionary<Link, List<ValueAxis>> linkExtra = new();
+
+        private void SetLinkAxis(Transform body, ValueAxis axis, List<ValueAxis> extra = null)
         {
             var l = links.Find(d => d.Body == body);
             if ((l != null) && !linkAxis.ContainsKey(l))
             {
                 linkAxis[l] = axis;
+                if ((extra != null) && (extra.Count > 0))
+                {
+                    linkExtra[l] = extra;
+                }
             }
+        }
+
+        /// <summary>
+        /// 載っている先の軸の組み合わせに、追加の軸（ロボットの目標の残りの軸）の端・真ん中・端の組み合わせを足す。
+        /// 多い時は、載っている先の軸の代表を間引く
+        /// </summary>
+        private static List<float[]> WithExtra(List<float[]> baseCfg, List<ValueAxis> extra)
+        {
+            if ((extra == null) || (extra.Count == 0))
+            {
+                return baseCfg;
+            }
+            var combos = new List<float[]> { Array.Empty<float>() };
+            foreach (var e in extra)
+            {
+                var vals = (e.Max - e.Min > 1e-6f) ? new[] { e.Min, (e.Min + e.Max) * 0.5f, e.Max } : new[] { e.Min };
+                combos = combos.SelectMany(c => vals.Select(v => c.Append(v).ToArray())).ToList();
+            }
+            var maxBase = Math.Max(1, RangeMaxConfigs * 3 / combos.Count);
+            var b = baseCfg;
+            if (b.Count > maxBase)
+            {
+                b = Enumerable.Range(0, maxBase).Select(i => baseCfg[(int)((long)i * (baseCfg.Count - 1) / Math.Max(1, maxBase - 1))]).ToList();
+            }
+            return b.SelectMany(x => combos.Select(c => x.Concat(c).ToArray())).ToList();
         }
 
         /// <summary>直動の刻み [m]・回転の刻み [°]・1 軸の点の数の上限・載っている先の軸の姿勢の数の上限</summary>
@@ -155,6 +191,13 @@ namespace KMX.Interference
                     }
                 }
                 ls.Configs = AncestorConfigs(ls.Ancestors);
+                // ロボットの目標の残りの軸は、載っている先の軸の後ろに並べる（AncestorAxes と同じ並び）
+                if (linkExtra.TryGetValue(l, out var extra))
+                {
+                    var add = extra.Where(e => (e != ax) && !ls.Ancestors.Contains(e)).ToList();
+                    ls.Ancestors.AddRange(add);
+                    ls.Configs = WithExtra(ls.Configs, add);
+                }
                 samples[l] = ls;
             }
 
@@ -263,7 +306,7 @@ namespace KMX.Interference
                 }
                 if ((sa == null) || ((sb == null) && !restPose.ContainsKey(lb)))
                 {
-                    return new RangeResult { Skip = true };     // どちらも軸が無い（ロボット・動かない物どうし）
+                    return new RangeResult { Skip = true };     // どちらも軸が無い（6 軸ロボット・動かない物どうし）
                 }
                 if ((sb != null) && (sa.Ancestors.Contains(sb.Axis) || sb.Ancestors.Contains(sa.Axis)))
                 {
@@ -791,6 +834,10 @@ namespace KMX.Interference
                 {
                     list.Add(upAx);
                 }
+            }
+            if (linkExtra.TryGetValue(l, out var extra))
+            {
+                list.AddRange(extra.Where(e => (e != ax) && !list.Contains(e)));
             }
             return list;
         }

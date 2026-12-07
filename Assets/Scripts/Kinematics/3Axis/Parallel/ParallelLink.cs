@@ -107,6 +107,14 @@ public class ParallelLink : UseHeadBase3DScript
     }
 
     /// <summary>
+    /// マニュアルの Z は高さ（mm）
+    /// </summary>
+    protected override bool ManualZRotary
+    {
+        get { return false; }
+    }
+
+    /// <summary>
     /// 目標位置セット
     /// </summary>
     /// <param name="x"></param>

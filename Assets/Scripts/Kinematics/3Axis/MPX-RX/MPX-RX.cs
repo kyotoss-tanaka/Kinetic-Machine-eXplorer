@@ -62,6 +62,14 @@ public class MPX_RX : UseHeadBase3DScript
     }
 
     /// <summary>
+    /// マニュアルの Z（ヘッドの回転 °）は、回転のある型（axisType 3）だけ
+    /// </summary>
+    protected override bool HasManualZ
+    {
+        get { return axisType != 2; }
+    }
+
+    /// <summary>
     /// 目標位置セット
     /// </summary>
     /// <param name="x"></param>

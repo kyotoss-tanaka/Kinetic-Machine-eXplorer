@@ -1,6 +1,7 @@
 ﻿using Parameters;
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text.Json;
 using Unity.VisualScripting;
 using UnityEngine;
@@ -183,19 +184,65 @@ public class Kinematics3D : KinematicsBase
     }
 
     /// <summary>
-    /// マニュアルで動かせる軸（目標の X・Y（mm）と Z（°））
+    /// マニュアルの Z の単位（型で決まる。MPX-RX はヘッドの回転で °、パラレルリンクは高さで mm）
+    /// </summary>
+    protected virtual bool ManualZRotary
+    {
+        get { return true; }
+    }
+
+    /// <summary>
+    /// 目標の軸 k（0=X・1=Y・2=Z）が回転（°）か。時間割の軸で動くロボットはその軸の種類、ほかは型で決まる（X・Y は mm）
+    /// </summary>
+    private bool AxisRotary(int k)
+    {
+        if (UsesTimeChartAxes && (k < tmActs.Count) && (tmActs[k] != null))
+        {
+            return tmActs[k].isRotate;
+        }
+        return (k == 2) && ManualZRotary;
+    }
+
+    /// <summary>
+    /// 目標の値 ÷ 表示の値。時間割の軸で動くロボットは目標 = 軸の値 × 1000 なので、回転の軸（°）は 1000（MPX-RX の SetTarget で 1000 で割る）
+    /// </summary>
+    private float AxisScale(int k)
+    {
+        return (UsesTimeChartAxes && (k < tmActs.Count) && (tmActs[k] != null) && tmActs[k].isRotate) ? 1000f : 1f;
+    }
+
+    /// <summary>
+    /// マニュアルで動かせる軸（目標の X・Y・Z。単位は軸ごとに mm か °）
     /// </summary>
     public override List<ManualAxis> GetManualAxes()
     {
         // X・Y・Z を動かしたら、関節を直接動かしている状態をやめて逆解に戻す
-        var axes = new List<ManualAxis>
+        // 時間割の軸で動くロボットは、X・Y・Z の範囲を時間割の軸から（可動範囲があればそれ、無ければ 1 サイクルで通る範囲）
+        // 時間割の軸で動かないロボットは、型の目標の範囲（txMin〜txMax など。入っていない型は無制限）
+        (float lo, float hi) TypeRange(int k) => (k == 0) ? (txMin, txMax) : (k == 1) ? (tyMin, tyMax) : (tzMin, tzMax);
+        float Lo(int k) => TryTimeChartRange(k, out var lo, out _, out _) ? lo / AxisScale(k)
+            : (!UsesTimeChartAxes && (TypeRange(k).hi > TypeRange(k).lo)) ? TypeRange(k).lo : float.NegativeInfinity;
+        float Hi(int k) => TryTimeChartRange(k, out _, out var hi, out _) ? hi / AxisScale(k)
+            : (!UsesTimeChartAxes && (TypeRange(k).hi > TypeRange(k).lo)) ? TypeRange(k).hi : float.PositiveInfinity;
+        ManualAxis Target(int k, string name)
         {
-            new ManualAxis { name = "X", unit = "mm", get = () => target.x, set = v => { manualJoints = null; target.x = v; }, dragStep = 1f },
-            new ManualAxis { name = "Y", unit = "mm", get = () => target.y, set = v => { manualJoints = null; target.y = v; }, dragStep = 1f },
-        };
+            var rotary = AxisRotary(k);
+            var scale = AxisScale(k);
+            return new ManualAxis
+            {
+                name = name,
+                unit = rotary ? "°" : "mm",
+                get = () => target[k] / scale,
+                set = v => { manualJoints = null; target[k] = v * scale; },
+                dragStep = rotary ? 0.5f : 1f,
+                min = Lo(k),
+                max = Hi(k),
+            };
+        }
+        var axes = new List<ManualAxis> { Target(0, "X"), Target(1, "Y") };
         if (HasManualZ)
         {
-            axes.Add(new ManualAxis { name = "Z", unit = "°", get = () => target.z, set = v => { manualJoints = null; target.z = v; }, dragStep = 0.5f });
+            axes.Add(Target(2, "Z"));
         }
         // 関節（a0・a1 など）を直接動かす（関節の向き・回転中心の設定を確かめる用。モータの負荷の計算と同じ IJointProbe を使う）
         if ((this is IJointProbe probe) && (probe.JointCount > 0))
@@ -294,6 +341,52 @@ public class Kinematics3D : KinematicsBase
     /// 目標を時間割の軸（MotionInternal の nowValue × 1000 → X・Y・Z）から受けているか
     /// </summary>
     public bool UsesTimeChartAxes => (robo != null) && robo.isTm && (tmActs != null) && (tmActs.Count >= 3);
+
+    /// <summary>時間割の軸ごとの範囲（目標の値 = 軸の値 × 1000）。SetParameter で作り直す</summary>
+    private (bool ok, float lo, float hi, bool stroke)[] tmRanges;
+
+    /// <summary>
+    /// 時間割の軸 k（0=X・1=Y・2=Z）の範囲を、目標と同じ値（軸の値 × 1000）で返す。
+    /// KMXTool でその軸（ロボットの下のタイムチャートのユニット）に可動範囲を入れていればそれ（stroke = true）、
+    /// 無ければ動作設定どおりの 1 サイクルで通る範囲。時間割の軸で動かないロボット・作れない軸は false
+    /// </summary>
+    public bool TryTimeChartRange(int k, out float lo, out float hi, out bool stroke)
+    {
+        lo = hi = 0f;
+        stroke = false;
+        if (!UsesTimeChartAxes || (k < 0) || (k >= tmActs.Count))
+        {
+            return false;
+        }
+        if ((tmRanges == null) || (tmRanges.Length != tmActs.Count))
+        {
+            tmRanges = new (bool, float, float, bool)[tmActs.Count];
+            for (var i = 0; i < tmActs.Count; i++)
+            {
+                var mi = tmActs[i];
+                if (mi == null)
+                {
+                    continue;
+                }
+                if (mi.TryStrokeRange(out _, out var a, out var b))
+                {
+                    tmRanges[i] = (true, a * 1000f, b * 1000f, true);
+                }
+                else if (mi.TryBuildCycle(out var pos, out _) && (pos != null) && (pos.Length > 0))
+                {
+                    var vs = pos.Select(p => mi.ValueOf(p) * 1000f).ToList();
+                    var l = vs.Min();
+                    var h = vs.Max();
+                    tmRanges[i] = (h > l, l, h, false);
+                }
+            }
+        }
+        var r = tmRanges[k];
+        lo = r.lo;
+        hi = r.hi;
+        stroke = r.stroke;
+        return r.ok;
+    }
 
     /// <summary>
     /// 目標を受けている時間割の軸（X・Y・Z。無い軸は null）
@@ -406,6 +499,7 @@ public class Kinematics3D : KinematicsBase
         robo = (RobotSetting)obj;
         base.SetParameter(unitSetting, robo);
         tmActs = new();
+        tmRanges = null;
         foreach (var tm in robo.tmUnits)
         {
             if ((tm != null) && (tm.unitObject != null))

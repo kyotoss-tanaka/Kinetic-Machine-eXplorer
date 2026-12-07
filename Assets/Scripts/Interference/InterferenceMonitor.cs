@@ -286,6 +286,7 @@ namespace KMX.Interference
             linkIntervals.Clear();
             potentials.Clear();
             linkAxis.Clear();
+            linkExtra.Clear();
             drivers.Clear();
             ClearLineMeshes();
             ResultVersion++;
@@ -699,6 +700,28 @@ namespace KMX.Interference
             }
         }
 
+        /// <summary>
+        /// 時間割の軸で動くロボットの、目標の X・Y・Z の 1 つ（動作範囲の計算用。drivers には入れない）。
+        /// 値は時間割の軸の値（直動 m・回転 °）で、目標はその × 1000（Kinematics3D と同じ）。範囲は時間割の軸の範囲（可動範囲があればそれ）
+        /// </summary>
+        private class RobotAxis : ValueAxis
+        {
+            public RobotDriver Robot;
+            public int K;
+            public AxisDriver Src;
+
+            public override float ValueAt(long t) => Src.ValueAt(t);
+            public override void ApplyValue(float v) => Robot.ApplyComp(K, v);
+            public override void Apply(long t)
+            {
+            }
+            public override void Restore() => Robot.Restore();
+            public override void ComputeHash()
+            {
+                Hash = Src.Hash ^ (0x9E3779B97F4A7C15UL * (ulong)(K + 1));
+            }
+        }
+
         /// <summary>当てる順（拡張機構は載っている軸の後、ロボットは最後）</summary>
         private static int ApplyOrder(Driver d) => (d is RobotDriver) ? 2 : (d is ExMechDriver) ? 1 : 0;
 
@@ -738,12 +761,37 @@ namespace KMX.Interference
                 }
                 kept = false;
                 has = false;
+                hasCur = false;
+            }
+
+            /// <summary>動作範囲の計算で、目標の X・Y・Z のうち k だけを値 v（軸の値。目標は × 1000）にする（ほかは前に入れた値・無ければ今の目標）</summary>
+            private Vector3 cur;
+            private bool hasCur;
+
+            public void ApplyComp(int k, float v)
+            {
+                if (!kept)
+                {
+                    keep = Kin.CurrentTarget;
+                    kept = true;
+                }
+                if (!hasCur)
+                {
+                    cur = keep;
+                    hasCur = true;
+                }
+                cur[k] = v * 1000f;
+                Kin.setTarget(cur);
+                last = cur;
+                has = true;
             }
 
             public override void ComputeHash()
             {
                 var h = Hasher.New();
                 h.Add("R");
+                // 動作範囲の計算にロボットを入れた版（前の結果の「ロボットは調べない」を使わない）
+                h.Add("range-xyz");
                 h.Add(Name);
                 h.Add(Cycle);
                 foreach (var a in Axes)
@@ -905,6 +953,7 @@ namespace KMX.Interference
             links.Clear();
             parts.Clear();
             linkAxis.Clear();
+            linkExtra.Clear();
             ClearLineMeshes();
             pairs.Clear();
             livePairs.Clear();
@@ -1096,6 +1145,30 @@ namespace KMX.Interference
                     if (p != us.moveObject.transform)
                     {
                         AddLink(Key(us), $"{us.name} {p.name}", p);
+                    }
+                }
+                // 動作範囲の計算：腕の部品は、一番大きく動く目標の軸を自分の軸に、残りを載っている先の軸と同じ扱いにする
+                var names = new[] { "X", "Y", "Z" };
+                var rAxes = new List<RobotAxis>();
+                for (var k = 0; k < 3; k++)
+                {
+                    var src = axes[k];
+                    if ((src != null) && (src.Max > src.Min))
+                    {
+                        rAxes.Add(new RobotAxis
+                        {
+                            Robot = rd, K = k, Src = src, Name = $"{us.name} {names[k]}", Rotary = src.Rotary,
+                            Min = src.Min, Max = src.Max, StrokeRange = src.StrokeRange, Cycle = src.Cycle,
+                        });
+                    }
+                }
+                if (rAxes.Count > 0)
+                {
+                    var main = rAxes.OrderByDescending(a => a.Display(a.Max) - a.Display(a.Min)).First();
+                    var extra = rAxes.Where(a => a != main).Cast<ValueAxis>().ToList();
+                    foreach (var p in probe.MovingParts.Where(d => (d != null) && (d != us.moveObject.transform)).Distinct())
+                    {
+                        SetLinkAxis(p, main, extra);
                     }
                 }
             }

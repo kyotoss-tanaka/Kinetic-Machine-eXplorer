@@ -34,6 +34,11 @@ public static class UnitRangeSweep
 
     // 往復のしかた
     private static System.Action<float> apply;     // 0〜1 の位置を当てる
+    /// <summary>軸が何本かある時：軸 a を 0〜1 の k にする（ほかの軸は元の値）・時刻 t に往復している軸</summary>
+    private static System.Action<int, float> applyAxis;
+    private static System.Func<float, int> axisOf;
+    /// <summary>今のゴーストを作った軸（-1＝まだ）</summary>
+    private static int ghostAxis = -1;
     private static System.Func<float, string> describe;
     private static System.Action restore;
     private static float startTime;
@@ -49,12 +54,12 @@ public static class UnitRangeSweep
     /// <summary>ゴーストを探す範囲（ユニットの動く物の一番上）</summary>
     private static readonly List<Transform> ghostRoots = new();
     private static readonly Dictionary<Color, Material> ghostMats = new();
-    /// <summary>タイムチャートの範囲の下限・上限</summary>
-    private static readonly Color GhostLoColor = new Color(0.25f, 0.6f, 1f, 0.28f);
-    private static readonly Color GhostHiColor = new Color(1f, 0.6f, 0.2f, 0.28f);
+    /// <summary>タイムチャートの範囲の下限・上限（ROS のゴースト（CRX_30iA.MakeGhostMaterial）と同じ色）</summary>
+    private static readonly Color GhostLoColor = new Color(0.15f, 0.8f, 1f, 0.35f);
+    private static readonly Color GhostHiColor = GhostLoColor;
     /// <summary>可動範囲（KMXTool で入れた機械の端）の下限・上限</summary>
-    private static readonly Color StrokeLoColor = new Color(0.85f, 0.2f, 0.85f, 0.25f);
-    private static readonly Color StrokeHiColor = new Color(1f, 0.2f, 0.2f, 0.25f);
+    private static readonly Color StrokeLoColor = new Color(1f, 0.2f, 0.2f, 0.25f);
+    private static readonly Color StrokeHiColor = StrokeLoColor;
 
     /// <summary>往復を始める（できない時は false と理由）</summary>
     public static bool Start(UnitSetting us, out string reason)
@@ -96,15 +101,39 @@ public static class UnitRangeSweep
     }
 
     /// <summary>
-    /// ゴーストの位置（ghostMarks）の姿勢にして、動いた部品のメッシュとその時の行列を取っておく（軸が 1 本の時だけ）
+    /// ゴーストの位置（ghostMarks）の姿勢にして、動いた部品のメッシュとその時の行列を取っておく（軸が 1 本の時。何本かある時は Step で軸ごとに MakeAxisGhosts）
     /// </summary>
     private static void MakeGhosts()
     {
         ghostSets.Clear();
-        if ((axisCount != 1) || (apply == null) || (ghostRoots.Count == 0) || (ghostMarks.Count == 0))
+        ghostAxis = -1;
+        if ((axisCount != 1) || (apply == null))
         {
             return;
         }
+        MakeGhosts(apply);
+    }
+
+    /// <summary>軸が何本かある時（ロボットなど）、往復している軸のゴースト（下限・上限）を作る</summary>
+    private static void MakeAxisGhosts(int axis)
+    {
+        ghostSets.Clear();
+        ghostAxis = axis;
+        if (applyAxis == null)
+        {
+            return;
+        }
+        MakeGhosts(k => applyAxis(axis, k));
+    }
+
+    /// <summary>ゴーストの位置（ghostMarks）の姿勢を applyK で当てて、動いた部品のメッシュとその時の行列を取っておく</summary>
+    private static void MakeGhosts(System.Action<float> applyK)
+    {
+        if ((ghostRoots.Count == 0) || (ghostMarks.Count == 0))
+        {
+            return;
+        }
+        var apply = applyK;
         var filters = new List<MeshFilter>();
         var seen = new HashSet<MeshFilter>();
         foreach (var r in ghostRoots.Where(r => r != null))
@@ -149,6 +178,27 @@ public static class UnitRangeSweep
     {
         if (ghostMats.TryGetValue(c, out var m) && (m != null))
         {
+            return m;
+        }
+        // 部品のメッシュには頂点色が無いので、頂点色を掛ける Hidden/Internal-Colored では色が出ない。
+        // ROS のゴーストと同じく URP の Lit（陰影が付き形が分かる）を半透明にして使う。無ければ Unlit
+        var urp = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Universal Render Pipeline/Unlit");
+        if (urp != null)
+        {
+            m = new Material(urp) { hideFlags = HideFlags.HideAndDontSave };
+            m.SetColor("_BaseColor", c);
+            m.SetFloat("_Surface", 1f);     // 半透明
+            m.SetFloat("_Blend", 0f);       // アルファ
+            m.SetFloat("_Cull", (float)UnityEngine.Rendering.CullMode.Back);
+            m.SetFloat("_ZWrite", 0f);
+            m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.SetFloat("_SrcBlendAlpha", (float)UnityEngine.Rendering.BlendMode.One);
+            m.SetFloat("_DstBlendAlpha", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            m.SetOverrideTag("RenderType", "Transparent");
+            m.renderQueue = 3100;
+            ghostMats[c] = m;
             return m;
         }
         var sh = Shader.Find("Hidden/Internal-Colored") ?? Shader.Find("Sprites/Default");
@@ -220,6 +270,9 @@ public static class UnitRangeSweep
         }
         Physics.SyncTransforms();
         apply = null;
+        applyAxis = null;
+        axisOf = null;
+        ghostAxis = -1;
         describe = null;
         restore = null;
         Current = null;
@@ -258,6 +311,11 @@ public static class UnitRangeSweep
         // 軸が何本かある時は、軸ごとに順に往復（往復 1 回ずつ）
         var t = (Time.unscaledTime - startTime) / SweepSec;
         var k = Mathf.PingPong(t, 1f);
+        if ((axisCount > 1) && (axisOf != null) && (axisOf(t) != ghostAxis))
+        {
+            // 往復する軸が変わった：その軸の下限・上限のゴーストを作り直す
+            MakeAxisGhosts(axisOf(t));
+        }
         apply(axisCount > 1 ? t : k);
         Physics.SyncTransforms();
         Text = describe?.Invoke(axisCount > 1 ? t : k) ?? "";
@@ -268,6 +326,9 @@ public static class UnitRangeSweep
     {
         reason = null;
         axisCount = 1;
+        applyAxis = null;
+        axisOf = null;
+        ghostAxis = -1;
         freeze = true;
         ghostRoots.Clear();
         ghostMarks.Clear();
@@ -310,7 +371,7 @@ public static class UnitRangeSweep
         var min = lo[comp];
         var max = hi[comp];
         // 可動範囲（KMXTool で入れた機械の端）があれば、その端から端まで往復する。
-        // ゴーストは、可動範囲の端（紫・赤）と、タイムチャートの範囲の端（青・橙）
+        // ゴーストは、可動範囲の端（赤）と、タイムチャートの範囲の端（ROS のゴーストと同じ水色）
         var sComp = 0;
         float sMin = 0f, sMax = 0f;
         var hasStroke = !modeChange && mi.TryStrokeRange(out sComp, out sMin, out sMax);
@@ -402,7 +463,7 @@ public static class UnitRangeSweep
             last = v;
         };
         describe = k => $"{us.name} を{(hasStroke ? "可動範囲" : "タイムチャートの範囲")} {Show(min)}〜{Show(max)} で往復中（今 {Show(Mathf.Lerp(min, max, k))}）。"
-            + (hasStroke ? "紫・赤＝可動範囲の端、青・橙＝タイムチャートの端" : "青＝下限・橙＝上限（可動範囲は KMXTool で未設定）");
+            + (hasStroke ? "赤＝可動範囲の端、水色＝タイムチャートの端" : "水色＝下限と上限（可動範囲は KMXTool で未設定）");
         restore = () =>
         {
             if (!modeChange)
@@ -469,7 +530,7 @@ public static class UnitRangeSweep
                 body.localPosition = p;
             }
         };
-        describe = k => $"{us.name} を {Show(lo[comp])}〜{Show(hi[comp])} で往復中（今 {Show(Mathf.Lerp(lo[comp], hi[comp], k))}）。青＝下限・橙＝上限";
+        describe = k => $"{us.name} を {Show(lo[comp])}〜{Show(hi[comp])} で往復中（今 {Show(Mathf.Lerp(lo[comp], hi[comp], k))}）。水色＝下限と上限";
         restore = () =>
         {
             body.localPosition = savedPos;
@@ -493,6 +554,15 @@ public static class UnitRangeSweep
         var savedValues = axes.Select(a => a.get != null ? a.get() : a.min).ToList();
         script.ManualMode = true;
         axisCount = axes.Count;
+        // ロボットは値を入れても次の物理の更新まで姿勢が変わらないので、その場で逆解を解いて当てる（ゴーストの姿勢を取るため）
+        var kin = script as Kinematics3D;
+        void PoseNow()
+        {
+            if (kin != null)
+            {
+                kin.setTarget(kin.CurrentTarget);
+            }
+        }
         (int axis, float k) Where(float t)
         {
             // 軸ごとに往復 1 回（2 片道）ずつ
@@ -500,15 +570,25 @@ public static class UnitRangeSweep
             var axis = ((whole % axes.Count) + axes.Count) % axes.Count;
             return (axis, Mathf.PingPong(t, 1f));
         }
-        apply = t =>
+        applyAxis = (axis, k) =>
         {
-            var (axis, k) = Where(t);
             for (var i = 0; i < axes.Count; i++)
             {
                 // 動かしていない軸は元の値
                 axes[i].set(i == axis ? Mathf.Lerp(axes[i].min, axes[i].max, k) : savedValues[i]);
             }
+            PoseNow();
         };
+        axisOf = t => Where(t).axis;
+        apply = t =>
+        {
+            var (axis, k) = Where(t);
+            applyAxis(axis, k);
+        };
+        // ゴーストは、往復している軸の下限・上限（水色）。軸が変わるたびに作り直す
+        ghostRoots.Add(script.transform);
+        ghostMarks.Add((0f, GhostLoColor));
+        ghostMarks.Add((1f, GhostHiColor));
         describe = t =>
         {
             var (axis, k) = Where(t);
@@ -521,6 +601,7 @@ public static class UnitRangeSweep
             {
                 axes[i].set(savedValues[i]);
             }
+            PoseNow();
             script.ManualMode = wasManual;
         };
         return true;
