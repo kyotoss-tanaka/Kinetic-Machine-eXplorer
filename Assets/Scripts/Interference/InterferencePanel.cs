@@ -54,7 +54,7 @@ namespace KMX.Interference
         private static readonly Col[] PotentialCols =
         {
             new("動作範囲", 64), new("ユニット A", 200), new("A が この範囲", 140), new("ユニット B", 200), new("B が この範囲", 140),
-            new("最小 mm", 74, true), new("1 周では", 64),
+            new("載っている先の軸（当たった時）", 260), new("最小 mm", 74, true), new("1 周では", 64),
         };
 
         private static float Width(Col[] cols) => Pad * 2f + cols.Sum(c => c.Width);
@@ -350,6 +350,7 @@ namespace KMX.Interference
                             r.Kind == Severity.Interference ? "当たる" : "近づく",
                             p.A.Name, InterferenceMonitor.RangeText(r.A0, r.A1, p.UnitA),
                             p.B.Name, p.HasB ? InterferenceMonitor.RangeText(r.B0, r.B1, p.UnitB) : "（動かない）",
+                            r.AncestorText,
                             Mm(p.MinClearance), p.HitInCycle ? "干渉" : p.WarnInCycle ? "警告" : "なし",
                         });
                         colors.Add(r.Kind == Severity.Interference ? new Color(1f, 0.45f, 0.45f) : new Color(1f, 0.75f, 0.3f));
@@ -359,12 +360,13 @@ namespace KMX.Interference
                         clicks.Add(() => mon.PreviewRange(pp, rr, rr));
                     }
                 }
-                note = "各軸をストロークの端から端まで（1 周で通る位置の最小〜最大）動かし、2 つのユニットの位置を全部組み合わせて調べた結果です。"
+                note = "各軸を端から端まで動かし、2 つのユニットの位置を全部組み合わせて調べた結果です。端は、KMXTool で可動範囲を入れた軸はその可動範囲、入れていない軸はタイムチャートの範囲（1 周で通る位置の最小〜最大）です。"
                     + "A が「A が この範囲」にいる間に B が「B が この範囲」に入ると当たります（範囲は刻みの半分だけ広げた安全側。直動 5 mm・回転 2° ごと）。"
                     + "どちらか片方を範囲の外に保てば当たらないので、カムポジ・インターロックの範囲に使えます。B が（動かない）の行は、A がその範囲に入るだけで当たります。"
                     + "「1 周では なし」の組は、今のタイミングで避けている組です。位置は KMX の値（動作設定の位置）で、PLC の座標とずれる時はオフセットを足してください。"
                     + "ロボットと、載っている先の軸どうしの組は含みません。"
-                    + "行を押すと、全体の時間を止めて、その組の 2 つの軸を「この範囲」の端から端まで行き来させます。もう一度押すか「表示をやめて動かす」で続きから動きます。";
+                    + "行を押すと、全体の時間を止めて、その組の 2 つの軸を「この範囲」の端から端まで行き来させます。もう一度押すか「表示をやめて動かす」で続きから動きます。"
+                    + "「載っている先の軸」は、A・B が載って動く軸（横送りなど）の、当たった時の位置です（1 周で取る位置の代表で調べています）。行を押すと、その軸は一番深く当たった時の位置に置きます。";
             }
 
             var width = Width(cols);

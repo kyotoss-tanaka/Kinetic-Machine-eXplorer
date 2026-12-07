@@ -126,7 +126,8 @@ namespace KMX.Interference
         private const int KeepGenerations = 6;
         /// <summary>1 周で残すすき間の数（同じ値が続く所は 1 つ）の上限。超えた組は残さない（次も計算し直す）</summary>
         private const long MaxRecordedRuns = 40_000_000;
-        private const int CacheFileVersion = 1;
+        /// <summary>2：動作範囲の結果に、載っている先の軸の姿勢を足した（12/7）</summary>
+        private const int CacheFileVersion = 2;
 
         /// <summary>計算の番号（使った結果の印）</summary>
         private int generation;
@@ -194,6 +195,12 @@ namespace KMX.Interference
             public AxisInfo A, B;
             public bool SameAxis;
             public float[,] Grid;
+            /// <summary>格子ごとの、すき間が一番小さかった時の載っている先の姿勢（ka × KbN ＋ kb。無ければ -1）</summary>
+            public int[,] GridK;
+            public int KbN = 1;
+            /// <summary>載っている先の軸（A 側・B 側）と、その値の組み合わせ（姿勢ごと）</summary>
+            public AxisInfo[] AncA = Array.Empty<AxisInfo>(), AncB = Array.Empty<AxisInfo>();
+            public float[][] ConfA = Array.Empty<float[]>(), ConfB = Array.Empty<float[]>();
             public float MinC = float.PositiveInfinity;
             public ulong WorstKey;
             public int Gen;
@@ -597,6 +604,22 @@ namespace KMX.Interference
                             }
                             w.Write(v.MinC);
                             w.Write(v.WorstKey);
+                            // 載っている先の軸と姿勢・格子ごとの姿勢
+                            w.Write(v.KbN);
+                            WriteAnc(w, v.AncA, v.ConfA);
+                            WriteAnc(w, v.AncB, v.ConfB);
+                            var hasK = v.GridK != null;
+                            w.Write(hasK);
+                            if (hasK)
+                            {
+                                for (var i = 0; i < na; i++)
+                                {
+                                    for (var j = 0; j < nb; j++)
+                                    {
+                                        w.Write(v.GridK[i, j]);
+                                    }
+                                }
+                            }
                         }
                     }
                     if (File.Exists(path))
@@ -610,6 +633,45 @@ namespace KMX.Interference
                     Debug.LogWarning($"{Tag} 前の結果をファイルに書けません：{ex.Message}");
                 }
             });
+        }
+
+        private static void WriteAnc(BinaryWriter w, AxisInfo[] anc, float[][] conf)
+        {
+            w.Write(anc.Length);
+            foreach (var a in anc)
+            {
+                w.Write(a.Name ?? "");
+                w.Write(a.Unit ?? "");
+                w.Write(a.Rotary);
+            }
+            w.Write(conf.Length);
+            foreach (var c in conf)
+            {
+                w.Write(c.Length);
+                foreach (var x in c)
+                {
+                    w.Write(x);
+                }
+            }
+        }
+
+        private static (AxisInfo[], float[][]) ReadAnc(BinaryReader r)
+        {
+            var anc = new AxisInfo[r.ReadInt32()];
+            for (var i = 0; i < anc.Length; i++)
+            {
+                anc[i] = new AxisInfo { Name = r.ReadString(), Unit = r.ReadString(), Rotary = r.ReadBoolean() };
+            }
+            var conf = new float[r.ReadInt32()][];
+            for (var i = 0; i < conf.Length; i++)
+            {
+                conf[i] = new float[r.ReadInt32()];
+                for (var j = 0; j < conf[i].Length; j++)
+                {
+                    conf[i][j] = r.ReadSingle();
+                }
+            }
+            return (anc, conf);
         }
 
         /// <summary>ファイルから前の結果を読む（別スレッド。読めない時は何も残っていないのと同じ）</summary>
@@ -734,6 +796,20 @@ namespace KMX.Interference
                         }
                         v.MinC = r.ReadSingle();
                         v.WorstKey = r.ReadUInt64();
+                        v.KbN = r.ReadInt32();
+                        (v.AncA, v.ConfA) = ReadAnc(r);
+                        (v.AncB, v.ConfB) = ReadAnc(r);
+                        if (r.ReadBoolean())
+                        {
+                            v.GridK = new int[na, nb];
+                            for (var a = 0; a < na; a++)
+                            {
+                                for (var b = 0; b < nb; b++)
+                                {
+                                    v.GridK[a, b] = r.ReadInt32();
+                                }
+                            }
+                        }
                     }
                     rgs[k] = v;
                 }

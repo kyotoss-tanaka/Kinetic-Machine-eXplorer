@@ -57,7 +57,13 @@ public class CanvasMenuTimeScript : CanvasMenuBaseScript
         if (comInner != null)
         {
             var history = HistoryRecorder.Instance;
-            if ((history != null) && history.IsViewing)
+            var mon = KMX.Interference.InterferenceMonitor.Instance;
+            if ((mon != null) && mon.IsTimePreview)
+            {
+                // 干渉チェックの 1 周の時刻を表示中
+                cycle.text = $"Cycle Time : {mon.PreviewTimeMs % comInner.viewCycle} msec（干渉チェック 1 周の {mon.PreviewTimeMs} ms）";
+            }
+            else if ((history != null) && history.IsViewing)
             {
                 // 過去を表示中：表示している時刻と、今からどれだけ前か
                 cycle.text = $"Cycle Time : {(history.ViewTime % comInner.viewCycle)} msec ({(history.ViewTime - history.NowTime) / 1000f:0.00}s)";
@@ -112,6 +118,15 @@ public class CanvasMenuTimeScript : CanvasMenuBaseScript
         input.onValueChanged.RemoveAllListeners();
     }
 
+    /// <summary>ほかの画面（干渉チェックの結果の表）から Stop を入れる・外す（チェックの変化で止める処理も動く）</summary>
+    public void SetStopFromOutside(bool on)
+    {
+        if ((toggle != null) && (toggle.isOn != on))
+        {
+            toggle.isOn = on;
+        }
+    }
+
     #region イベント処理
     /// <summary>
     /// トグル変更イベント
@@ -119,6 +134,12 @@ public class CanvasMenuTimeScript : CanvasMenuBaseScript
     /// <param name="value"></param>
     private void toggle_onValueChanged(bool value)
     {
+        // 干渉チェックの 1 周の時刻を表示中に Stop を外したら、表示をやめて続きから動かす
+        var mon = KMX.Interference.InterferenceMonitor.Instance;
+        if (!value && (mon != null) && mon.IsPreviewing)
+        {
+            mon.EndPreviewFromTimeController();
+        }
         // 過去を表示中に再生したら、記録をその時刻から再生し、今に追いついたら続きを動かす。
         // 再生中に止めたら、その時刻で止める
         var history = HistoryRecorder.Instance;
@@ -183,6 +204,13 @@ public class CanvasMenuTimeScript : CanvasMenuBaseScript
         int value = 0;
         if (int.TryParse(inputStep.text, out value))
         {
+            // 干渉チェックの 1 周の時刻を表示中は、その時刻を戻す
+            var mon = KMX.Interference.InterferenceMonitor.Instance;
+            if ((mon != null) && mon.IsTimePreview)
+            {
+                mon.StepPreview(-value);
+                return;
+            }
             // 記録した見た目を表示する（シミュレーションの時刻は戻さない。戻すと動作設定の行や位置が戻らず崩れるため）。
             // 履歴を使わない設定の時は従来どおり時刻を戻す
             var history = HistoryRecorder.Instance;
@@ -206,6 +234,13 @@ public class CanvasMenuTimeScript : CanvasMenuBaseScript
         int value = 0;
         if (int.TryParse(inputStep.text, out value))
         {
+            // 干渉チェックの 1 周の時刻を表示中は、その時刻を進める
+            var mon = KMX.Interference.InterferenceMonitor.Instance;
+            if ((mon != null) && mon.IsTimePreview)
+            {
+                mon.StepPreview(value);
+                return;
+            }
             var history = HistoryRecorder.Instance;
             if ((history != null) && history.IsViewing)
             {

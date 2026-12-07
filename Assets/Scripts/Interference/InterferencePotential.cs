@@ -27,6 +27,12 @@ namespace KMX.Interference
             public float A0, A1;
             /// <summary>B が動かない部分の時は NaN</summary>
             public float B0 = float.NaN, B1 = float.NaN;
+            /// <summary>当たった時の載っている先の軸の位置の範囲（表に出す。"A：" "B：" を付けた名前・表の単位）</summary>
+            public readonly List<(string Name, float Lo, float Hi, string Unit)> Ancestors = new();
+            /// <summary>この範囲で一番深く当たった時の載っている先の軸の値（軸の単位。行を押した時に置く）</summary>
+            public float[] PreviewAncA, PreviewAncB;
+            /// <summary>載っている先の軸の位置の文字（表の列）</summary>
+            public string AncestorText => (Ancestors.Count == 0) ? "-" : string.Join("・", Ancestors.Select(a => RangeText(a.Lo, a.Hi, a.Unit).Insert(0, a.Name + " ")));
         }
 
         /// <summary>動作範囲で当たる・近づく可能性のある、リンクの組</summary>
@@ -391,12 +397,25 @@ namespace KMX.Interference
                     grid[i, j] = float.PositiveInfinity;
                 }
             }
+            var kaN = sa.Configs.Count;
+            var kbN = (sb == null) ? 1 : sb.Configs.Count;
+            var gridK = new int[na, nb];
+            for (var i = 0; i < na; i++)
+            {
+                for (var j = 0; j < nb; j++)
+                {
+                    gridK[i, j] = -1;
+                }
+            }
+            static AxisInfo AncInfo(ValueAxis ax) => new() { Name = ax.Name, Unit = ax.Unit, Rotary = ax.Rotary };
             var res = new RangeResult
             {
                 SigA = la.Sig, A = Info(sa), B = ((sb != null) && !sameAxis) ? Info(sb) : null, SameAxis = sameAxis, Grid = grid,
+                GridK = gridK, KbN = kbN,
+                AncA = sa.Ancestors.Select(AncInfo).ToArray(), ConfA = sa.Configs.ToArray(),
+                AncB = ((sb != null) && !sameAxis) ? sb.Ancestors.Select(AncInfo).ToArray() : Array.Empty<AxisInfo>(),
+                ConfB = ((sb != null) && !sameAxis) ? sb.Configs.ToArray() : Array.Empty<float[]>(),
             };
-            var kaN = sa.Configs.Count;
-            var kbN = (sb == null) ? 1 : sb.Configs.Count;
 
             // 調べる部品全部を包む球（リンクの座標）。リンクどうしの球が残す幅より離れている姿勢は、部品の組を見ずに飛ばす
             static (Vector3 c, float r) Bound(List<Part> ps)
@@ -431,6 +450,7 @@ namespace KMX.Interference
                     for (var j = 0; j < nb; j++)
                     {
                         var g = grid[i, j];
+                        var gk = gridK[i, j];
                         for (var kb = 0; (kb < kbN) && (g >= 0f); kb++)
                         {
                             Matrix4x4 mB;
@@ -490,6 +510,7 @@ namespace KMX.Interference
                                 if (c < g)
                                 {
                                     g = c;
+                                    gk = ka * kbN + kb;
                                 }
                                 if (c < 0f)
                                 {
@@ -498,6 +519,7 @@ namespace KMX.Interference
                             }
                         }
                         grid[i, j] = g;
+                        gridK[i, j] = gk;
                     }
                 }
                 return x;
@@ -651,9 +673,11 @@ namespace KMX.Interference
                     int i0 = i, i1 = i, j0 = j, j1 = j;
                     stack.Push((i, j));
                     seen[i, j] = true;
+                    var cells = new List<(int, int)>();
                     while (stack.Count > 0)
                     {
                         var (x, y) = stack.Pop();
+                        cells.Add((x, y));
                         i0 = Math.Min(i0, x); i1 = Math.Max(i1, x);
                         j0 = Math.Min(j0, y); j1 = Math.Max(j1, y);
                         foreach (var (dx, dy) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
@@ -677,10 +701,98 @@ namespace KMX.Interference
                     {
                         (rg.B0, rg.B1) = Span(r.B, j0, j1);
                     }
+                    AddAncestors(r, rg, cells);
                     pp.Regions.Add(rg);
                 }
             }
             return pp;
+        }
+
+        /// <summary>
+        /// 範囲のマスで当たっていた時の載っている先の軸の位置の範囲と、一番深く当たった時の値（行を押した時に置く）を出す
+        /// </summary>
+        private static void AddAncestors(RangeResult r, RangeRegion rg, List<(int i, int j)> cells)
+        {
+            if ((r.GridK == null) || ((r.AncA.Length == 0) && (r.AncB.Length == 0)))
+            {
+                return;
+            }
+            var kbN = Math.Max(1, r.KbN);
+            var lo = new float[r.AncA.Length + r.AncB.Length];
+            var hi = new float[lo.Length];
+            for (var m = 0; m < lo.Length; m++)
+            {
+                lo[m] = float.PositiveInfinity;
+                hi[m] = float.NegativeInfinity;
+            }
+            var worst = float.PositiveInfinity;
+            var worstK = -1;
+            foreach (var (i, j) in cells)
+            {
+                var k = r.GridK[i, j];
+                if (k < 0)
+                {
+                    continue;
+                }
+                int ka = k / kbN, kb = k % kbN;
+                for (var m = 0; m < r.AncA.Length; m++)
+                {
+                    if ((ka < r.ConfA.Length) && (m < r.ConfA[ka].Length))
+                    {
+                        var v = r.ConfA[ka][m];
+                        lo[m] = Mathf.Min(lo[m], v);
+                        hi[m] = Mathf.Max(hi[m], v);
+                    }
+                }
+                for (var m = 0; m < r.AncB.Length; m++)
+                {
+                    if ((kb < r.ConfB.Length) && (m < r.ConfB[kb].Length))
+                    {
+                        var v = r.ConfB[kb][m];
+                        lo[r.AncA.Length + m] = Mathf.Min(lo[r.AncA.Length + m], v);
+                        hi[r.AncA.Length + m] = Mathf.Max(hi[r.AncA.Length + m], v);
+                    }
+                }
+                if (r.Grid[i, j] < worst)
+                {
+                    worst = r.Grid[i, j];
+                    worstK = k;
+                }
+            }
+            for (var m = 0; m < lo.Length; m++)
+            {
+                if (float.IsInfinity(lo[m]))
+                {
+                    continue;
+                }
+                var ax = (m < r.AncA.Length) ? r.AncA[m] : r.AncB[m - r.AncA.Length];
+                var side = (m < r.AncA.Length) ? "A：" : "B：";
+                float d0 = ax.Display(lo[m]), d1 = ax.Display(hi[m]);
+                rg.Ancestors.Add((side + ax.Name, Mathf.Min(d0, d1), Mathf.Max(d0, d1), ax.Unit));
+            }
+            if (worstK >= 0)
+            {
+                int ka = worstK / kbN, kb = worstK % kbN;
+                rg.PreviewAncA = (ka < r.ConfA.Length) ? r.ConfA[ka] : null;
+                rg.PreviewAncB = (kb < r.ConfB.Length) ? r.ConfB[kb] : null;
+            }
+        }
+
+        /// <summary>
+        /// リンクを動かす軸の、載っている先の軸（根元から順ではなく、すぐ上から順。動作範囲の計算と同じ並び）
+        /// </summary>
+        private List<ValueAxis> AncestorAxes(Link l, ValueAxis ax)
+        {
+            var list = new List<ValueAxis>();
+            var byBody = links.ToDictionary(d => d.Body, d => d);
+            for (var p = l.Body.parent; p != null; p = p.parent)
+            {
+                if (byBody.TryGetValue(p, out var up) && linkAxis.TryGetValue(up, out var upAx) && (upAx != ax) && !list.Contains(upAx))
+                {
+                    list.Add(upAx);
+                }
+            }
+            return list;
         }
 
         /// <summary>格子の i0〜i1 の範囲を、刻みの半分だけ広げて（ストロークの中に収め）表の単位で返す</summary>

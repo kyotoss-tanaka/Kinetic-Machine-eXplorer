@@ -353,6 +353,9 @@ namespace KMX.Interference
             public float Display(float v) => Rotary ? v : v * 1000f;
             public string Unit => Rotary ? "°" : "mm";
 
+            /// <summary>可動範囲（KMXTool で入れた機械の端）を使っているか</summary>
+            public bool StrokeRange;
+
             protected void SetRange(IEnumerable<Vector3> values)
             {
                 Min = float.PositiveInfinity;
@@ -361,6 +364,18 @@ namespace KMX.Interference
                 {
                     Min = Mathf.Min(Min, p[Comp]);
                     Max = Mathf.Max(Max, p[Comp]);
+                }
+            }
+
+            /// <summary>可動範囲が入っていれば、動作範囲をそれにする（1 周で通る範囲の代わりに、機械の端から端まで調べる）</summary>
+            protected void UseStroke(MotionInternal motion)
+            {
+                StrokeRange = false;
+                if ((motion != null) && motion.TryStrokeRange(out var c, out var mn, out var mx) && (c == Comp))
+                {
+                    Min = mn;
+                    Max = mx;
+                    StrokeRange = true;
                 }
             }
         }
@@ -380,6 +395,7 @@ namespace KMX.Interference
                 Rotary = Motion.isRotate;
                 Comp = (Motion.ValueOf(Vector3.right) != 0f) ? 0 : (Motion.ValueOf(Vector3.up) != 0f) ? 1 : 2;
                 SetRange(Pos);
+                UseStroke(Motion);
             }
 
             public override float ValueAt(long t) => At(t)[Comp];
@@ -415,6 +431,9 @@ namespace KMX.Interference
                 h.Add(Pose);
                 h.Add(Rotary);
                 h.Add(Pos);
+                // 可動範囲（動作範囲の計算に使う）
+                h.Add(Min);
+                h.Add(Max);
                 Hash = h.Value;
             }
 
@@ -553,6 +572,10 @@ namespace KMX.Interference
                 var d = hi - lo;
                 Comp = (d.x >= d.y && d.x >= d.z) ? 0 : (d.y >= d.z) ? 1 : 2;
                 SetRange(Pos);
+                if (!ModeChange)
+                {
+                    UseStroke(Motion);
+                }
             }
 
             public override float ValueAt(long t) => Pos[(int)(t % Cycle)][Comp];
@@ -649,6 +672,8 @@ namespace KMX.Interference
                 h.Add(Rotary);
                 h.Add(ModeChange);
                 h.Add(Pos);
+                h.Add(Min);
+                h.Add(Max);
                 Hash = h.Value;
             }
 

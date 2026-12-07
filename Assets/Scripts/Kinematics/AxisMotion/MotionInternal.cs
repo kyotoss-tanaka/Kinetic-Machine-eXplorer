@@ -829,6 +829,34 @@ public class MotionInternal : AxisMotionBase
         return prevEndSpeed;
     }
 
+    /// <summary>
+    /// 可動範囲（KMXTool で入れた機械の端）を、位置の値（直動はローカルの m、回転は °）にする。
+    /// 目標位置と同じく、位置 × 向き ＋ オフセット。モード変更の軸や、入れていない時は false
+    /// </summary>
+    public bool TryStrokeRange(out int comp, out float min, out float max)
+    {
+        var s = unitSetting?.actionSetting;
+        comp = Mathf.Clamp(s?.axis ?? 0, 0, 2);
+        min = max = 0f;
+        if ((s == null) || !s.useStroke || exModeChange)
+        {
+            return false;
+        }
+        var first = (s.actions != null) && (s.actions.Count > 0) ? s.actions[0] : null;
+        var dir = (first != null) ? first.dir : ((s.dir == 0) ? 1 : s.dir);
+        var offset = (first != null) ? first.offset : s.offset;
+        float Conv(float v)
+        {
+            var x = v * dir + offset;
+            return isRotate ? x : x / Thousand;
+        }
+        var a = Conv(s.strokeMin);
+        var b = Conv(s.strokeMax);
+        min = Mathf.Min(a, b);
+        max = Mathf.Max(a, b);
+        return max > min;
+    }
+
     private float armRadiusMm = -1f;
 
     /// <summary>

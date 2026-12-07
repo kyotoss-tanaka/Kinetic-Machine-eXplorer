@@ -454,6 +454,12 @@ namespace Parameters
         /// </summary>
         public bool exModeChange { get; set; }
         /// <summary>
+        /// 可動範囲（機械として動ける範囲）を使うか・下限・上限（KMXTool のタイムチャートの位置と同じ単位・同じ基準。直動 mm・回転 °）
+        /// </summary>
+        public bool useStroke { get; set; }
+        public float strokeMin { get; set; }
+        public float strokeMax { get; set; }
+        /// <summary>
         /// 動作ファイル
         /// </summary>
         public bool file { get; set; }

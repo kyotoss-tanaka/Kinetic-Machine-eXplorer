@@ -1,4 +1,5 @@
-using System;
+﻿using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace KMX.Interference
@@ -22,9 +23,21 @@ namespace KMX.Interference
         private float previewA0, previewA1, previewB0, previewB1;
         private float previewStart;
         private string previewLabel;
+        private string previewAncText = "";
 
         /// <summary>結果の表から姿勢を見せているか</summary>
         public bool IsPreviewing => previewMode != 0;
+
+        /// <summary>1 周の時刻を見せているか（Time Controller の Prev / Next でこの時刻を動かす）</summary>
+        public bool IsTimePreview => previewMode == 1;
+
+        /// <summary>見せている 1 周の中の時刻 [ms]</summary>
+        public long PreviewTimeMs { get; private set; }
+
+        private string previewTimeLabel;
+        private bool previewSavedStop;
+        /// <summary>Time Controller の Stop を外したことで、見せるのをやめている途中（Stop を付け直さない）</summary>
+        private bool endingFromTimeController;
 
         /// <summary>見せている物の説明（表の上に出す）</summary>
         public string PreviewText { get; private set; } = "";
@@ -39,6 +52,7 @@ namespace KMX.Interference
             {
                 return;
             }
+            var first = previewMode == 0;
             BeginPreview();
             RestoreAll();
             var t = ((ms % CycleMs) + CycleMs) % CycleMs;
@@ -46,7 +60,48 @@ namespace KMX.Interference
             Physics.SyncTransforms();
             previewMode = 1;
             PreviewKey = key;
-            PreviewText = $"表示中：1 周の {t} ms（{label}）。全体の時間は止めています";
+            PreviewTimeMs = t;
+            previewTimeLabel = label;
+            PreviewText = TimeText();
+            // Time Controller の Stop にチェックを入れる（Prev / Next でこの時刻を動かせる）
+            if (first)
+            {
+                var tc = FindAnyObjectByType<CanvasMenuTimeScript>();
+                var inner = FindAnyObjectByType<ComInner>();
+                previewSavedStop = (inner != null) && inner.isStop;
+                tc?.SetStopFromOutside(true);
+            }
+        }
+
+        /// <summary>見せている 1 周の時刻を deltaMs だけ動かす（Time Controller の Prev / Next）</summary>
+        public void StepPreview(int deltaMs)
+        {
+            if ((previewMode != 1) || (CycleMs <= 0))
+            {
+                return;
+            }
+            var t = (((PreviewTimeMs + deltaMs) % CycleMs) + CycleMs) % CycleMs;
+            // 近い時刻へ順にたどるので、Restore せずに続けて当てる（拡張機構の解の枝が続く）
+            ApplyAll(t);
+            Physics.SyncTransforms();
+            PreviewTimeMs = t;
+            PreviewText = TimeText();
+        }
+
+        private string TimeText() => $"表示中：1 周の {PreviewTimeMs} ms（{previewTimeLabel}）。Time Controller の Prev / Next で時刻を動かせます。Stop を外すと続きから動きます";
+
+        /// <summary>Time Controller の Stop を外した時（見せるのをやめて続きから動かす。Stop は付け直さない）</summary>
+        public void EndPreviewFromTimeController()
+        {
+            endingFromTimeController = true;
+            try
+            {
+                EndPreview(true);
+            }
+            finally
+            {
+                endingFromTimeController = false;
+            }
         }
 
         /// <summary>動作範囲の行の、2 つの軸を当たる範囲の端から端まで行き来させる</summary>
@@ -72,6 +127,30 @@ namespace KMX.Interference
                 previewB0 = FromDisplay(b, r.B0);
                 previewB1 = FromDisplay(b, r.B1);
             }
+            // 載っている先の軸（横送りなど）を、この範囲で一番深く当たった時の位置に置く
+            var placed = new List<string>();
+            void PlaceAncestors(List<ValueAxis> anc, float[] vals)
+            {
+                if (vals == null)
+                {
+                    return;
+                }
+                for (var m = 0; (m < anc.Count) && (m < vals.Length); m++)
+                {
+                    if ((anc[m] == a) || (anc[m] == b))
+                    {
+                        continue;
+                    }
+                    anc[m].ApplyValue(vals[m]);
+                    placed.Add($"{anc[m].Name} {anc[m].Display(vals[m]):0.#} {anc[m].Unit}");
+                }
+            }
+            PlaceAncestors(AncestorAxes(p.A, a), r.PreviewAncA);
+            if (b != null)
+            {
+                PlaceAncestors(AncestorAxes(p.B, b), r.PreviewAncB);
+            }
+            previewAncText = (placed.Count > 0) ? $"（載っている先：{string.Join("・", placed)}）" : "";
             previewStart = Time.unscaledTime;
             previewMode = 2;
             PreviewKey = key;
@@ -96,11 +175,17 @@ namespace KMX.Interference
                 RestoreAll();
                 Physics.SyncTransforms();
             }
+            var wasTime = previewMode == 1;
             previewMode = 0;
             previewA = null;
             previewB = null;
             PreviewKey = null;
             PreviewText = "";
+            // Time Controller の Stop を押す前の状態に戻す（Stop を外してやめた時はそのまま）
+            if (wasTime && !endingFromTimeController && restore)
+            {
+                FindAnyObjectByType<CanvasMenuTimeScript>()?.SetStopFromOutside(previewSavedStop);
+            }
             Time.timeScale = previewSavedScale;
             // 止めている間の経過時間を内部処理の時刻に入れない
             FindAnyObjectByType<ComInner>()?.ResyncClock();
@@ -141,7 +226,7 @@ namespace KMX.Interference
             }
             stamp++;
             Physics.SyncTransforms();
-            PreviewText = $"表示中：{previewLabel} を端から端まで（今 {text}）。ほかの軸と全体の時間は止めています";
+            PreviewText = $"表示中：{previewLabel} を端から端まで（今 {text}）{previewAncText}。ほかの軸と全体の時間は止めています";
         }
 
         /// <summary>表の単位（直動 mm・回転 °）→ 軸の値（直動 m・回転 °）</summary>
