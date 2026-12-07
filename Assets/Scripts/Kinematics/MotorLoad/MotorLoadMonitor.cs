@@ -2381,7 +2381,7 @@ public partial class MotorLoadMonitor : MonoBehaviour
     #region 動作設定から 1 ms 刻みで 1 サイクル分を作る
     private Coroutine simRoutine;
     /// <summary>1 フレームに使ってよい計算の時間 [ms]（読み込みの後にフレームを分けて計算する）</summary>
-    private const double SimBudgetMs = 6;
+    private const double SimBudgetMs = 20;
     /// <summary>速度・加速度を出す差分の幅 [ms]（位置の丸めの影響を小さくするため 1 ms より広く取る）</summary>
     private const int DiffStep = 2;
     private int simDone;
@@ -2416,8 +2416,11 @@ public partial class MotorLoadMonitor : MonoBehaviour
                 cycles[t] = (cp, cn);
             }
         }
+        // 軸ごとの計算時間（どこが重いかをログに出す）
+        var times = new List<string>();
         foreach (var t in singles)
         {
+            var t0 = Time.realtimeSinceStartup;
             if (cycles.TryGetValue(t, out var cyc))
             {
                 var pos = cyc.pos;
@@ -2445,19 +2448,22 @@ public partial class MotorLoadMonitor : MonoBehaviour
                     yield return SimulateTrack(t, pos, n, sw);
                     made++;
                 }
+                times.Add($"{t.name} {Time.realtimeSinceStartup - t0:0.0}");
             }
             simDone++;
         }
         foreach (var r in robotList)
         {
+            var t0 = Time.realtimeSinceStartup;
             yield return SimulateRobot(r, sw);
             if (r.offline)
             {
                 made++;
             }
+            times.Add($"{r.unit?.name} {Time.realtimeSinceStartup - t0:0.0}");
             simDone++;
         }
-        Debug.Log($"[MotorLoad] 動作設定から 1 ms 刻みで 1 サイクル分を作りました：{made} 個（{Time.realtimeSinceStartup - started:0.0} 秒）。残りの軸は動かした時の値を使います");
+        Debug.Log($"[MotorLoad] 動作設定から 1 ms 刻みで 1 サイクル分を作りました：{made} 個（{Time.realtimeSinceStartup - started:0.0} 秒。軸ごと {string.Join("・", times)} 秒）。残りの軸は動かした時の値を使います");
         shownGraphTrack = null;
         simRoutine = null;
     }
@@ -3020,7 +3026,157 @@ public partial class MotorLoadMonitor : MonoBehaviour
     }
 
     /// <summary>1 本の軸（直動・回転）</summary>
+    /// <summary>
+    /// 1 本で動く軸の 1 サイクル。直動は数式だけ、回転は軸まわりに回すだけなので、慣性は一定・重力のトルクは回転の式で出せる。
+    /// 最初に 1 点だけ実際に回して式と合うか確かめ（ほかの向きにも傾いている軸などは合わない）、合えば別スレッドで一気に計算する。
+    /// 合わない軸は、部品を 1 ms ごとに実際に動かす SimulateTrackPosed で計算する
+    /// </summary>
     private IEnumerator SimulateTrack(Track t, Vector3[] pos, int n, System.Diagnostics.Stopwatch sw)
+    {
+        var parent = t.move.parent;
+        var scale = (parent != null) ? Mathf.Abs(parent.lossyScale.x) : 1f;
+        var q = new double[n];
+        for (var i = 0; i < n; i++)
+        {
+            q[i] = Vector3.Dot(pos[i], t.axisLocal) * (t.rotary ? 1.0 : scale);
+        }
+        var axisWorld = ((parent != null) ? parent.TransformDirection(t.axisLocal) : t.axisLocal).normalized;
+        var g = Gravity();
+        // 回転：基準の姿勢（pos[0]）で、各かたまりの重心の位置（回転の中心から）と軸まわりの慣性を取る
+        var r0 = new List<(Vector3 r, float mass, float sign)>();
+        var inertia = 0f;
+        if (t.rotary)
+        {
+            var poseTr = (t.motion == null) ? t.table?.MovingTransform : null;
+            var savedPos = (poseTr != null) ? poseTr.localPosition : Vector3.zero;
+            var savedRot = (poseTr != null) ? poseTr.localRotation : Quaternion.identity;
+            var ok = true;
+            try
+            {
+                PoseTrack(t, pos[0]);
+                var o0 = t.move.position;
+                foreach (var b in t.blobs)
+                {
+                    if (b.node == null)
+                    {
+                        continue;
+                    }
+                    var r = WorldCog(b, cogMap) - o0;
+                    r0.Add((r, b.mass, b.sign));
+                    inertia += b.sign * (b.mass * Vector3.Cross(axisWorld, r).sqrMagnitude + AxisInertia(b, axisWorld, cogMap));
+                }
+                // 式が合うか：基準から一番回った点で、実際の重心と式で回した重心を比べる
+                var far = 0;
+                var farAng = 0f;
+                for (var i = 0; i < n; i++)
+                {
+                    var d = Mathf.Abs(Mathf.DeltaAngle((float)q[0], (float)q[i]));
+                    if (d > farAng)
+                    {
+                        farAng = d;
+                        far = i;
+                    }
+                }
+                if (farAng > 0.01f)
+                {
+                    PoseTrack(t, pos[far]);
+                    var rot = Quaternion.AngleAxis(Mathf.DeltaAngle((float)q[0], (float)q[far]), axisWorld);
+                    if ((t.move.position - o0).magnitude > 1e-4f)
+                    {
+                        ok = false;
+                    }
+                    var k = 0;
+                    foreach (var b in t.blobs)
+                    {
+                        if ((b.node == null) || !ok)
+                        {
+                            continue;
+                        }
+                        var actual = WorldCog(b, cogMap) - o0;
+                        if ((actual - rot * r0[k].r).magnitude > 1e-4f + 1e-3f * r0[k].r.magnitude)
+                        {
+                            ok = false;
+                        }
+                        k++;
+                    }
+                }
+            }
+            finally
+            {
+                RestoreTrack(t, savedPos, savedRot);
+            }
+            if (!ok)
+            {
+                yield return SimulateTrackPosed(t, pos, n, sw);
+                yield break;
+            }
+        }
+        var rpm = new float[n];
+        var torque = new float[n];
+        var jr = new float[n];
+        var posOut = new float[n];
+        var h = DiffStep / 1000.0;
+        var q0 = (float)q[0];
+        void Compute()
+        {
+            for (var i = 0; i < n; i++)
+            {
+                posOut[i] = (float)(t.rotary ? q[i] : q[i] * 1000.0);
+                var prev = q[(i - DiffStep + n) % n];
+                var cur = q[i];
+                var next = q[(i + DiffStep) % n];
+                double d1, d2;
+                if (t.rotary)
+                {
+                    d1 = Mathf.DeltaAngle((float)prev, (float)next) * Mathf.Deg2Rad;
+                    d2 = (Mathf.DeltaAngle((float)cur, (float)next) - Mathf.DeltaAngle((float)prev, (float)cur)) * Mathf.Deg2Rad;
+                }
+                else
+                {
+                    d1 = next - prev;
+                    d2 = next - 2 * cur + prev;
+                }
+                var v = (float)(d1 / (2 * h));
+                var a = (float)(d2 / (h * h));
+                float load, jLoad;
+                if (t.rotary)
+                {
+                    // 軸まわりに回すだけなので、慣性は一定。重力のトルクは基準からの回転で重心を回して出す
+                    var rot = Quaternion.AngleAxis(Mathf.DeltaAngle(q0, (float)cur), axisWorld);
+                    float tg = 0;
+                    foreach (var (r, mass, sign) in r0)
+                    {
+                        tg += sign * Vector3.Dot(Vector3.Cross(rot * r, mass * g), axisWorld);
+                    }
+                    load = inertia * a - tg;
+                    jLoad = inertia * t.k * t.k;
+                }
+                else
+                {
+                    load = t.massKg * (a - Vector3.Dot(g, axisWorld));
+                    jLoad = t.massKg * t.k * t.k;
+                }
+                MotorFromLoad(t, v, a, load, jLoad, out rpm[i], out torque[i], out jr[i]);
+            }
+        }
+        var task = System.Threading.Tasks.Task.Run(Compute);
+        while (!task.IsCompleted)
+        {
+            yield return null;
+        }
+        if (task.IsFaulted)
+        {
+            Debug.LogException(task.Exception?.GetBaseException());
+            yield break;
+        }
+        sw.Restart();
+        t.SetCycle(rpm, torque, jr, posOut);
+    }
+
+    /// <summary>
+    /// 1 本で動く軸の 1 サイクルを、部品を 1 ms ごとに実際に動かして計算する（式で回せない回転の軸用）
+    /// </summary>
+    private IEnumerator SimulateTrackPosed(Track t, Vector3[] pos, int n, System.Diagnostics.Stopwatch sw)
     {
         var poseTr = (t.motion == null) ? t.table?.MovingTransform : null;
         var savedPos = (poseTr != null) ? poseTr.localPosition : Vector3.zero;
@@ -4128,6 +4284,9 @@ public partial class MotorLoadMonitor : MonoBehaviour
     /// <summary>
     /// 表の数値を今の値にする
     /// </summary>
+    /// <summary>判定を超えた値の文字の色（表の地の色の上でも読める明るい橙）</summary>
+    private static readonly Color OverColor = new Color(1f, 0.78f, 0.35f, 1f);
+
     private void RefreshValues()
     {
         if (csvLabel != null)
@@ -4170,9 +4329,9 @@ public partial class MotorLoadMonitor : MonoBehaviour
             c[12].text = t.hasCycle ? $"{t.peakTorque / t.motor.ratedTorque * 100:0}" : "—";
             c[13].text = t.hasCycle ? $"{t.maxJRatio:0.0}" : "—";
             // 原動計算シートの判定を超えたら色を変える（回転数 ≦ モータ最高と減速機の最大入力の小さい方、実効 ≦ 定格の 70%、ピーク ≦ 許容の 70%）
-            c[6].color = (t.maxRpm > t.speedLimit) ? KmxUiStyle.ButtonActive : KmxUiStyle.Text;
-            c[11].color = (rms > t.motor.ratedTorque * 0.7f) ? KmxUiStyle.ButtonActive : KmxUiStyle.Text;
-            c[12].color = (t.peakTorque > t.motor.ratedTorque * t.peakLimitRatio * 0.7f) ? KmxUiStyle.ButtonActive : KmxUiStyle.Text;
+            c[6].color = (t.maxRpm > t.speedLimit) ? OverColor : KmxUiStyle.Text;
+            c[11].color = (rms > t.motor.ratedTorque * 0.7f) ? OverColor : KmxUiStyle.Text;
+            c[12].color = (t.peakTorque > t.motor.ratedTorque * t.peakLimitRatio * 0.7f) ? OverColor : KmxUiStyle.Text;
         }
         RefreshGraphs();
     }
