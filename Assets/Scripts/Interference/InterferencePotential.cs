@@ -379,12 +379,6 @@ namespace KMX.Interference
             var pairsAB = list.Select(p => (p.A.Link == la) ? (a: p.A, b: p.B, pr: p) : (a: p.B, b: p.A, pr: p)).ToList();
             var partsA = pairsAB.Select(d => d.a).Distinct().ToList();
             var partsB = pairsAB.Select(d => d.b).Distinct().ToList();
-            var wa = partsA.ToDictionary(p => p, p => new Vector3[p.Shape.Verts.Length]);
-            var wb = partsB.ToDictionary(p => p, p => new Vector3[p.Shape.Verts.Length]);
-            var ca = partsA.ToDictionary(p => p, p => (c: Vector3.zero, r: 0f));
-            var cb = partsB.ToDictionary(p => p, p => (c: Vector3.zero, r: 0f));
-            var doneA = new HashSet<Part>();
-            var doneB = new HashSet<Part>();
 
             var na = sa.Values.Length;
             var sameAxis = (sb != null) && (sb.Axis == sa.Axis);
@@ -422,46 +416,12 @@ namespace KMX.Interference
             }
             var boundA = Bound(partsA);
             var boundB = Bound(partsB);
+            var rp = (sb == null) ? restPose[lb] : default;
 
-            // 今置いている姿勢（同じ姿勢の間は、部品の中心と、点をワールドにした物を使い回す）
-            int curKa = -1, curIa = -1;
-            Matrix4x4 mA = default;
-            void PlaceA(int k, int i)
-            {
-                if ((curKa == k) && (curIa == i))
-                {
-                    return;
-                }
-                curKa = k;
-                curIa = i;
-                doneA.Clear();
-                mA = sa.M[k, i];
-                var s = sa.S[k, i];
-                foreach (var p in partsA)
-                {
-                    ca[p] = (mA.MultiplyPoint3x4(p.Shape.Center), p.Shape.Radius * s);
-                }
-            }
-            int curKb = -2, curJb = -2;
-            Matrix4x4 curB = default;
-            void PlaceB(int k, int j, Matrix4x4 m, float s)
-            {
-                if ((curKb == k) && (curJb == j))
-                {
-                    return;
-                }
-                curKb = k;
-                curJb = j;
-                doneB.Clear();
-                curB = m;
-                foreach (var p in partsB)
-                {
-                    cb[p] = (m.MultiplyPoint3x4(p.Shape.Center), p.Shape.Radius * s);
-                }
-            }
-
-            // A の姿勢（値 i・載っている先 ka）を外側にして、その姿勢のまま B を全部動かす（A の点を何度もワールドにしない）
-            for (var i = 0; i < na; i++)
+            // A の値 i ごとに別のスレッドで調べる（重い組が 1 本のスレッドに残って全体を待たせないように）。
+            // 部品をワールドに置いた点・中心・箱は、スレッドごとの入れ物に持つ
+            var gate = new object();
+            System.Threading.Tasks.Parallel.For(0, na, () => new ScanCtx(partsA, partsB), (i, loopState, x) =>
             {
                 for (var ka = 0; ka < kaN; ka++)
                 {
@@ -478,7 +438,6 @@ namespace KMX.Interference
                             int keyK, keyJ;
                             if (sb == null)
                             {
-                                var rp = restPose[lb];
                                 (mB, sB, keyK, keyJ) = (rp.m, rp.s, -1, -1);
                             }
                             else if (sameAxis)
@@ -498,30 +457,35 @@ namespace KMX.Interference
                             {
                                 continue;
                             }
-                            PlaceA(ka, i);
-                            PlaceB(keyK, keyJ, mB, sB);
+                            x.PlaceA(ka, i, sa.M[ka, i], sa.S[ka, i]);
+                            x.PlaceB(keyK, keyJ, mB, sB);
                             foreach (var (a, b, pr) in pairsAB)
                             {
-                                var (c1, r1) = ca[a];
-                                var (c2, r2) = cb[b];
+                                var (c1, r1, box1) = x.Ca[a];
+                                var (c2, r2, box2) = x.Cb[b];
                                 if ((c1 - c2).magnitude - r1 - r2 >= rec)
                                 {
                                     continue;
                                 }
-                                if (doneA.Add(a))
+                                // 箱どうしの距離（凸包は箱の中なので、凸包どうしの距離はこれ以上）。細長い部品は球より箱の方がよく振り落とせる
+                                if (BoxGap(box1, box2) >= rec)
                                 {
-                                    ToWorld(a.Shape.Verts, mA, wa[a]);
+                                    continue;
                                 }
-                                if (doneB.Add(b))
+                                if (x.DoneA.Add(a))
                                 {
-                                    ToWorld(b.Shape.Verts, curB, wb[b]);
+                                    ToWorld(a.Shape.Verts, x.MA, x.Wa[a]);
+                                }
+                                if (x.DoneB.Add(b))
+                                {
+                                    ToWorld(b.Shape.Verts, x.MB, x.Wb[b]);
                                 }
                                 var dir = pr.Dir;
-                                var c = InterferenceMath.Distance(wa[a], wb[b], ref dir, out _, out _);
-                                if (c < res.MinC)
+                                var c = InterferenceMath.Distance(x.Wa[a], x.Wb[b], ref dir, out _, out _);
+                                if (c < x.MinC)
                                 {
-                                    res.MinC = c;
-                                    res.WorstKey = pr.Key;
+                                    x.MinC = c;
+                                    x.WorstKey = pr.Key;
                                 }
                                 if (c < g)
                                 {
@@ -536,8 +500,105 @@ namespace KMX.Interference
                         grid[i, j] = g;
                     }
                 }
-            }
+                return x;
+            }, x =>
+            {
+                lock (gate)
+                {
+                    if (x.MinC < res.MinC)
+                    {
+                        res.MinC = x.MinC;
+                        res.WorstKey = x.WorstKey;
+                    }
+                }
+            });
             return res;
+        }
+
+        /// <summary>動作範囲の格子を調べる 1 本のスレッドの入れ物（部品をワールドに置いた点・中心・箱。同じ姿勢の間は使い回す）</summary>
+        private sealed class ScanCtx
+        {
+            public readonly Dictionary<Part, Vector3[]> Wa = new();
+            public readonly Dictionary<Part, Vector3[]> Wb = new();
+            public readonly Dictionary<Part, (Vector3 c, float r, Bounds box)> Ca = new();
+            public readonly Dictionary<Part, (Vector3 c, float r, Bounds box)> Cb = new();
+            public readonly HashSet<Part> DoneA = new();
+            public readonly HashSet<Part> DoneB = new();
+            public Matrix4x4 MA, MB;
+            public float MinC = float.PositiveInfinity;
+            public ulong WorstKey;
+            private readonly List<Part> partsA, partsB;
+            private int curKa = -1, curIa = -1, curKb = -2, curJb = -2;
+
+            public ScanCtx(List<Part> a, List<Part> b)
+            {
+                partsA = a;
+                partsB = b;
+                foreach (var p in a)
+                {
+                    Wa[p] = new Vector3[p.Shape.Verts.Length];
+                }
+                foreach (var p in b)
+                {
+                    Wb[p] = new Vector3[p.Shape.Verts.Length];
+                }
+            }
+
+            public void PlaceA(int k, int i, Matrix4x4 m, float s)
+            {
+                if ((curKa == k) && (curIa == i))
+                {
+                    return;
+                }
+                curKa = k;
+                curIa = i;
+                DoneA.Clear();
+                MA = m;
+                foreach (var p in partsA)
+                {
+                    Ca[p] = (m.MultiplyPoint3x4(p.Shape.Center), p.Shape.Radius * s, WorldBox(p.Shape.Corners, m));
+                }
+            }
+
+            public void PlaceB(int k, int j, Matrix4x4 m, float s)
+            {
+                if ((curKb == k) && (curJb == j))
+                {
+                    return;
+                }
+                curKb = k;
+                curJb = j;
+                DoneB.Clear();
+                MB = m;
+                foreach (var p in partsB)
+                {
+                    Cb[p] = (m.MultiplyPoint3x4(p.Shape.Center), p.Shape.Radius * s, WorldBox(p.Shape.Corners, m));
+                }
+            }
+        }
+
+        /// <summary>凸包の箱の隅（リンクの座標）をワールドにして包む箱</summary>
+        private static Bounds WorldBox(Vector3[] corners, Matrix4x4 m)
+        {
+            if ((corners == null) || (corners.Length == 0))
+            {
+                return new Bounds(m.MultiplyPoint3x4(Vector3.zero), Vector3.one * 1e6f);
+            }
+            var b = new Bounds(m.MultiplyPoint3x4(corners[0]), Vector3.zero);
+            for (var i = 1; i < corners.Length; i++)
+            {
+                b.Encapsulate(m.MultiplyPoint3x4(corners[i]));
+            }
+            return b;
+        }
+
+        /// <summary>2 つの箱のすき間（重なっていれば 0）</summary>
+        private static float BoxGap(Bounds a, Bounds b)
+        {
+            var dx = Mathf.Max(0f, Mathf.Max(a.min.x - b.max.x, b.min.x - a.max.x));
+            var dy = Mathf.Max(0f, Mathf.Max(a.min.y - b.max.y, b.min.y - a.max.y));
+            var dz = Mathf.Max(0f, Mathf.Max(a.min.z - b.max.z, b.min.z - a.max.z));
+            return Mathf.Sqrt(dx * dx + dy * dy + dz * dz);
         }
 
         /// <summary>
