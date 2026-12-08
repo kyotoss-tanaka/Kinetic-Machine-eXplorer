@@ -1426,6 +1426,10 @@ namespace Parameters
         /// オフセット(角度)
         /// </summary>
         public List<float> rot { get; set; }
+        /// <summary>
+        /// 蛇腹（mm）。吸うと蛇腹が縮んで、この分だけ離れたワークも引き寄せる（寸法から作る段ボール）。0＝段ボール側の許容（5 mm）
+        /// </summary>
+        public float bellows { get; set; }
     }
 
     [Serializable]

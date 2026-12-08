@@ -373,6 +373,8 @@ public class CardboardBoxScript : MonoBehaviour
     /// </summary>
     public bool TryGrab(SuctionScript cup, List<Vector3> cupPoints)
     {
+        // 掴む距離：吸盤は吸うと蛇腹が縮んで、蛇腹の分だけ離れた面も引き寄せる
+        var reach = Mathf.Max(margin, cup.Bellows);
         if (holds.Exists(d => d.cup == cup))
         {
             return true;
@@ -414,7 +416,7 @@ public class CardboardBoxScript : MonoBehaviour
                 var world = panels[i].TransformPoint(clamped);
                 var dist = Vector3.Distance(world, p);
                 nearest = Mathf.Min(nearest, dist);
-                if (dist <= margin)
+                if (dist <= reach)
                 {
                     count++;
                     sum += world;
@@ -454,7 +456,7 @@ public class CardboardBoxScript : MonoBehaviour
                     var world = panels[i].TransformPoint(clamped);
                     var dist = Vector3.Distance(world, p);
                     nearest = Mathf.Min(nearest, dist);
-                    if (dist <= margin)
+                    if (dist <= reach)
                     {
                         count++;
                         sum += world;
@@ -493,6 +495,13 @@ public class CardboardBoxScript : MonoBehaviour
         }
         var panelPose = RootPose() * PanelLocal(bestPanel, open);
         var cupPose = CupPose(cup);
+        if ((holds.Count == 0) && (best > 0f))
+        {
+            // 運ぶ吸盤：離れていた分（蛇腹で引き寄せる分）だけ、面を吸盤の側（面の外側＝-z）へ寄せた所で掴む。
+            // 次の Follow で箱がその分だけ吸盤へ寄る
+            var scale = Mathf.Max(1e-6f, Mathf.Abs(transform.lossyScale.x));
+            panelPose *= Matrix4x4.Translate(new Vector3(0f, 0f, -best / scale));
+        }
         holds.Add(new Hold
         {
             cup = cup,
@@ -503,6 +512,7 @@ public class CardboardBoxScript : MonoBehaviour
             xInCup = Quaternion.Inverse(cup.transform.rotation) * panelPose.MultiplyVector(Vector3.right).normalized,
             upInCup = Quaternion.Inverse(cup.transform.rotation) * panelPose.MultiplyVector(Vector3.up).normalized,
         });
+        everHeld = true;
         if (holds.Count == 1)
         {
             // 運び始め：物理を止め、ほかの機構（コンベア等）に取り合いをさせない
@@ -538,14 +548,12 @@ public class CardboardBoxScript : MonoBehaviour
         {
             return;
         }
-        // 全部離した：その形のまま物理へ戻す（下のコンベア等が拾える）
+        // 全部離した：コンベア・フィーダー等が拾えるように手放す。
+        // すぐ物理へ戻すと、拾われるまでの間に重力とベルト等への食い込みの押し出しで箱がずれるので、
+        // 数ステップはその場に止めて待ち、だれも拾わなければ物理へ戻す
         WorkOwnership.Release(gameObject, this);
-        if (rigi != null)
-        {
-            rigi.isKinematic = false;
-            rigi.useGravity = true;
-        }
-        Debug.Log($"[CardboardBox] {name} を離しました（開き角 {open:0}°）");
+        dropWait = DropWaitSteps;
+        Debug.Log($"[CardboardBox] {name} を離しました（開き角 {open:0}°・位置 {transform.position * 1000f:F1} mm）");
     }
 
     /// <summary>プールへ戻す時：形と掴みを生成時に戻す</summary>
@@ -553,6 +561,9 @@ public class CardboardBoxScript : MonoBehaviour
     {
         holds.Clear();
         openStarted = false;
+        everHeld = false;
+        stillApplied = false;
+        dropWait = 0;
         WorkOwnership.Release(gameObject, this);
         if (rigi != null)
         {
@@ -564,6 +575,39 @@ public class CardboardBoxScript : MonoBehaviour
     private void FixedUpdate()
     {
         Follow();
+        WaitDrop();
+    }
+
+    /// <summary>離してから物理へ戻すまで待つ物理ステップ数</summary>
+    private const int DropWaitSteps = 3;
+
+    /// <summary>離してから物理へ戻すまでの残りステップ（0＝待っていない）</summary>
+    private int dropWait;
+
+    /// <summary>
+    /// 離した箱をその場に止めたまま、コンベア・フィーダー等が拾うのを待つ。
+    /// 拾われたらそのまま渡し（向こうが動かす）、拾われなければ物理へ戻して落とす
+    /// </summary>
+    private void WaitDrop()
+    {
+        if ((dropWait <= 0) || (holds.Count > 0))
+        {
+            dropWait = 0;
+            return;
+        }
+        if (WorkOwnership.IsOwned(gameObject))
+        {
+            dropWait = 0;
+            Debug.Log($"[CardboardBox] {name} をコンベア等が受け取りました（位置 {transform.position * 1000f:F1} mm）");
+            return;
+        }
+        dropWait--;
+        if ((dropWait == 0) && (rigi != null))
+        {
+            rigi.isKinematic = false;
+            rigi.useGravity = true;
+            Debug.Log($"[CardboardBox] {name} をだれも受け取らないので落とします");
+        }
     }
 
     private void LateUpdate()
@@ -572,12 +616,52 @@ public class CardboardBoxScript : MonoBehaviour
         Follow();
     }
 
+    /// <summary>一度でも吸盤に掴まれたか（掴まれるまではその場に固定）</summary>
+    private bool everHeld;
+    private bool stillApplied;
+
+    /// <summary>
+    /// 生成してから最初に吸盤が掴むまでは、その場に固定する（実機はマガジンに支えられて、吸盤が当たっても動かない）。
+    /// 板の当たり方もそろえる（ワークの設定で 1 枚だけすり抜けになることがあるため）
+    /// </summary>
+    private void HoldStill()
+    {
+        if (rigi == null)
+        {
+            rigi = GetComponentInChildren<Rigidbody>();
+        }
+        if (rigi == null)
+        {
+            // 物理はワークの設定（ObjectScript）が後から付ける
+            return;
+        }
+        if (!rigi.isKinematic)
+        {
+            rigi.isKinematic = true;
+        }
+        if (!stillApplied)
+        {
+            foreach (var col in GetComponentsInChildren<Collider>(true))
+            {
+                if (col.transform != transform)
+                {
+                    col.isTrigger = false;
+                }
+            }
+            stillApplied = true;
+        }
+    }
+
     /// <summary>
     /// 吸盤に合わせる：開く吸盤から開き角を決め、運ぶ吸盤の面が動かないように箱を置く
     /// </summary>
     private void Follow()
     {
         holds.RemoveAll(d => (d.cup == null) || !d.cup.isActiveAndEnabled);
+        if ((holds.Count == 0) && !everHeld)
+        {
+            HoldStill();
+        }
         if (holds.Count == 0)
         {
             return;

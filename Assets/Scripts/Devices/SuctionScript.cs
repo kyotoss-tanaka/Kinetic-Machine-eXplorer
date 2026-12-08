@@ -36,6 +36,12 @@ public class SuctionScript : UseTagBaseScript
     public bool IsSuck;
 
     /// <summary>
+    /// 蛇腹（m）。吸うと蛇腹が縮んで、この分だけ離れた段ボールも引き寄せる
+    /// </summary>
+    [SerializeField]
+    public float Bellows;
+
+    /// <summary>
     /// 吸引中オブジェクト
     /// </summary>
     private List<GameObject> SuckObjects = new List<GameObject>();
@@ -258,6 +264,7 @@ public class SuctionScript : UseTagBaseScript
         rigi.sleepThreshold = 0;
 
         var s = (SuctionSetting)obj;
+        Bellows = Mathf.Max(0f, s.bellows) / 1000f;
         Tag = ScriptableObject.CreateInstance<TagInfo>();
         Tag.Database = unitSetting.Database;
         Tag.MechId = unitSetting.mechId;
