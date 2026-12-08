@@ -71,7 +71,13 @@ public class MotionExternal : AxisMotionBase
         var step = Mathf.Max(1f, (rate == 0 ? 1000f : rate) / 1000f);
         return new List<ManualAxis>
         {
-            new ManualAxis { name = "値", get = () => value, set = v => value = Mathf.RoundToInt(v), dragStep = step, integer = true },
+            new ManualAxis
+            {
+                name = "値", get = () => value, set = v => value = Mathf.RoundToInt(v), dragStep = step, integer = true,
+                // 原点位置：向き × 値 ÷ 倍率 ＋ オフセット ＝ 0 になる値（バケットは経路の上の位置なので無し）
+                origin = isBacket ? null : Mathf.Round(-(float)unitSetting.actionSetting.offset / (isRotate ? 1f : 1000f) * (rate == 0 ? 1000f : rate)
+                    / (unitSetting.actionSetting.dir == 0 ? 1 : unitSetting.actionSetting.dir)),
+            },
         };
     }
 

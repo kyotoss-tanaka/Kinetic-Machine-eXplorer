@@ -167,6 +167,8 @@ public class MotionActionTable : AxisMotionBase
                 min = lo,
                 max = hi,
                 note = note,
+                // 原点位置：(値 ＋ オフセット) × 向き ＝ 0 になる位置
+                origin = -(float)unitSetting.actionSetting.offset,
             },
         };
     }

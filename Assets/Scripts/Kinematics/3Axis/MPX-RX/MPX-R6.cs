@@ -107,6 +107,17 @@ public class MPX_R6 : MPX_RX, IJointProbe
         return true;
     }
 
+    /// <summary>
+    /// 関節 a0・a1・a2 がすべて 0 の時の目標（オフセット前）。TryModelPoseTarget と同じ換算で、角度だけ 0
+    /// </summary>
+    protected override bool TryJointOriginTarget(out Vector3 raw)
+    {
+        raw = ForwardMPX(0f, 0f, 0f);
+        raw.x *= xSign;
+        raw.z = FromIkZ(raw.z);
+        return true;
+    }
+
     public override void SetTarget(float x, float y, float z)
     {
         base.SetTarget(xSign * x, y, ToIkZ(z));

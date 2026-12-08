@@ -240,17 +240,27 @@ public class Kinematics6D : Kinematics3D, IRos2PlanTarget
     {
         return new List<ManualAxis>
         {
-            new ManualAxis { name = "J1", unit = "°", get = () => target.x, set = v => target.x = v, dragStep = 0.5f },
-            new ManualAxis { name = "J2", unit = "°", get = () => target.y, set = v => target.y = v, dragStep = 0.5f },
-            new ManualAxis { name = "J3", unit = "°", get = () => target.z, set = v => target.z = v, dragStep = 0.5f },
-            new ManualAxis { name = "J4", unit = "°", get = () => rotate.x, set = v => rotate.x = v, dragStep = 0.5f },
-            new ManualAxis { name = "J5", unit = "°", get = () => rotate.y, set = v => rotate.y = v, dragStep = 0.5f },
-            new ManualAxis { name = "J6", unit = "°", get = () => rotate.z, set = v => rotate.z = v, dragStep = 0.5f },
+            // 原点位置は各関節 0°
+            new ManualAxis { name = "J1", unit = "°", get = () => target.x, set = v => target.x = v, dragStep = 0.5f, origin = 0f },
+            new ManualAxis { name = "J2", unit = "°", get = () => target.y, set = v => target.y = v, dragStep = 0.5f, origin = 0f },
+            new ManualAxis { name = "J3", unit = "°", get = () => target.z, set = v => target.z = v, dragStep = 0.5f, origin = 0f },
+            new ManualAxis { name = "J4", unit = "°", get = () => rotate.x, set = v => rotate.x = v, dragStep = 0.5f, origin = 0f },
+            new ManualAxis { name = "J5", unit = "°", get = () => rotate.y, set = v => rotate.y = v, dragStep = 0.5f, origin = 0f },
+            new ManualAxis { name = "J6", unit = "°", get = () => rotate.z, set = v => rotate.z = v, dragStep = 0.5f, origin = 0f },
         };
     }
 
     /// <summary>手動モードか（true=上位指令を無視して target/rotate で表示）。</summary>
     public bool IsManual => isManual;
+
+    /// <summary>マニュアルの関節角をすぐ姿勢に当てる（MyFixedUpdate のマニュアルの所と同じ）</summary>
+    public override void ApplyManualNow()
+    {
+        if (isManual)
+        {
+            setTarget(target, rotate);
+        }
+    }
 
     /// <summary>手動モードの ON/OFF（ゴール姿勢を画面で作るときに ON）。</summary>
     public void SetManual(bool on)

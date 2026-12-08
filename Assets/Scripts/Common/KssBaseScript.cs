@@ -96,6 +96,16 @@ public class KssBaseScript : BaseBehaviour
         public bool integer;
         /// <summary>行の下に出す説明（可動範囲・動作設定の位置など。無ければ null）</summary>
         public string note;
+        /// <summary>原点位置の値（モデルの姿勢のまま＝動かす量 0 になる値。分からない軸は null）。マニュアル操作の「原点位置」で入れる</summary>
+        public float? origin;
+    }
+
+    /// <summary>
+    /// マニュアルで入れた値を、すぐ姿勢に当てる（Stop 中は FixedUpdate が回らないので、マニュアル操作の画面から呼ぶ）。
+    /// 対応していないユニットは何もしない（次の FixedUpdate で当たる）
+    /// </summary>
+    public virtual void ApplyManualNow()
+    {
     }
 
     /// <summary>

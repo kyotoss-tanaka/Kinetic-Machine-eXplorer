@@ -38,6 +38,10 @@ public class UnitManualPanel : MonoBehaviour
     private RectTransform anchorPanel;
     private TMP_Text titleText;
     private Toggle manualToggle;
+    /// <summary>原点位置（モデルの姿勢のまま＝動かす量 0）にする。マニュアルの時だけ</summary>
+    private Toggle originToggle;
+    /// <summary>原点位置にする前の値（外した時に戻す）</summary>
+    private List<float> beforeOrigin;
     private Toggle isolateToggle;
     private Toggle sweepToggle;
     private TMP_Text sweepText;
@@ -134,6 +138,7 @@ public class UnitManualPanel : MonoBehaviour
         sweepText.overflowMode = TextOverflowModes.Ellipsis;
         sweepText.raycastTarget = false;
         manualToggle = MakeToggle(body, "TogManual", "マニュアル（タグを無視してここの値で動かす）", new Vector2(8f, ContentTop), OnManualChanged);
+        originToggle = MakeToggle(body, "TogOrigin", "原点位置（モデルの姿勢のまま＝動かす量 0）", new Vector2(20f, ContentTop - 26f), OnOriginChanged);
         noteText = MakeLabel(body, "Note", "", (int)KmxUiStyle.SmallFontSize, new Vector2(8f, ContentTop - 26f), Width - 16f, 36f);
         noteText.color = KmxUiStyle.Placeholder;
         noteText.textWrappingMode = TextWrappingModes.Normal;
@@ -182,6 +187,9 @@ public class UnitManualPanel : MonoBehaviour
         }
         rowObjects.Clear();
         rows.Clear();
+        // 原点位置はユニットを選び直したらやめる（前のユニットは元の値に戻さない。マニュアルのままなら原点の姿勢のまま）
+        originToggle.SetIsOnWithoutNotify(false);
+        beforeOrigin = null;
 
         titleText.text = $"マニュアル操作：{unitSetting.name}";
         // だけ表示の途中でほかのユニットを選んだら、そのユニットだけの表示に切り替える
@@ -206,6 +214,7 @@ public class UnitManualPanel : MonoBehaviour
         if (axes == null)
         {
             manualToggle.gameObject.SetActive(false);
+            originToggle.gameObject.SetActive(false);
             noteText.text = script == null ? "動かすユニットではありません" : "このユニットはマニュアルに対応していません";
             noteText.rectTransform.anchoredPosition = new Vector2(8f, ContentTop);
             y = ContentTop - NoteHeight();
@@ -214,9 +223,13 @@ public class UnitManualPanel : MonoBehaviour
         {
             manualToggle.gameObject.SetActive(true);
             manualToggle.SetIsOnWithoutNotify(script.ManualMode);
+            // 原点位置の値が分かる軸がある時だけ「原点位置」を出す
+            var hasOrigin = axes.Any(a => a.origin.HasValue);
+            originToggle.gameObject.SetActive(hasOrigin);
+            var top = ContentTop - 26f - (hasOrigin ? 26f : 0f);
             noteText.text = "軸の名前を左右にドラッグしても値を変えられます（Shift で 10 倍、Ctrl で 1/10）";
-            noteText.rectTransform.anchoredPosition = new Vector2(8f, ContentTop - 26f);
-            y = ContentTop - 26f - NoteHeight() - 4f;
+            noteText.rectTransform.anchoredPosition = new Vector2(8f, top);
+            y = top - NoteHeight() - 4f;
             for (var i = 0; i < axes.Count; i++)
             {
                 rows.Add(MakeRow(axes[i], i, y));
@@ -387,13 +400,24 @@ public class UnitManualPanel : MonoBehaviour
         {
             manualToggle.SetIsOnWithoutNotify(manual);
         }
+        // 原点位置はマニュアルの時だけ。マニュアルが外れたら（Inspector など）原点位置もやめる
+        if (originToggle.interactable != manual)
+        {
+            originToggle.interactable = manual;
+        }
+        if (!manual && originToggle.isOn)
+        {
+            originToggle.SetIsOnWithoutNotify(false);
+            beforeOrigin = null;
+        }
+        var editable = manual && !originToggle.isOn;
         foreach (var r in rows)
         {
-            if (r.input.interactable != manual)
+            if (r.input.interactable != editable)
             {
-                r.input.interactable = manual;
+                r.input.interactable = editable;
             }
-            r.label.color = manual ? Color.white : new Color(1f, 1f, 1f, 0.5f);
+            r.label.color = editable ? Color.white : new Color(1f, 1f, 1f, 0.5f);
             if (force || !r.input.isFocused)
             {
                 var text = Format(r.axis, r.axis.get());
@@ -420,6 +444,44 @@ public class UnitManualPanel : MonoBehaviour
     }
 
     /// <summary>
+    /// 「原点位置」の切り替え。ON で原点の値が分かる軸を原点位置（モデルの姿勢のまま）にし、OFF で前の値に戻す。
+    /// 可動範囲の外でも原点位置へは動かす（モデルの原点を確かめるため）
+    /// </summary>
+    private void OnOriginChanged(bool on)
+    {
+        if ((script == null) || !script.ManualMode)
+        {
+            originToggle.SetIsOnWithoutNotify(false);
+            return;
+        }
+        if (on)
+        {
+            beforeOrigin = rows.Select(r => r.axis.get()).ToList();
+            foreach (var r in rows)
+            {
+                if (r.axis.origin.HasValue)
+                {
+                    r.axis.set(r.axis.origin.Value);
+                }
+            }
+        }
+        else if ((beforeOrigin != null) && (beforeOrigin.Count == rows.Count))
+        {
+            for (var i = 0; i < rows.Count; i++)
+            {
+                if (rows[i].axis.origin.HasValue)
+                {
+                    rows[i].axis.set(beforeOrigin[i]);
+                }
+            }
+            beforeOrigin = null;
+        }
+        // Stop 中でもすぐ姿勢に当てる
+        script.ApplyManualNow();
+        Refresh(true);
+    }
+
+    /// <summary>
     /// 値を入れる（範囲と整数に合わせる）。マニュアルの時だけ
     /// </summary>
     private void SetValue(Row r, float v)
@@ -434,6 +496,8 @@ public class UnitManualPanel : MonoBehaviour
             v = Mathf.Round(v);
         }
         r.axis.set(v);
+        // Stop 中でもすぐ姿勢に当てる
+        script.ApplyManualNow();
         if (!r.input.isFocused)
         {
             r.input.SetTextWithoutNotify(Format(r.axis, v));

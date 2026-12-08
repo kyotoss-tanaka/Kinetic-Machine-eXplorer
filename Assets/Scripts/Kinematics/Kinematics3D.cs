@@ -88,6 +88,29 @@ public class Kinematics3D : KinematicsBase
     }
 
     /// <summary>
+    /// 関節がすべて 0 の時の目標（オフセット前。順運動学で求められる型だけ true）。マニュアル操作の「原点位置」に使う
+    /// </summary>
+    protected virtual bool TryJointOriginTarget(out Vector3 raw)
+    {
+        raw = Vector3.zero;
+        return false;
+    }
+
+    /// <summary>
+    /// 原点位置の目標（ツールオフセット込み）：関節がすべて 0 の姿勢。求められない型はモデルの初期姿勢。どちらも無ければ false
+    /// </summary>
+    private bool TryOriginTarget(out Vector3 t)
+    {
+        if (TryJointOriginTarget(out var raw))
+        {
+            t = raw + new Vector3(offsetX, offsetY, offsetZ);
+            return true;
+        }
+        t = InitialTarget;
+        return hasInitialTarget;
+    }
+
+    /// <summary>
     /// 初期の目標をモデルの初期姿勢にする。求めた目標で一度 SetTarget を呼び、
     /// ロボットの全部品の向き・位置がモデルと一致することを確かめてから使う（一致しなければ部品を元に戻し、従来どおり 0）
     /// </summary>
@@ -237,6 +260,8 @@ public class Kinematics3D : KinematicsBase
                 dragStep = rotary ? 0.5f : 1f,
                 min = Lo(k),
                 max = Hi(k),
+                // 原点位置：関節がすべて 0 の姿勢の目標（求められない型はモデルの初期姿勢。どちらも無ければ無し）
+                origin = TryOriginTarget(out var ot) ? ot[k] / scale : null,
             };
         }
         var axes = new List<ManualAxis> { Target(0, "X"), Target(1, "Y") };
@@ -270,6 +295,9 @@ public class Kinematics3D : KinematicsBase
                         manualJoints[jj] = v;
                     },
                     dragStep = rotary ? 0.5f : 1f,
+                    // 原点位置は関節 0（関節がすべて 0 の目標を求められる型だけ。X・Y・Z はその目標になる）。
+                    // 逆解ではなく関節を直接 0 にする（R6 は r1＝r2 で関節 0 が折りたたんだ特異点になり、逆解では 0 に戻らない）
+                    origin = TryJointOriginTarget(out _) ? 0f : null,
                 });
             }
         }
@@ -278,6 +306,24 @@ public class Kinematics3D : KinematicsBase
 
     /// <summary>マニュアルで関節を直接動かしている時の関節の値（null＝X・Y・Z の目標から逆解で決める）</summary>
     private float[] manualJoints;
+
+    /// <summary>マニュアルの値をすぐ姿勢に当てる（MyFixedUpdate のマニュアルの所と同じ）</summary>
+    public override void ApplyManualNow()
+    {
+        if (!isManual)
+        {
+            return;
+        }
+        if ((manualJoints != null) && (this is IJointProbe probe) && (probe.JointCount == manualJoints.Length))
+        {
+            probe.PoseJoints(manualJoints);
+        }
+        else
+        {
+            manualJoints = null;
+            setTarget(target);
+        }
+    }
 
     protected override void MyFixedUpdate()
     {

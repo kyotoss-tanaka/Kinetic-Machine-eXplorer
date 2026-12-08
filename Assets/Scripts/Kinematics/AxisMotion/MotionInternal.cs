@@ -1179,6 +1179,32 @@ public class MotionInternal : AxisMotionBase
     /// </summary>
     private float manualPos = float.NaN;
 
+    /// <summary>
+    /// マニュアルで入れた位置をすぐ見た目に当てる（Stop 中は FixedUpdate が回らないため。モード変更・バケットは次の FixedUpdate で）
+    /// </summary>
+    public override void ApplyManualNow()
+    {
+        if (!isManual || float.IsNaN(manualPos) || isBacket || exModeChange || (moveObject == null))
+        {
+            return;
+        }
+        var position = ManualToPosition(manualPos);
+        if (position == appliedPosition)
+        {
+            return;
+        }
+        appliedPosition = position;
+        if (isRotate)
+        {
+            moveObject.transform.localEulerAngles = position;
+        }
+        else
+        {
+            moveObject.transform.localPosition = position;
+        }
+        ApplyChuckChildren(position);
+    }
+
     /// <summary>動作設定の位置 → 見た目の位置（innerPosition と同じ表し方）</summary>
     private Vector3 ManualToPosition(float v)
     {
@@ -1300,6 +1326,8 @@ public class MotionInternal : AxisMotionBase
                 min = lo,
                 max = hi,
                 note = note,
+                // 原点位置：動かす量 0（モデルの姿勢のまま）になる動作設定の位置
+                origin = PositionToManual(Vector3.zero),
             },
         };
     }
