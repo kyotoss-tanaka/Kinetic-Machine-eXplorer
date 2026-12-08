@@ -432,6 +432,52 @@ public class ArmRobot : UseHeadBase3DScript
         return new Vector3(ky, kx, z);
     }
 
+    // ---- マニュアルで関節を直接動かす：逆解の角度 a0（第一アーム）・a1（第二アーム。第一アームからの角度）----
+    private static readonly string[] JointNames = { "a0 第一アーム", "a1 第二アーム" };
+
+    protected override int ManualJointCount => isAssembled ? 2 : 0;
+
+    protected override string ManualJointName(int j) => ((j >= 0) && (j < JointNames.Length)) ? JointNames[j] : $"a{j}";
+
+    protected override bool ManualJointRotary(int j) => true;
+
+    protected override float GetManualJoint(int j)
+    {
+        if ((angle != null) && (j >= 0) && (j < angle.Count))
+        {
+            return angle[j];
+        }
+        return (j == 0) ? angle0Init : angle1Init;
+    }
+
+    protected override void PoseManualJoints(float[] q)
+    {
+        if (!isAssembled || (q == null) || (q.Length < 2))
+        {
+            return;
+        }
+        ApplyAngles(q[0], q[1], partSigns);
+    }
+
+    /// <summary>a0・a1 がどちらも 0 の時の目標（マニュアルの「原点位置」）</summary>
+    protected override bool TryJointOriginTarget(out Vector3 raw) => TryJointsTarget(new[] { 0f, 0f }, out raw);
+
+    /// <summary>関節の値の時の目標（順運動学。kinematics_R の逆。SetTarget は kinematics_R(y, x) なので x・y を入れ替える）</summary>
+    protected override bool TryJointsTarget(float[] q, out Vector3 raw)
+    {
+        raw = Vector3.zero;
+        if (!isAssembled || (q == null) || (q.Length < 2))
+        {
+            return false;
+        }
+        var t1 = (90f - q[0]) * Mathf.Deg2Rad;
+        var t12 = t1 + q[1] * Mathf.Deg2Rad;
+        var kx = L1 * Mathf.Cos(t1) + L2 * Mathf.Cos(t12);
+        var ky = L1 * Mathf.Sin(t1) + L2 * Mathf.Sin(t12);
+        raw = ToInputTarget(new Vector3(ky, kx, 0f));
+        return true;
+    }
+
     /// <summary>
     /// モデルの初期姿勢の目標（逆解 kinematics_R の逆算）
     /// </summary>

@@ -37,6 +37,20 @@ public class RobotDefinition
     public Dictionary<string, List<string>> arms { get; set; } = new();
 
     /// <summary>
+    /// 関節ごとのモータの原点（マニュアルの関節の行を実機のモータの角度で出すため。並びは型の関節の順）。
+    /// 無い関節は計算上の角度のまま出す
+    /// </summary>
+    public List<RobotJointDefinition> joints { get; set; } = new();
+
+    /// <summary>
+    /// 関節 j のモータの原点（無ければ null）
+    /// </summary>
+    public RobotJointDefinition Joint(int j)
+    {
+        return ((joints != null) && (j >= 0) && (j < joints.Count)) ? joints[j] : null;
+    }
+
+    /// <summary>
     /// 型（読めない時は UNDEFINED）
     /// </summary>
     public RobotType RobotType
@@ -54,6 +68,28 @@ public class RobotDefinition
     {
         return (arms != null) && arms.TryGetValue(role, out var list) && (list != null) && list.Any(p => !string.IsNullOrEmpty(p));
     }
+}
+
+/// <summary>
+/// 関節のモータの原点。モータの角度 ＝ sign ×（計算上の角度 − origin）
+/// </summary>
+[Serializable]
+public class RobotJointDefinition
+{
+    /// <summary>
+    /// 表示名（空なら型の関節の名前）
+    /// </summary>
+    public string name { get; set; } = "";
+
+    /// <summary>
+    /// モータが 0° の時の計算上の角度（度）。実機をモータの原点にした姿勢で、マニュアルに出る計算上の角度を読んで入れる
+    /// </summary>
+    public float origin { get; set; } = 0f;
+
+    /// <summary>
+    /// モータの回る向き（計算上の角度と逆なら -1）
+    /// </summary>
+    public float sign { get; set; } = 1f;
 }
 
 /// <summary>

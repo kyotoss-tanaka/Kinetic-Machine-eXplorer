@@ -215,7 +215,7 @@ public class UnitManualPanel : MonoBehaviour
         {
             manualToggle.gameObject.SetActive(false);
             originToggle.gameObject.SetActive(false);
-            noteText.text = script == null ? "動かすユニットではありません" : "このユニットはマニュアルに対応していません";
+            noteText.text = (script == null ? "動かすユニットではありません" : "このユニットはマニュアルに対応していません") + Info(script);
             noteText.rectTransform.anchoredPosition = new Vector2(8f, ContentTop);
             y = ContentTop - NoteHeight();
         }
@@ -227,7 +227,7 @@ public class UnitManualPanel : MonoBehaviour
             var hasOrigin = axes.Any(a => a.origin.HasValue);
             originToggle.gameObject.SetActive(hasOrigin);
             var top = ContentTop - 26f - (hasOrigin ? 26f : 0f);
-            noteText.text = "軸の名前を左右にドラッグしても値を変えられます（Shift で 10 倍、Ctrl で 1/10）";
+            noteText.text = "軸の名前を左右にドラッグしても値を変えられます（Shift で 10 倍、Ctrl で 1/10）" + Info(script);
             noteText.rectTransform.anchoredPosition = new Vector2(8f, top);
             y = top - NoteHeight() - 4f;
             for (var i = 0; i < axes.Count; i++)
@@ -427,6 +427,13 @@ public class UnitManualPanel : MonoBehaviour
                 }
             }
         }
+    }
+
+    /// <summary>ユニットの種類の説明（ロボットの種別など）を注記の後ろに付ける形にする。無ければ空</summary>
+    private static string Info(KssBaseScript s)
+    {
+        var info = s != null ? s.ManualInfo : null;
+        return string.IsNullOrEmpty(info) ? "" : "\n" + info;
     }
 
     private static string Format(KssBaseScript.ManualAxis axis, float v)

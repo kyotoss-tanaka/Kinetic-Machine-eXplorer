@@ -38,8 +38,12 @@ public class MPS2_3AS : ParallelLink
         {
             th1[k] = Mathf.DeltaAngle(0f, arm1[AXIS_MAX - 1 - k].localEulerAngles.z);
         }
-        return SolveModelPose(th1, false, out raw);
+        // SetTarget は逆解に -y を渡すので flipY（以前は false で、y が 0 でない初期姿勢は確かめで外れていた）
+        return SolveModelPose(th1, true, out raw);
     }
+
+    /// <summary>SetTarget の angle は逆解の逆順</summary>
+    protected override int IkIndexOfArm(int i) => AXIS_MAX - 1 - i;
 
     public override void SetTarget(float x, float y, float z)
     {

@@ -108,6 +108,9 @@ public class KssBaseScript : BaseBehaviour
     {
     }
 
+    /// <summary>マニュアル操作の画面の上に出す、ユニットの種類の説明（ロボットの種別など。無ければ null）</summary>
+    public virtual string ManualInfo => null;
+
     /// <summary>
     /// マニュアルの ON/OFF（Inspector の isManual と同じ）
     /// </summary>

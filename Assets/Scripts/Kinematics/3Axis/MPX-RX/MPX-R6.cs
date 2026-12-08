@@ -110,9 +110,19 @@ public class MPX_R6 : MPX_RX, IJointProbe
     /// <summary>
     /// 関節 a0・a1・a2 がすべて 0 の時の目標（オフセット前）。TryModelPoseTarget と同じ換算で、角度だけ 0
     /// </summary>
-    protected override bool TryJointOriginTarget(out Vector3 raw)
+    protected override bool TryJointOriginTarget(out Vector3 raw) => TryJointsTarget(new[] { 0f, 0f, 0f }, out raw);
+
+    /// <summary>
+    /// 関節 a0・a1・a2 の値の時の目標（オフセット前）。TryModelPoseTarget と同じ換算（順運動学）
+    /// </summary>
+    protected override bool TryJointsTarget(float[] q, out Vector3 raw)
     {
-        raw = ForwardMPX(0f, 0f, 0f);
+        raw = Vector3.zero;
+        if ((q == null) || (q.Length < 3))
+        {
+            return false;
+        }
+        raw = ForwardMPX(q[0], q[1], q[2]);
         raw.x *= xSign;
         raw.z = FromIkZ(raw.z);
         return true;

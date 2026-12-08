@@ -142,6 +142,50 @@ public class MPX_R2 : MPX_RX
         LogLinkGaps(new Vector3(x, y, z));
     }
 
+    // ---- マニュアルで関節を直接動かす：アーム1・アーム2 の平面の角度（X の + 方向が 0°、下へ回る向きが +）----
+    private static readonly string[] JointNames = { "α アーム1", "β アーム2" };
+
+    protected override int ManualJointCount => isAssembled ? 2 : 0;
+
+    protected override string ManualJointName(int j) => ((j >= 0) && (j < JointNames.Length)) ? JointNames[j] : $"a{j}";
+
+    protected override bool ManualJointRotary(int j) => true;
+
+    protected override float GetManualJoint(int j)
+    {
+        if ((angle != null) && (j >= 0) && (j < 2) && (j < angle.Count))
+        {
+            return angle[j];
+        }
+        return (j == 0) ? alpha0 : beta0;
+    }
+
+    protected override void PoseManualJoints(float[] q)
+    {
+        if (!isAssembled || (q == null) || (q.Length < 2))
+        {
+            return;
+        }
+        Apply(q[0], q[1]);
+    }
+
+    /// <summary>α・β がどちらも 0（両アームとも X の + 方向へ伸び切り）の時の目標（マニュアルの「原点位置」）</summary>
+    protected override bool TryJointOriginTarget(out Vector3 raw) => TryJointsTarget(new[] { 0f, 0f }, out raw);
+
+    /// <summary>関節の値の時の目標（順運動学。Solve の逆）。関節を動かしている時の X・Y の表示に使う</summary>
+    protected override bool TryJointsTarget(float[] q, out Vector3 raw)
+    {
+        raw = Vector3.zero;
+        if (!isAssembled || (q == null) || (q.Length < 2))
+        {
+            return false;
+        }
+        var a = q[0] * Mathf.Deg2Rad;
+        var b = q[1] * Mathf.Deg2Rad;
+        raw = new Vector3(r1 * Mathf.Cos(a) + r2 * Mathf.Cos(b), r1 * Mathf.Sin(a) + r2 * Mathf.Sin(b), 0f);
+        return true;
+    }
+
     /// <summary>
     /// アーム1・アーム2 の平面の角度で各部品を置く
     /// </summary>

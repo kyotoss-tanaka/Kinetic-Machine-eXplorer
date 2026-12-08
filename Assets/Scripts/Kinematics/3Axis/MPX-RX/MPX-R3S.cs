@@ -84,34 +84,70 @@ public class MPX_R3S : MPX_RX
         {
             return;
         }
-        if (isGround)
-        {
-            for (var i = 0; i < angle.Count; i++)
-            {
-//                angle[i] += 180;
-            }
-        }
-        arm1.transform.localEulerAngles = new Vector3(ang1.x, ang1.y, angle[1]);
-        arm2_1.transform.localEulerAngles = new Vector3(ang2_1.x, ang2_1.y, angle[0] - 180);
-        arm2_2.transform.localEulerAngles = new Vector3(ang2_2.x, ang2_2.y,  -(angle[1] + angle[0]));
-        arm3.transform.localEulerAngles = new Vector3(ang3.x, ang3.y, -(angle[0] + angle[1] - 180));
+        ApplyAngles(angle[0], angle[1], angle[2]);
+    }
+
+    /// <summary>
+    /// 関節の角度（逆解の a0・a1・a2）を部品に当てる（SetTarget とマニュアルの関節の直接操作で共通）
+    /// </summary>
+    private void ApplyAngles(float a0, float a1, float a2)
+    {
+        arm1.transform.localEulerAngles = new Vector3(ang1.x, ang1.y, a1);
+        arm2_1.transform.localEulerAngles = new Vector3(ang2_1.x, ang2_1.y, a0 - 180);
+        arm2_2.transform.localEulerAngles = new Vector3(ang2_2.x, ang2_2.y,  -(a1 + a0));
+        arm3.transform.localEulerAngles = new Vector3(ang3.x, ang3.y, -(a0 + a1 - 180));
         if (isFin)
         {
-            plate.transform.localEulerAngles = new Vector3(angP.x, angP.y, (isPlateRvs ? -1 : 1) * (-angle[2]));
-            fin_1.transform.localEulerAngles = new Vector3(fin1P.x, fin1P.y, -(180 - angle[0]));
-            fin_2.transform.localEulerAngles = new Vector3(fin2P.x, fin2P.y, -(180 - angle[0]));
-            arm4_1.transform.localEulerAngles = new Vector3(ang4_1.x, ang4_1.y, angle[0]);
-            arm4_2.transform.localEulerAngles = new Vector3(ang4_2.x, ang4_2.y, 180 - angle[0]);
-            arm5_1.transform.localEulerAngles = new Vector3(ang5_1.x, ang5_1.y, angle[1] + 180);
-            arm5_2.transform.localEulerAngles = new Vector3(ang5_2.x, ang5_2.y, -angle[1]);
+            plate.transform.localEulerAngles = new Vector3(angP.x, angP.y, (isPlateRvs ? -1 : 1) * (-a2));
+            fin_1.transform.localEulerAngles = new Vector3(fin1P.x, fin1P.y, -(180 - a0));
+            fin_2.transform.localEulerAngles = new Vector3(fin2P.x, fin2P.y, -(180 - a0));
+            arm4_1.transform.localEulerAngles = new Vector3(ang4_1.x, ang4_1.y, a0);
+            arm4_2.transform.localEulerAngles = new Vector3(ang4_2.x, ang4_2.y, 180 - a0);
+            arm5_1.transform.localEulerAngles = new Vector3(ang5_1.x, ang5_1.y, a1 + 180);
+            arm5_2.transform.localEulerAngles = new Vector3(ang5_2.x, ang5_2.y, -a1);
         }
         else
         {
             if (plate != null)
             {
-                plate.transform.localEulerAngles = new Vector3(angP.x, angP.y, (isPlateRvs ? -1 : 1) * (90 - angle[2]));
+                plate.transform.localEulerAngles = new Vector3(angP.x, angP.y, (isPlateRvs ? -1 : 1) * (90 - a2));
             }
         }
+    }
+
+    // ---- マニュアルで関節（a0・a1・a2）を直接動かす（モータ負荷の計算には加えないので IJointProbe にはしない）----
+    private static readonly string[] JointNames = { "a0 アーム1", "a1 アーム2", "a2 プレート" };
+
+    protected override int ManualJointCount => isAssembled ? 3 : 0;
+
+    protected override string ManualJointName(int j) => ((j >= 0) && (j < JointNames.Length)) ? JointNames[j] : $"a{j}";
+
+    protected override bool ManualJointRotary(int j) => true;
+
+    protected override float GetManualJoint(int j) => ((angle != null) && (j >= 0) && (j < angle.Count)) ? angle[j] : 0f;
+
+    protected override void PoseManualJoints(float[] q)
+    {
+        if (!isAssembled || (q == null) || (q.Length < 3))
+        {
+            return;
+        }
+        ApplyAngles(q[0], q[1], q[2]);
+    }
+
+    /// <summary>関節 a0・a1・a2 がすべて 0 の時の目標（マニュアルの「原点位置」）</summary>
+    protected override bool TryJointOriginTarget(out Vector3 raw) => TryJointsTarget(new[] { 0f, 0f, 0f }, out raw);
+
+    /// <summary>関節の値の時の目標（順運動学。TryModelPoseTarget と同じ換算）。関節を動かしている時の X・Y・Z の表示に使う</summary>
+    protected override bool TryJointsTarget(float[] q, out Vector3 raw)
+    {
+        raw = Vector3.zero;
+        if ((q == null) || (q.Length < 3))
+        {
+            return false;
+        }
+        raw = ForwardMPX(q[0], q[1], q[2]);
+        return true;
     }
 
     /// <summary>

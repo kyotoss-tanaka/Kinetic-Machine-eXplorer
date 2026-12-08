@@ -79,24 +79,67 @@ public class MPX_R3 : MPX_RX
         {
             return;
         }
-        arm1.transform.localEulerAngles = new Vector3(ang1.x, ang1.y, isGround ? -angle[1] : angle[1]);
-        arm2_1.transform.localEulerAngles = new Vector3(ang2_1.x, ang2_1.y, isGround ? -(angle[0] - 180) : (angle[0] - 180));
-        arm2_2.transform.localEulerAngles = new Vector3(ang2_2.x, ang2_2.y, isGround ? (angle[1] + angle[0]) : -(angle[1] + angle[0]));
-        arm3.transform.localEulerAngles = new Vector3(ang3.x, ang3.y, isGround ? (angle[0] + angle[1] - 180) : -(angle[0] + angle[1] - 180));
+        ApplyAngles(angle[0], angle[1], angle[2]);
+    }
+
+    /// <summary>
+    /// 関節の角度（逆解の a0・a1・a2）を部品に当てる（SetTarget とマニュアルの関節の直接操作で共通）
+    /// </summary>
+    private void ApplyAngles(float a0, float a1, float a2)
+    {
+        arm1.transform.localEulerAngles = new Vector3(ang1.x, ang1.y, isGround ? -a1 : a1);
+        arm2_1.transform.localEulerAngles = new Vector3(ang2_1.x, ang2_1.y, isGround ? -(a0 - 180) : (a0 - 180));
+        arm2_2.transform.localEulerAngles = new Vector3(ang2_2.x, ang2_2.y, isGround ? (a1 + a0) : -(a1 + a0));
+        arm3.transform.localEulerAngles = new Vector3(ang3.x, ang3.y, isGround ? (a0 + a1 - 180) : -(a0 + a1 - 180));
         if (isFin)
         {
-            plate.transform.localEulerAngles = new Vector3(angP.x, angP.y, (isPlateRvs ? -1 : 1) * (-angle[2]));
-            fin.transform.localEulerAngles = new Vector3(finP.x, finP.y, 180 - angle[0]);
-            arm4.transform.localEulerAngles = new Vector3(ang4.x, ang4.y, angle[0]);
-            arm5.transform.localEulerAngles = new Vector3(ang5.x, ang5.y, -angle[1]);
+            plate.transform.localEulerAngles = new Vector3(angP.x, angP.y, (isPlateRvs ? -1 : 1) * (-a2));
+            fin.transform.localEulerAngles = new Vector3(finP.x, finP.y, 180 - a0);
+            arm4.transform.localEulerAngles = new Vector3(ang4.x, ang4.y, a0);
+            arm5.transform.localEulerAngles = new Vector3(ang5.x, ang5.y, -a1);
         }
         else
         {
             if (plate != null)
             {
-                plate.transform.localEulerAngles = new Vector3(angP.x, angP.y, (isPlateRvs ? -1 : 1) * (90 - angle[2]));
+                plate.transform.localEulerAngles = new Vector3(angP.x, angP.y, (isPlateRvs ? -1 : 1) * (90 - a2));
             }
         }
+    }
+
+    // ---- マニュアルで関節（a0・a1・a2）を直接動かす（モータ負荷の計算には加えないので IJointProbe にはしない）----
+    private static readonly string[] JointNames = { "a0 アーム1", "a1 アーム2", "a2 プレート" };
+
+    protected override int ManualJointCount => isAssembled ? 3 : 0;
+
+    protected override string ManualJointName(int j) => ((j >= 0) && (j < JointNames.Length)) ? JointNames[j] : $"a{j}";
+
+    protected override bool ManualJointRotary(int j) => true;
+
+    protected override float GetManualJoint(int j) => ((angle != null) && (j >= 0) && (j < angle.Count)) ? angle[j] : 0f;
+
+    protected override void PoseManualJoints(float[] q)
+    {
+        if (!isAssembled || (q == null) || (q.Length < 3))
+        {
+            return;
+        }
+        ApplyAngles(q[0], q[1], q[2]);
+    }
+
+    /// <summary>関節 a0・a1・a2 がすべて 0 の時の目標（マニュアルの「原点位置」）</summary>
+    protected override bool TryJointOriginTarget(out Vector3 raw) => TryJointsTarget(new[] { 0f, 0f, 0f }, out raw);
+
+    /// <summary>関節の値の時の目標（順運動学。TryModelPoseTarget と同じ換算）。関節を動かしている時の X・Y・Z の表示に使う</summary>
+    protected override bool TryJointsTarget(float[] q, out Vector3 raw)
+    {
+        raw = Vector3.zero;
+        if ((q == null) || (q.Length < 3))
+        {
+            return false;
+        }
+        raw = ForwardMPX(q[0], q[1], q[2]);
+        return true;
     }
 
     /// <summary>
