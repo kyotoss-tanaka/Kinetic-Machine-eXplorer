@@ -269,7 +269,7 @@ public class ConveyorScript : KssBaseScript
             }
             if (speedMotion != null)
             {
-                // ほかのユニットと同じく、元のユニットが実際に動いた距離（相対距離）だけ送る。
+                // ほかのユニットと同じく、元のユニットが動作曲線の上で動いた距離（相対距離）だけ送る。
                 // ユニットは内部処理の時計で動くので、Stop・倍率・Next のコマ送りにもそのまま合う
                 feed = SpeedUnitTravel();
                 target = (Time.fixedDeltaTime > 0f) ? feed / Time.fixedDeltaTime : 0f;
@@ -667,35 +667,22 @@ public class ConveyorScript : KssBaseScript
         return Mathf.Max(0, delta) / 1000f;
     }
 
-    /// <summary>速度の元のユニットの、前の物理ステップの姿勢</summary>
-    private Transform travelTarget;
-    private Vector3 prevTravelPos;
-    private Quaternion prevTravelRot;
+    /// <summary>送りを合わせている速度の元のユニット（変わったら、それまでにたまった分は捨てる）</summary>
+    private MotionInternal travelSource;
 
     /// <summary>
-    /// 速度の元のユニットが前の物理ステップから動いた距離（m。回転は 1°＝1 mm。向きは見ない）
+    /// 速度の元のユニットが前の物理ステップから動作曲線の上で進んだ距離（m。回転は 1°＝1 mm。向きは見ない）。
+    /// 見た目の位置の変化ではなく曲線で見る（動作開始の時に模型の位置から曲線の始まりへ跳ぶ分を送らない）
     /// </summary>
     private float SpeedUnitTravel()
     {
-        var t = speedMotion.MoveTransform;
-        if (t == null)
+        var travel = speedMotion.TakeTravel() / 1000f;
+        if (speedMotion != travelSource)
         {
-            travelTarget = null;
+            // 初めて・元が変わった：それまでにたまった分は送らない
+            travelSource = speedMotion;
             return 0f;
         }
-        if (t != travelTarget)
-        {
-            // 初めて・元が変わった：今の姿勢を基準にする
-            travelTarget = t;
-            prevTravelPos = t.localPosition;
-            prevTravelRot = t.localRotation;
-            return 0f;
-        }
-        var travel = speedMotion.isRotate
-            ? Quaternion.Angle(prevTravelRot, t.localRotation) / 1000f
-            : Vector3.Distance(prevTravelPos, t.localPosition);
-        prevTravelPos = t.localPosition;
-        prevTravelRot = t.localRotation;
         return travel;
     }
 

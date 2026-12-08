@@ -649,10 +649,24 @@ public class MotionInternal : AxisMotionBase
     /// </summary>
     public bool TryBuildCycle(out Vector3[] positions, out int cycleMs) => TryBuildCycle(out positions, out cycleMs, false);
 
+    /// <summary>動作曲線の上で進んだ距離（mm、回転は °）。TakeTravel で取り出すまでためる</summary>
+    private float travelAccum;
+    /// <summary>前に判定した時の動作曲線の位置</summary>
+    private float travelLastPos;
+
     /// <summary>
-    /// 動かしている物（コンベアの送りをこのユニットの動いた距離に合わせる時に使う）
+    /// 前に呼んでから、動作曲線の上で進んだ距離（mm、回転は °。向きは見ない）を取り出す。
+    /// コンベアの送りをこのユニットに合わせる時に使う（ユニットは内部処理の時計で動くので Stop・Next にそのまま合う）
     /// </summary>
-    public Transform MoveTransform => (moveObject != null) ? moveObject.transform : null;
+    public float TakeTravel()
+    {
+        lock (logicLock)
+        {
+            var t = travelAccum;
+            travelAccum = 0f;
+            return t;
+        }
+    }
 
     /// <summary>
     /// 今の速さ（mm/s、回転は °/s。動作の曲線の傾き。止まっている時は 0。向きは見ない）。
@@ -1886,6 +1900,8 @@ public class MotionInternal : AxisMotionBase
                         continue;
                     }
                     isMoving = true;
+                    // 動作曲線は 0 から始まる
+                    travelLastPos = 0f;
                     BeginResponseLog(now);
                     break;
                 }
@@ -1913,6 +1929,9 @@ public class MotionInternal : AxisMotionBase
             // 位置取得
             float pos = 0;
             var isEnd = actionCurve.getPosition(nowTime, ref pos);
+            // 動作曲線の上で進んだ距離をためる（コンベアの送り。見た目の位置の跳びは入れない）
+            travelAccum += Math.Abs(pos - travelLastPos);
+            travelLastPos = pos;
             if (isEnd)
             {
                 // 動作終了
