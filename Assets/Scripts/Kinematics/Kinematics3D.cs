@@ -144,29 +144,34 @@ public class Kinematics3D : KinematicsBase
     }
 
     /// <summary>
-    /// モータの原点の姿勢の目標（オフセット前）。ロボットの定義の joints にモータの原点がある関節はそこ、無い関節は計算上の 0。
+    /// モータの原点の姿勢の目標（オフセット前）。ロボットの定義の joints に全部の関節のモータの原点がある時だけ。
+    /// 計算上の角度の 0 は実機のモータの原点と関係が無く、そこへ動かすと混乱するので、未設定の型は原点位置を出さない（false）。
     /// 関節を直接動かせない型は TryJointOriginTarget（型の関節 0）
     /// </summary>
     private bool TryJointsOrigin(out Vector3 raw)
     {
+        raw = Vector3.zero;
         if (ManualJointCount > 0)
         {
             var def = RobotDefinitions.Resolve(unitSetting);
             var q = new float[ManualJointCount];
             for (var j = 0; j < q.Length; j++)
             {
-                q[j] = def?.Joint(j)?.origin ?? 0f;
+                var jd = def?.Joint(j);
+                if (jd == null)
+                {
+                    return false;
+                }
+                q[j] = jd.origin;
             }
-            if (TryJointsTarget(q, out raw))
-            {
-                return true;
-            }
+            return TryJointsTarget(q, out raw);
         }
         return TryJointOriginTarget(out raw);
     }
 
     /// <summary>
-    /// 原点位置の目標（ツールオフセット込み）：関節がすべて 0 の姿勢。求められない型はモデルの初期姿勢。どちらも無ければ false
+    /// 原点位置の目標（ツールオフセット込み）：モータがすべて 0° の姿勢。
+    /// 関節を動かせる型でモータの原点が未設定なら出さない。関節を動かせない型はモデルの初期姿勢。どちらも無ければ false
     /// </summary>
     private bool TryOriginTarget(out Vector3 t)
     {
@@ -174,6 +179,11 @@ public class Kinematics3D : KinematicsBase
         {
             t = raw + new Vector3(offsetX, offsetY, offsetZ);
             return true;
+        }
+        if (ManualJointCount > 0)
+        {
+            t = Vector3.zero;
+            return false;
         }
         t = InitialTarget;
         return hasInitialTarget;
@@ -336,8 +346,8 @@ public class Kinematics3D : KinematicsBase
                 dragStep = rotary ? 0.5f : 1f,
                 min = Lo(k),
                 max = Hi(k),
-                // 原点位置：関節がすべて 0 の姿勢の目標（求められない型はモデルの初期姿勢。どちらも無ければ無し）
-                origin = TryOriginTarget(out var ot) ? ot[k] / scale : null,
+                // 原点位置：モータがすべて 0° の姿勢の目標（一旦出さない。下の関節の行と一緒にコメントを外す）
+                // origin = TryOriginTarget(out var ot) ? ot[k] / scale : null,
             };
         }
         var axes = new List<ManualAxis> { Target(0, "X"), Target(1, "Y") };
@@ -346,46 +356,48 @@ public class Kinematics3D : KinematicsBase
             axes.Add(Target(2, "Z"));
         }
         // 関節（a0・a1 など）を直接動かす（関節の向き・回転中心の設定を確かめる用。モータの負荷の計算と同じ IJointProbe を使う）
-        if (ManualJointCount > 0)
-        {
-            // 関節の行は実機のモータの角度で出す（ロボットの定義の joints にモータの原点・回る向きがある関節だけ。無い関節は計算上の角度）
-            var def = RobotDefinitions.Resolve(unitSetting);
-            for (var j = 0; j < ManualJointCount; j++)
-            {
-                var jj = j;
-                var rotary = ManualJointRotary(jj);
-                var jd = def?.Joint(jj);
-                var sign = ((jd != null) && (jd.sign < 0)) ? -1f : 1f;
-                var org = (jd != null) ? jd.origin : 0f;
-                float ToMotor(float calc) => (jd == null) ? calc : rotary ? Mathf.DeltaAngle(0f, sign * (calc - org)) : sign * (calc - org);
-                float ToCalc(float motor) => (jd == null) ? motor : org + sign * motor;
-                axes.Add(new ManualAxis
-                {
-                    name = ((jd != null) && !string.IsNullOrEmpty(jd.name)) ? jd.name : ManualJointName(jj),
-                    unit = rotary ? "°" : "mm",
-                    note = (jd == null) ? "モータの原点・回る向きが未設定のため、計算上の角度です（RobotModels.json の joints）" : null,
-                    get = () => ToMotor(((manualJoints != null) && (jj < manualJoints.Length)) ? manualJoints[jj] : GetManualJoint(jj)),
-                    set = m =>
-                    {
-                        var v = ToCalc(m);
-                        if ((manualJoints == null) || (manualJoints.Length != ManualJointCount))
-                        {
-                            // 今の関節の値から始める
-                            manualJoints = new float[ManualJointCount];
-                            for (var k = 0; k < manualJoints.Length; k++)
-                            {
-                                manualJoints[k] = GetManualJoint(k);
-                            }
-                        }
-                        manualJoints[jj] = v;
-                    },
-                    dragStep = rotary ? 0.5f : 1f,
-                    // 原点位置はモータの 0°（モータの原点の姿勢の目標を求められる型だけ。X・Y・Z はその目標になる）。
-                    // 逆解ではなく関節を直接当てる（R6 は r1＝r2 で関節 0 が折りたたんだ特異点になり、逆解では戻らない）
-                    origin = TryJointsOrigin(out _) ? 0f : null,
-                });
-            }
-        }
+        // ※計算上の角度は実機のモータの原点と違い混乱するので、一旦出さない（12/8）。出す時は下のコメントを外す。
+        //   X・Y・Z の原点位置（上の origin）も同じく一旦出さない
+        // if (ManualJointCount > 0)
+        // {
+        //     // 関節の行は実機のモータの角度で出す（ロボットの定義の joints にモータの原点・回る向きがある関節だけ。無い関節は計算上の角度）
+        //     var def = RobotDefinitions.Resolve(unitSetting);
+        //     for (var j = 0; j < ManualJointCount; j++)
+        //     {
+        //         var jj = j;
+        //         var rotary = ManualJointRotary(jj);
+        //         var jd = def?.Joint(jj);
+        //         var sign = ((jd != null) && (jd.sign < 0)) ? -1f : 1f;
+        //         var org = (jd != null) ? jd.origin : 0f;
+        //         float ToMotor(float calc) => (jd == null) ? calc : rotary ? Mathf.DeltaAngle(0f, sign * (calc - org)) : sign * (calc - org);
+        //         float ToCalc(float motor) => (jd == null) ? motor : org + sign * motor;
+        //         axes.Add(new ManualAxis
+        //         {
+        //             name = ((jd != null) && !string.IsNullOrEmpty(jd.name)) ? jd.name : ManualJointName(jj),
+        //             unit = rotary ? "°" : "mm",
+        //             note = (jd == null) ? "モータの原点・回る向きが未設定のため、計算上の角度です（RobotModels.json の joints）" : null,
+        //             get = () => ToMotor(((manualJoints != null) && (jj < manualJoints.Length)) ? manualJoints[jj] : GetManualJoint(jj)),
+        //             set = m =>
+        //             {
+        //                 var v = ToCalc(m);
+        //                 if ((manualJoints == null) || (manualJoints.Length != ManualJointCount))
+        //                 {
+        //                     // 今の関節の値から始める
+        //                     manualJoints = new float[ManualJointCount];
+        //                     for (var k = 0; k < manualJoints.Length; k++)
+        //                     {
+        //                         manualJoints[k] = GetManualJoint(k);
+        //                     }
+        //                 }
+        //                 manualJoints[jj] = v;
+        //             },
+        //             dragStep = rotary ? 0.5f : 1f,
+        //             // 原点位置はモータの 0°（モータの原点の姿勢の目標を求められる型だけ。X・Y・Z はその目標になる）。
+        //             // 逆解ではなく関節を直接当てる（R6 は r1＝r2 で関節 0 が折りたたんだ特異点になり、逆解では戻らない）
+        //             origin = TryJointsOrigin(out _) ? 0f : null,
+        //         });
+        //     }
+        // }
         return axes;
     }
 
