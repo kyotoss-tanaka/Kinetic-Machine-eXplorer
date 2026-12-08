@@ -333,6 +333,24 @@ public class ConveyorScript : KssBaseScript
             {
                 continue;
             }
+            if (cv.grip)
+            {
+                // 挟んで運ぶ：流れ方向で重なり、横・上下はベルトの箱に触れている（許容以内。重なりも含む）ワーク。
+                // ベルトの間に挟まれたワーク・ベルトの横に当たったワークを、面に寄せずにそのまま運ぶ
+                var fOk = rect.fMin < region.fMax && rect.fMax > region.fMin;
+                var lGap = Mathf.Max(rect.lMin - region.lMax, region.lMin - rect.lMax);
+                var uGap = Mathf.Max(rect.uMin - region.uMax, region.uMin - rect.uMax);
+                if (!fOk || (lGap > cv.margin) || (uGap > cv.margin))
+                {
+                    continue;
+                }
+                Capture(obj);
+                var gripEntry = RentEntry();
+                gripEntry.obj = obj;
+                gripEntry.rect = rect;
+                entries.Add(gripEntry);
+                continue;
+            }
             // 領域内（平面重なり）かつ底面が搬送面±許容帯
             var planOk = rect.fMin < region.fMax && rect.fMax > region.fMin && rect.lMin < region.lMax && rect.lMax > region.lMin;
             var heightOk = Mathf.Abs(rect.uMin - region.uMax) <= cv.margin;

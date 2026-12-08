@@ -1097,6 +1097,10 @@ namespace Parameters
         /// </summary>
         public int endMode { get; set; }
         /// <summary>
+        /// 挟んで運ぶ（左右・上下で挟むフィーダー）。ベルトの横・上下に触れている（margin 以内）ワークを、面に寄せずに運ぶ
+        /// </summary>
+        public bool grip { get; set; }
+        /// <summary>
         /// ストッパー/整列ガイド
         /// </summary>
         public List<BlockerData> blockers { get; set; } = new();

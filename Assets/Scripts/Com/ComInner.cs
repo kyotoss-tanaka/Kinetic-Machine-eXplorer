@@ -645,12 +645,19 @@ public class ComInner : ComBaseScript, ITagCom
 
         // I/Oタイミングセット
         timings = new();
-        foreach (var inner in innerSettings.FindAll(d => d.cycle != 0))
+        // サイクル 0 は機番のマスターサイクル（動作設定と同じ）。ただし ON・OFF が同じ（何も入れていない）行は使わない
+        // （以前はサイクル 0 の行を全部捨てていたので、サイクルを入れずに ON・OFF だけ入れた I/O が動かなかった）
+        foreach (var inner in innerSettings.FindAll(d => (d.cycle != 0) || (d.onTiming != d.offTiming)))
         {
+            var cycle = GlobalScript.UnitCycle(inner.mechId, (int)inner.cycle);
+            if (cycle <= 0)
+            {
+                continue;
+            }
             var timing = new TimingData
             {
                 mechId = inner.mechId,
-                cycle = (int)inner.cycle,
+                cycle = (int)cycle,
                 on = (int)inner.onTiming,
                 off = (int)inner.offTiming,
                 tag = inner.tag
