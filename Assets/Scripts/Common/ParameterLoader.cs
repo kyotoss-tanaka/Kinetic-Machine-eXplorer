@@ -645,6 +645,16 @@ namespace Parameters
                                     {
                                         var cvObj = unitSetting.moveObject.AddComponent<ConveyorScript>();
                                         cvObj.SetParameter(unitSetting, cv);
+                                        // 速度の元のタイムチャートのユニット（モデル無しで速度だけ作るユニット）
+                                        if (!string.IsNullOrEmpty(cv.speedUnit))
+                                        {
+                                            var src = unitSettings.Find(d => (d.mechId == unitSetting.mechId) && (d.name == cv.speedUnit));
+                                            if (src == null)
+                                            {
+                                                Debug.LogWarning($"コンベア「{unitSetting.name}」の速度の元「{cv.speedUnit}」のユニットがありません");
+                                            }
+                                            cvObj.SetSpeedSource(src);
+                                        }
                                     }
                                     else
                                     {

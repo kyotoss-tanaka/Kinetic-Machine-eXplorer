@@ -80,6 +80,21 @@ public class ConveyorScript : KssBaseScript
     /// </summary>
     private List<TagInfo> speedTags = new List<TagInfo>();
 
+    /// <summary>速度の元のタイムチャートのユニット（null＝速度テーブル）と、その動作（実行時に探す）</summary>
+    private UnitSetting speedUnit;
+    private MotionInternal speedMotion;
+    private bool loggedSpeedUnit;
+
+    /// <summary>
+    /// 速度の元のタイムチャートのユニットを決める（ParameterLoader から。null＝速度テーブルで動かす）
+    /// </summary>
+    public void SetSpeedSource(UnitSetting source)
+    {
+        speedUnit = source;
+        speedMotion = null;
+        loggedSpeedUnit = false;
+    }
+
     /// <summary>
     /// 現在速度(m/sec)
     /// </summary>
@@ -234,17 +249,41 @@ public class ConveyorScript : KssBaseScript
 
         // 目標速度（上から評価し最初にONのタグの速度。タグ未入力の行は常時ON。全OFFで停止）
         var target = 0f;
-        for (var i = 0; i < speedTags.Count; i++)
+        var follow = false;
+        if (speedUnit != null)
         {
-            if ((speedTags[i] == null) || (GlobalScript.GetTagData(speedTags[i]) == 1))
+            // 速度の元のタイムチャートのユニットの今の速さ（加減速は向こうの曲線のとおりなので、ここでは足さない）
+            if ((speedMotion == null) && (speedUnit.unitObject != null))
             {
-                target = cv.speeds[i].spd;
-                break;
+                speedMotion = speedUnit.unitObject.GetComponent<MotionInternal>();
+            }
+            if (!loggedSpeedUnit)
+            {
+                loggedSpeedUnit = true;
+                Debug.Log(speedMotion != null
+                    ? $"[Conveyor] {name} 速度はタイムチャートのユニット「{speedUnit.name}」に合わせます"
+                    : $"[Conveyor] {name} 速度の元「{speedUnit.name}」の内部動作が見つかりません（速度テーブルで動かします）");
+            }
+            if (speedMotion != null)
+            {
+                target = speedMotion.CurrentSpeed / 1000f;
+                follow = true;
+            }
+        }
+        if (!follow)
+        {
+            for (var i = 0; i < speedTags.Count; i++)
+            {
+                if ((speedTags[i] == null) || (GlobalScript.GetTagData(speedTags[i]) == 1))
+                {
+                    target = cv.speeds[i].spd;
+                    break;
+                }
             }
         }
         isMoving = target != 0f;
         // 加速度ランプ（0=瞬時）
-        currentSpeed = cv.acl <= 0f ? target : Mathf.MoveTowards(currentSpeed, target, cv.acl * dt);
+        currentSpeed = (follow || (cv.acl <= 0f)) ? target : Mathf.MoveTowards(currentSpeed, target, cv.acl * dt);
 
         // フレーム・搬送領域・ストッパー/ガイド矩形を現在姿勢で再構成
         if (!BuildFrame(out var region))

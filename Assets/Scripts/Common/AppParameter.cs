@@ -460,6 +460,11 @@ namespace Parameters
         public float strokeMin { get; set; }
         public float strokeMax { get; set; }
         /// <summary>
+        /// 同じ向きに回り続ける動作の周回の長さ（mm。例：フィーダーの 110+L）。0 = 回り続けない。
+        /// 回り続ける時は、動作ごとにその動作の開始位置（目標 − ストローク）から動く（前の動作の終わりとは周回の長さだけ違う同じ所）
+        /// </summary>
+        public float loopLength { get; set; }
+        /// <summary>
         /// 動作ファイル
         /// </summary>
         public bool file { get; set; }
@@ -594,6 +599,11 @@ namespace Parameters
         /// </summary>
         [JsonIgnore]
         public Vector3 targetPos { get; set; }
+        /// <summary>
+        /// 開始座標（目標 − ストローク）。同じ向きに回り続ける軸は、ここから動く
+        /// </summary>
+        [JsonIgnore]
+        public Vector3 startPos { get; set; }
         /// <summary>
         /// 速度
         /// </summary>
@@ -1095,6 +1105,11 @@ namespace Parameters
         /// </summary>
         [JsonIgnore]
         public GameObject beltObject { get; set; }
+        /// <summary>
+        /// 速度の元のタイムチャートのユニット名（空＝速度テーブル）。そのユニットの今の速さでベルトを動かす
+        /// （左右で挟むフィーダーなど、タイムチャートの速度波形どおりに動くベルト）
+        /// </summary>
+        public string speedUnit { get; set; } = "";
     }
 
     [Serializable]

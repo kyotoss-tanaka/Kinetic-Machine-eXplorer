@@ -649,6 +649,39 @@ public class MotionInternal : AxisMotionBase
     /// </summary>
     public bool TryBuildCycle(out Vector3[] positions, out int cycleMs) => TryBuildCycle(out positions, out cycleMs, false);
 
+    /// <summary>
+    /// 今の速さ（mm/s、回転は °/s。動作の曲線の傾き。止まっている時は 0。向きは見ない）。
+    /// コンベアの速度をこのユニットに合わせる時に使う（曲線は通信スレッドで作り直すことがあるので、読めない時は前の値）
+    /// </summary>
+    public float CurrentSpeed
+    {
+        get
+        {
+            try
+            {
+                var c = actionCurve?.actCurve;
+                if (!isMoving || (c == null) || (c.Count < 2))
+                {
+                    lastSpeed = 0f;
+                    return 0f;
+                }
+                var i = (int)Math.Max(0, Math.Min(nowTime, c.Count - 2));
+                lastSpeed = Math.Abs(c[i + 1] - c[i]) * Thousand;
+            }
+            catch (ArgumentOutOfRangeException)
+            {
+            }
+            return lastSpeed;
+        }
+    }
+    private float lastSpeed;
+
+    /// <summary>
+    /// 同じ向きに回り続ける直動の軸か（フィーダーなど。KMXTool の「周回」）。
+    /// 動作ごとにその動作の開始位置から動く（充填位置 110+L まで行ったら、次は箱立位置 0 から。2 つは同じ所）
+    /// </summary>
+    private bool IsWrapAxis => !isRotate && !isBacketLogic && (unitSetting?.actionSetting != null) && (unitSetting.actionSetting.loopLength > 0);
+
     /// <summary>拡張機構のモード変更（動作設定の値が機構の出力側。主軸は機構が決める）か</summary>
     public bool IsExModeChange => exModeChange;
 
@@ -757,6 +790,10 @@ public class MotionInternal : AxisMotionBase
                         segStart = actions[prvIndex].targetPos;
                     }
                 }
+                else if (IsWrapAxis)
+                {
+                    segStart = action.startPos;
+                }
                 else
                 {
                     segStart = inner;
@@ -770,7 +807,7 @@ public class MotionInternal : AxisMotionBase
             }
             else
             {
-                segStart = targetPos;
+                segStart = IsWrapAxis ? action.startPos : targetPos;
                 targetPos = action.targetPos;
                 st = Vector3.Distance(targetPos, segStart) * Thousand;
             }
@@ -1358,6 +1395,9 @@ public class MotionInternal : AxisMotionBase
                 action.targetPos = moveDir * (action.target * action.dir + action.offset);
             }
             action.targetPos /= Thousand;
+            // 開始位置（目標 − ストローク）。同じ向きに回り続ける軸は、前の動作の終わりではなくここから動く
+            var startValue = action.target - action.stroke;
+            action.startPos = (exModeChange ? moveDir * startValue : moveDir * (startValue * action.dir + action.offset)) / Thousand;
 
             // カムポジ作成
             if (camPosInfos.Find(d => d.Target == action.target) == null)
@@ -2151,6 +2191,11 @@ public class MotionInternal : AxisMotionBase
                         startPos = unitSetting.actionSetting.actions[prvIndex].targetPos;
                     }
                 }
+                else if (IsWrapAxis)
+                {
+                    // 同じ向きに回り続ける直動（フィーダーなど）：動作の開始位置から（前の動作の終わりとは周回の長さだけ違う同じ所）
+                    startPos = action.startPos;
+                }
                 else
                 {
                     // 直線動作
@@ -2170,8 +2215,8 @@ public class MotionInternal : AxisMotionBase
             }
             else
             {
-                // 連続動作時
-                startPos = targetPos;
+                // 連続動作時（同じ向きに回り続ける直動は、動作の開始位置から）
+                startPos = IsWrapAxis ? action.startPos : targetPos;
                 targetPos = action.targetPos;
                 st = Vector3.Distance(targetPos, startPos) * Thousand;
                 if (isBacketLogic)
