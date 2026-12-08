@@ -1311,6 +1311,43 @@ namespace Parameters
         /// 設計配置モデルのシーンパス
         /// </summary>
         public string path { get; set; }
+        /// <summary>
+        /// 生成タグ（ON になるたびにモデルの位置へ生成する。ユニットに属さない。空＝ここでは生成しない）
+        /// </summary>
+        public string createTag { get; set; }
+        /// <summary>
+        /// 寸法から作る段ボール（null＝モデルを使う）
+        /// </summary>
+        public CardboardBoxSpec box { get; set; }
+    }
+
+    /// <summary>
+    /// 寸法から作る段ボール（A式）。寸法は内寸・mm
+    /// </summary>
+    [Serializable]
+    public class CardboardBoxSpec
+    {
+        /// <summary>種類（今は A式 だけ）</summary>
+        public string type { get; set; } = "A式";
+        /// <summary>L（長い面の幅）</summary>
+        public float length { get; set; }
+        /// <summary>W（短い面の幅）</summary>
+        public float width { get; set; }
+        /// <summary>H（胴の高さ）</summary>
+        public float height { get; set; }
+        /// <summary>厚み（0 以下＝5）</summary>
+        public float thickness { get; set; } = 5f;
+        /// <summary>フラップの長さ（0 以下＝W÷2）</summary>
+        public float flap { get; set; }
+        /// <summary>胴とフラップの隙間（負＝厚みと同じ）</summary>
+        public float gap { get; set; } = -1f;
+        /// <summary>吸盤が触れたとみなす距離（0 以下＝5）</summary>
+        public float margin { get; set; } = 5f;
+        /// <summary>
+        /// 畳み方（｜＝平らに折れた折り目。面は筒を回る順に L1・W2・L2・W1） 0＝W2L1 | W1L2（開き角 0°）
+        /// 1＝W1L1 | W2L2（開き角 180°）
+        /// </summary>
+        public int fold { get; set; }
     }
 
     [Serializable]

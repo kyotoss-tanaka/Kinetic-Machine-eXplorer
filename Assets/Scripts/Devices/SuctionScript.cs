@@ -96,8 +96,89 @@ public class SuctionScript : UseTagBaseScript
             }
             SuckCardboards.Clear();
         }
-        IsNowSuck = (IsSuck && ((SuckObjects.Count > 0) || (SuckCardboards.Count > 0))) ? true : false;
-        GlobalScript.SetTagData(Output, SuckObjects.Count > 0 ? 1 : 0);
+        // 寸法から作る段ボール：吸盤の形が面に触れたら掴む（どの面かは当たった面）
+        SuckBoxes.RemoveAll(d => (d == null) || !d.isActiveAndEnabled);
+        if (IsSuck)
+        {
+            if (CardboardBoxScript.Instances.Count > 0)
+            {
+                var points = CupPoints();
+                foreach (var box in CardboardBoxScript.Instances)
+                {
+                    if (!SuckBoxes.Contains(box) && box.TryGrab(this, points))
+                    {
+                        SuckBoxes.Add(box);
+                    }
+                }
+            }
+        }
+        else if (SuckBoxes.Count > 0)
+        {
+            foreach (var box in SuckBoxes)
+            {
+                box.Release(this);
+            }
+            SuckBoxes.Clear();
+        }
+        IsNowSuck = (IsSuck && ((SuckObjects.Count > 0) || (SuckCardboards.Count > 0) || (SuckBoxes.Count > 0))) ? true : false;
+        GlobalScript.SetTagData(Output, (SuckObjects.Count > 0) || (SuckBoxes.Count > 0) ? 1 : 0);
+    }
+
+    /// <summary>
+    /// 吸引中の段ボール（寸法から作る段ボール）
+    /// </summary>
+    private readonly List<CardboardBoxScript> SuckBoxes = new();
+
+    /// <summary>
+    /// 吸盤の形の点（吸盤の中）。形の外形の角・面の中心・中心
+    /// </summary>
+    private List<Vector3> cupLocalPoints;
+
+    private readonly List<Vector3> cupWorldPoints = new();
+
+    /// <summary>吸盤の形の点（ワールド）</summary>
+    private List<Vector3> CupPoints()
+    {
+        if (cupLocalPoints == null)
+        {
+            cupLocalPoints = new List<Vector3>();
+            foreach (var mf in GetComponentsInChildren<MeshFilter>(true))
+            {
+                if (mf.sharedMesh == null)
+                {
+                    continue;
+                }
+                var b = mf.sharedMesh.bounds;
+                var local = new List<Vector3> { b.center };
+                for (var i = 0; i < 8; i++)
+                {
+                    local.Add(new Vector3((i & 1) == 0 ? b.min.x : b.max.x, (i & 2) == 0 ? b.min.y : b.max.y, (i & 4) == 0 ? b.min.z : b.max.z));
+                }
+                for (var a = 0; a < 3; a++)
+                {
+                    var lo = b.center;
+                    var hi = b.center;
+                    lo[a] = b.min[a];
+                    hi[a] = b.max[a];
+                    local.Add(lo);
+                    local.Add(hi);
+                }
+                foreach (var p in local)
+                {
+                    cupLocalPoints.Add(transform.InverseTransformPoint(mf.transform.TransformPoint(p)));
+                }
+            }
+            if (cupLocalPoints.Count == 0)
+            {
+                cupLocalPoints.Add(Vector3.zero);
+            }
+        }
+        cupWorldPoints.Clear();
+        foreach (var p in cupLocalPoints)
+        {
+            cupWorldPoints.Add(transform.TransformPoint(p));
+        }
+        return cupWorldPoints;
     }
 
     /// <summary>
@@ -112,6 +193,11 @@ public class SuctionScript : UseTagBaseScript
     {
         if (IsSuck)
         {
+            // 寸法から作る段ボールは MyFixedUpdate で面ごとに掴む（親子付けしない）
+            if (collision.gameObject.GetComponentInParent<CardboardBoxScript>() != null)
+            {
+                return;
+            }
             // 通常ワーク
             var objScript = collision.gameObject.GetComponentInParent<ObjectScript>();
             var cbScript = collision.gameObject.GetComponentInParent<CardboardScript>();

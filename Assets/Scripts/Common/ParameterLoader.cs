@@ -374,6 +374,21 @@ namespace Parameters
                             unitSetting.Database = db.Name;
                         }
                     }
+                    // ワークモデル設定の生成タグ：ユニットに属さず、モデルの位置に生成する
+                    foreach (var wm in wmSettings)
+                    {
+                        if (string.IsNullOrEmpty(wm.createTag) || string.IsNullOrEmpty(wm.name))
+                        {
+                            continue;
+                        }
+                        if (!GlobalScript.workModels.TryGetValue(wm.name, out var template) || (template == null))
+                        {
+                            CommonFunction.DebugLog($"ワーク「{wm.name}」の生成タグがありますが、モデルの位置が分かりません（モデルを指定してください）");
+                            continue;
+                        }
+                        var database = unitSettings.Find(d => d.mechId == wm.mechId)?.Database ?? "";
+                        multiObjectFactory.SetFixedCreate(database, wm.mechId, wm.name, wm.createTag, template);
+                    }
                     // 内部デバイス（仮想I/O）を tagDatas に確保（通信モード非依存・スイッチ⇄タイムチャート内部結線用）。
                     ReserveInternalDevices();
                     // 全オブジェクト名を一度だけ取得（ToList(275k)＋per設定の Find(.name) を回避）
@@ -2574,7 +2589,42 @@ namespace Parameters
             // ワークモデル設定（設計配置パス指定）を優先して登録する
             foreach (var wm in wmSettings)
             {
-                if ((wm.name == "") || (wm.path == null) || (wm.path == ""))
+                if (wm.name == "")
+                {
+                    continue;
+                }
+                if ((wm.box != null) && (wm.box.length > 0f) && (wm.box.width > 0f))
+                {
+                    // 寸法から作る段ボール。パスの CAD モデルがあれば、その位置・外形に合わせて置く
+                    var model = string.IsNullOrEmpty(wm.path) ? null : prefabObj.transform.Find(wm.path);
+                    if (!string.IsNullOrEmpty(wm.path) && (model == null))
+                    {
+                        CommonFunction.DebugLog($"ワークモデル設定のパスが見つかりません（段ボールは原点に作ります）: {wm.name} ({wm.path})");
+                    }
+                    var boxObj = CardboardBoxScript.Build(wm.name, wm.box, model);
+                    boxObj.SetActive(false);
+                    var bw = works.Find(d => d.key == wm.name);
+                    if (bw == null)
+                    {
+                        works.Add(new ObjEntry { key = wm.name, obj = boxObj });
+                    }
+                    else
+                    {
+                        if (bw.obj != null)
+                        {
+                            Destroy(bw.obj);
+                        }
+                        bw.obj = boxObj;
+                    }
+                    if (model != null)
+                    {
+                        // 設計位置はテンプレート（作った箱）の位置を使う（ワーク置き場へ移しても位置は保つ）。CAD モデルは隠す
+                        GlobalScript.workModels[wm.name] = boxObj;
+                        model.gameObject.SetActive(false);
+                    }
+                    continue;
+                }
+                if ((wm.path == null) || (wm.path == ""))
                 {
                     continue;
                 }

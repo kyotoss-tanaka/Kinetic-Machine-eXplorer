@@ -303,6 +303,15 @@ public class MultiObjectFactoryScript : UseTagBaseScript
             }
         }
         multiObjects.Clear();
+        // 固定位置の生成先（SetFixedCreate で作ったもの）を消す
+        for (var i = transform.childCount - 1; i >= 0; i--)
+        {
+            var child = transform.GetChild(i);
+            if (child.name.StartsWith("FixedCreate_"))
+            {
+                Destroy(child.gameObject);
+            }
+        }
         foreach (var work in works)
         {
             // アクティブワークを破棄する（バケット生成ワークはファクトリ配下でリロード後も残るため明示的に消す）
@@ -967,6 +976,11 @@ public class MultiObjectFactoryScript : UseTagBaseScript
                 {
                     cardboard.ResetPlayback();
                 }
+                // 寸法から作る段ボール：開き角と吸盤の掴みを生成時に戻す
+                if (obj.TryGetComponent<CardboardBoxScript>(out var box))
+                {
+                    box.ResetBox();
+                }
             },
             actionOnDestroy: obj => DestroyImmediate(obj),
             defaultCapacity: 250
@@ -1046,6 +1060,51 @@ public class MultiObjectFactoryScript : UseTagBaseScript
             }
         }
         return tags;
+    }
+
+    /// <summary>
+    /// ユニットに属さない固定位置の生成を登録する（ワークモデル設定の生成タグ）。
+    /// タグが ON になるたびに、テンプレート（設計配置のモデル）の位置・向き・大きさでワークを生成する
+    /// </summary>
+    public void SetFixedCreate(string database, string mechId, string work, string tag, GameObject template)
+    {
+        if (string.IsNullOrEmpty(tag) || (template == null))
+        {
+            return;
+        }
+        GetOrCreatePool(work);
+        // 生成先：ファクトリ直下（動かない）。生成したワークは拡大縮小 1 で置かれるので、テンプレートと同じ大きさになるようにしておく
+        var objBase = new GameObject($"FixedCreate_{work}");
+        objBase.transform.SetParent(transform, false);
+        var parentScale = Mathf.Abs(transform.lossyScale.x);
+        objBase.transform.localScale = Vector3.one * (Mathf.Abs(template.transform.lossyScale.x) / (parentScale < 1e-6f ? 1f : parentScale));
+        var id = database + ":" + mechId;
+        if (!multiObjects.ContainsKey(id))
+        {
+            multiObjects.Add(id, new Dictionary<string, MutiObjectTag>());
+        }
+        if (!multiObjects[id].ContainsKey(tag))
+        {
+            multiObjects[id].Add(tag, new MutiObjectTag());
+            multiObjects[id][tag].Database = database;
+            multiObjects[id][tag].MechId = mechId;
+        }
+        multiObjects[id][tag].createSettings.Add(new MultiObjectInfo
+        {
+            IsGrabbable = true,
+            // 置いた位置で待つ（吸盤が掴みに来る）。離した後は物理に戻る
+            IsGravity = false,
+            IsTouch = false,
+            WorkName = work,
+            CreatePoint = Vector3.zero,
+            CreateRotate = Vector3.zero,
+            AliveDistance = 10f,
+            BacketNo = -1,
+            objBase = objBase,
+            IsDesignPos = true,
+            DesignTemplate = template,
+        });
+        CommonFunction.DebugLog($"ワーク「{work}」をタグ {tag} で固定位置に生成します（ユニットに属さない）");
     }
 
     /// <summary>
