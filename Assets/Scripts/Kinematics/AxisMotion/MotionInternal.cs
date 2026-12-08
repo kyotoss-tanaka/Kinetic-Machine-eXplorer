@@ -650,6 +650,11 @@ public class MotionInternal : AxisMotionBase
     public bool TryBuildCycle(out Vector3[] positions, out int cycleMs) => TryBuildCycle(out positions, out cycleMs, false);
 
     /// <summary>
+    /// 動かしている物（コンベアの送りをこのユニットの動いた距離に合わせる時に使う）
+    /// </summary>
+    public Transform MoveTransform => (moveObject != null) ? moveObject.transform : null;
+
+    /// <summary>
     /// 今の速さ（mm/s、回転は °/s。動作の曲線の傾き。止まっている時は 0。向きは見ない）。
     /// コンベアの速度をこのユニットに合わせる時に使う（曲線は通信スレッドで作り直すことがあるので、読めない時は前の値）
     /// </summary>

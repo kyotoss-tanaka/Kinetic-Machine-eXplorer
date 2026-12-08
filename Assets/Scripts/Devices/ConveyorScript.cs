@@ -245,7 +245,10 @@ public class ConveyorScript : KssBaseScript
             return;
         }
         PurgeWorkFilters();
-        var dt = Time.fixedDeltaTime;
+        // 送る時間は内部処理の時計に合わせる（Time Controller の Stop で止まり、スライダーの倍率・Next のコマ送りで進む）
+        var dt = InnerDeltaSeconds();
+        // この物理ステップで送る距離（m）
+        var feed = 0f;
 
         // 目標速度（上から評価し最初にONのタグの速度。タグ未入力の行は常時ON。全OFFで停止）
         var target = 0f;
@@ -266,7 +269,10 @@ public class ConveyorScript : KssBaseScript
             }
             if (speedMotion != null)
             {
-                target = speedMotion.CurrentSpeed / 1000f;
+                // ほかのユニットと同じく、元のユニットが実際に動いた距離（相対距離）だけ送る。
+                // ユニットは内部処理の時計で動くので、Stop・倍率・Next のコマ送りにもそのまま合う
+                feed = SpeedUnitTravel();
+                target = (Time.fixedDeltaTime > 0f) ? feed / Time.fixedDeltaTime : 0f;
                 follow = true;
             }
         }
@@ -284,6 +290,10 @@ public class ConveyorScript : KssBaseScript
         isMoving = target != 0f;
         // 加速度ランプ（0=瞬時）
         currentSpeed = (follow || (cv.acl <= 0f)) ? target : Mathf.MoveTowards(currentSpeed, target, cv.acl * dt);
+        if (!follow)
+        {
+            feed = currentSpeed * dt;
+        }
 
         // フレーム・搬送領域・ストッパー/ガイド矩形を現在姿勢で再構成
         if (!BuildFrame(out var region))
@@ -460,7 +470,7 @@ public class ConveyorScript : KssBaseScript
                     }
                 }
             }
-            var newFMax = Mathf.Min(w.rect.fMax + currentSpeed * dt, stopClamp);
+            var newFMax = Mathf.Min(w.rect.fMax + feed, stopClamp);
             // 先行ワーク（処理済み＝より下流）
             for (var j = 0; j < i; j++)
             {
@@ -625,6 +635,68 @@ public class ConveyorScript : KssBaseScript
 
         // 確認表示（Ctrl+Shift押下中のみBacketPathOverlayがアクティブ化する）
         RenewOverlay(region);
+    }
+
+    /// <summary>内部処理（Time Controller）</summary>
+    private ComInner comInner;
+    private int comInnerRetry;
+    private int prevInnerTime;
+    private bool hasPrevInnerTime;
+
+    /// <summary>
+    /// 前の物理ステップから内部処理の時計が進んだ時間（秒）。Stop 中は 0、スライダーの倍率・Next のコマ送りの分だけ進む。
+    /// 戻った（Prev・やり直し）時は 0。内部処理が無い（PLC 通信など）時は実時間
+    /// </summary>
+    private float InnerDeltaSeconds()
+    {
+        if ((comInner == null) && (comInnerRetry-- <= 0))
+        {
+            // 見つからない時は後から作られることがあるので、しばらくおきに探し直す
+            comInnerRetry = 50;
+            comInner = FindAnyObjectByType<ComInner>();
+        }
+        if (comInner == null)
+        {
+            hasPrevInnerTime = false;
+            return Time.fixedDeltaTime;
+        }
+        var now = comInner.time;
+        var delta = hasPrevInnerTime ? now - prevInnerTime : 0;
+        prevInnerTime = now;
+        hasPrevInnerTime = true;
+        return Mathf.Max(0, delta) / 1000f;
+    }
+
+    /// <summary>速度の元のユニットの、前の物理ステップの姿勢</summary>
+    private Transform travelTarget;
+    private Vector3 prevTravelPos;
+    private Quaternion prevTravelRot;
+
+    /// <summary>
+    /// 速度の元のユニットが前の物理ステップから動いた距離（m。回転は 1°＝1 mm。向きは見ない）
+    /// </summary>
+    private float SpeedUnitTravel()
+    {
+        var t = speedMotion.MoveTransform;
+        if (t == null)
+        {
+            travelTarget = null;
+            return 0f;
+        }
+        if (t != travelTarget)
+        {
+            // 初めて・元が変わった：今の姿勢を基準にする
+            travelTarget = t;
+            prevTravelPos = t.localPosition;
+            prevTravelRot = t.localRotation;
+            return 0f;
+        }
+        var travel = speedMotion.isRotate
+            ? Quaternion.Angle(prevTravelRot, t.localRotation) / 1000f
+            : Vector3.Distance(prevTravelPos, t.localPosition);
+        prevTravelPos = t.localPosition;
+        prevTravelRot = t.localRotation;
+        return travel;
     }
 
     /// <summary>
