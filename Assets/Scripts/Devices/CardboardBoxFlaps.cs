@@ -53,13 +53,10 @@ public partial class CardboardBoxScript
             if (k < flapLogged.Length)
             {
                 flapLogged[k] = 0;
-                flapNearUnits[k]?.Clear();
                 flapSides[k]?.Clear();
                 flapWhy[k]?.Clear();
                 lastSide[k]?.Clear();
                 flapFoldStep[k] = 0;
-                flapStuck[k] = 0;
-                flapPushedInAt[k] = 0;
             }
             if (flaps[k] != null)
             {
@@ -67,6 +64,11 @@ public partial class CardboardBoxScript
             }
         }
     }
+
+    /// <summary>このステップのフラップの形（1 ステップに 1 回だけ求める）と、まだ折れるか（折り切ったフラップは調べない）</summary>
+    private readonly FlapGeom[] flapGeoms = new FlapGeom[PanelCount * 2];
+    private readonly bool[] flapGeomOk = new bool[PanelCount * 2];
+    private readonly bool[] flapActive = new bool[PanelCount * 2];
 
     /// <summary>機械の部品に押されたフラップを折る（物理ステップごと）</summary>
     private void FoldFlaps()
@@ -86,23 +88,34 @@ public partial class CardboardBoxScript
             // マガジンの中で待っている箱は調べない（重くなるので。吸盤で取り出してから折る）
             return;
         }
-        // まだ折れるフラップの、回る範囲（ワールドの箱）をまとめて、近くの部品だけを候補にする
+        // まだ折れるフラップの、回る範囲（ワールドの箱）をまとめて、近くの部品だけを候補にする。
+        // 折り切ったフラップは調べない（折ったフラップを開く機械は無い。折った後もガイド・保持がずっと当たったまま運ぶので、
+        // 調べ続けると三角形まで見る形が多く、一番重かった）
         var any = false;
         var all = new Bounds();
         for (var k = 0; k < flaps.Length; k++)
         {
-            if (!FlapGeometry(k, out var g))
+            flapGeomOk[k] = FlapGeometry(k, out flapGeoms[k]);
+            flapActive[k] = flapGeomOk[k] && (flapAngles[k] < flapGeoms[k].limit - FlapDoneTolerance);
+            if (!flapActive[k])
             {
+                if (flapGeomOk[k])
+                {
+                    // 折り切った：覚えていた向きは忘れる（内側のフラップの上限が増えて、また調べる時は決め直す）
+                    flapSides[k]?.Clear();
+                    flapWhy[k]?.Clear();
+                    lastSide[k]?.Clear();
+                }
                 continue;
             }
             if (!any)
             {
-                all = g.sweep;
+                all = flapGeoms[k].sweep;
                 any = true;
             }
             else
             {
-                all.Encapsulate(g.sweep);
+                all.Encapsulate(flapGeoms[k].sweep);
             }
         }
         if (!any)
@@ -124,15 +137,16 @@ public partial class CardboardBoxScript
         CachePieces();
         for (var k = 0; k < flaps.Length; k++)
         {
-            if (!FlapGeometry(k, out var g))
+            if (!flapActive[k])
             {
                 continue;
             }
+            var g = flapGeoms[k];
             var theta = flapAngles[k];
+            FlapDebugFlap(g, theta);
             var p = FlapPush(k, g, theta, true);
             if ((p.pushIn <= 0.01f) && (p.pushOut >= -0.01f))
             {
-                FlapDebugFlap(k, g, theta, p, theta, 0);
                 continue;
             }
             var side = (k % 2 == 0) ? "上" : "下";
@@ -154,14 +168,16 @@ public partial class CardboardBoxScript
                 if (inward && (q.pushOut < -0.01f))
                 {
                     next = Mathf.Max(theta, next + q.pushOut * 0.5f);
-                    p.byOut = q.byOut;
+                    p.partOut = q.partOut;
+                    p.whyOut = q.whyOut;
                     p.hitOut = q.hitOut;
                     state = 4;
                 }
                 else if (!inward && (q.pushIn > 0.01f))
                 {
                     next = Mathf.Min(theta, next + q.pushIn * 0.5f);
-                    p.byIn = q.byIn;
+                    p.partIn = q.partIn;
+                    p.whyIn = q.whyIn;
                     p.hitIn = q.hitIn;
                     state = 4;
                 }
@@ -171,7 +187,6 @@ public partial class CardboardBoxScript
                 }
             }
             next = Mathf.Clamp(next, FlapOpenLimit, g.limit);
-            FlapDebugFlap(k, g, theta, p, next, state);
             // 挟まれている時は少しの差では動かさない（止まっている時に揺れないように）
             var move = Mathf.Abs(next - theta) >= ((state == 4) ? FlapClampDeadband : 0.01f);
             if (!move)
@@ -184,27 +199,26 @@ public partial class CardboardBoxScript
             }
             flapAngles[k] = next;
             flaps[k].localRotation = FlapRotation(k, next);
-            FlapWatchOpen(k, theta, next, p);
-            // ログ：向きが変わった時・折り終わった時だけ（どこに当たったと見たかも出す）
+            // ログ：向きが変わった時・折り終わった時だけ（どこに当たったと見たかも出す。部品の名前はここでだけ作る）
             if (state != flapLogged[k])
             {
                 flapLogged[k] = state;
                 if (state == 4)
                 {
-                    Debug.Log($"[CardboardBox] {name} の {PanelNames[k / 2]} {side}フラップが {p.byIn}（外から）と {p.byOut}（内から）に挟まれました（{theta:0}° → {next:0}°。外から：折り目から {p.hitIn.rNear * Scale * 1000f:0}〜{p.hitIn.rFar * Scale * 1000f:0} mm、内から：折り目から {p.hitOut.rNear * Scale * 1000f:0}〜{p.hitOut.rFar * Scale * 1000f:0} mm）");
+                    Debug.Log($"[CardboardBox] {name} の {PanelNames[k / 2]} {side}フラップが {FlapBy(p.partIn, p.whyIn)}（外から）と {FlapBy(p.partOut, p.whyOut)}（内から）に挟まれました（{theta:0}° → {next:0}°。外から：折り目から {p.hitIn.rNear * Scale * 1000f:0}〜{p.hitIn.rFar * Scale * 1000f:0} mm、内から：折り目から {p.hitOut.rNear * Scale * 1000f:0}〜{p.hitOut.rFar * Scale * 1000f:0} mm）");
                 }
                 else
                 {
                     var inward = state != 3;
                     var hit = inward ? p.hitIn : p.hitOut;
                     var verb = (state == 2) ? "内側へ折りました" : (inward ? "内側へ押しました" : "外側へ押しました");
-                    Debug.Log($"[CardboardBox] {name} の {PanelNames[k / 2]} {side}フラップを {(inward ? p.byIn : p.byOut)} が{verb}（{theta:0}° → {next:0}°。当たった所：折り目から {hit.rNear * Scale * 1000f:0}〜{hit.rFar * Scale * 1000f:0} mm、フラップから {hit.aMin:0.#}〜{hit.aMax:0.#}°（＋＝内側））");
+                    var by = inward ? FlapBy(p.partIn, p.whyIn) : FlapBy(p.partOut, p.whyOut);
+                    Debug.Log($"[CardboardBox] {name} の {PanelNames[k / 2]} {side}フラップを {by} が{verb}（{theta:0}° → {next:0}°。当たった所：折り目から {hit.rNear * Scale * 1000f:0}〜{hit.rFar * Scale * 1000f:0} mm、フラップから {hit.aMin:0.#}〜{hit.aMax:0.#}°（＋＝内側））");
                 }
             }
         }
         StackFlaps();
         KeepFlapPrev();
-        FlapTraceFlush();
     }
 
     /// <summary>挟まれている時、これより小さい角度の差では動かさない（度）</summary>
@@ -214,9 +228,15 @@ public partial class CardboardBoxScript
     private struct FlapPushResult
     {
         public float pushIn, pushOut;
-        public string byIn, byOut;
+        /// <summary>押した形と、向きをどう決めたか（ログ用。名前の文字列はログを出す時だけ作る）</summary>
+        public FlapPushers.Part partIn, partOut;
+        public string whyIn, whyOut;
         public FlapHit hitIn, hitOut;
     }
+
+    /// <summary>押した形の名前（ログ用）</summary>
+    private static string FlapBy(FlapPushers.Part part, string why) =>
+        (part.renderer == null) ? "なし" : $"{part.renderer.name}[形{part.data.index}・{why}]";
 
     /// <summary>
     /// フラップごとに、食い込んでいる形がどちらから当たったか（＋1＝外から＝内側へ押す、−1＝内から）。
@@ -289,43 +309,32 @@ public partial class CardboardBoxScript
             }
         }
         // 同じ部品の別の形が、板の片側にいる（当たっていない）なら、その側から来たとみなす
-        foreach (var near in new[] { lastSideNext, lastSide[k] })
+        if (SameNodeSide(lastSideNext, part, out var sameSide) || SameNodeSide(lastSide[k], part, out sameSide))
         {
-            if (near == null)
-            {
-                continue;
-            }
-            foreach (var kv in near)
-            {
-                if ((kv.Value != 0) && (kv.Key.node == part.node) && (kv.Key != part.data))
-                {
-                    why = "同じ部品の別の形の側";
-                    return kv.Value;
-                }
-            }
+            why = "同じ部品の別の形の側";
+            return sameSide;
         }
         why = "浅い側";
         return (now.aMaxEff <= -now.aMin) ? 1 : -1;
     }
 
-    /// <summary>フラップごとに、回る範囲（幅・根元〜先）に入ってきたユニット（調べる用。入った時に 1 回ログを出す）</summary>
-    private readonly Dictionary<string, int>[] flapNearUnits = new Dictionary<string, int>[PanelCount * 2];
-
-    /// <summary>
-    /// ユニットの形がフラップの回る範囲に入った時に 1 回ログを出す（当たっていないのに動かない・めり込むのを調べる用）。
-    /// しばらく（50 ステップ）入ってこなければ忘れる
-    /// </summary>
-    private void NoteNear(int k, FlapPushers.Part part, TriHit hit, bool touching)
+    /// <summary>同じ部品の別の形が板の片側にいれば、その側（＋1＝外、−1＝内）</summary>
+    private static bool SameNodeSide(Dictionary<FlapPushers.MeshData, int> near, FlapPushers.Part part, out int side)
     {
-        var units = flapNearUnits[k] ??= new Dictionary<string, int>();
-        var known = units.TryGetValue(part.unit, out var last) && (flapFoldCalls - last < 50);
-        units[part.unit] = flapFoldCalls;
-        if (known)
+        side = 0;
+        if (near == null)
         {
-            return;
+            return false;
         }
-        var side = (k % 2 == 0) ? "上" : "下";
-        Debug.Log($"[CardboardBox] {name} の {PanelNames[k / 2]} {side}フラップ（{flapAngles[k]:0}°）の回る範囲に {part.unit} の {part.renderer.name}[形{part.data.index}] が入りました（{(touching ? "食い込んでいる" : "まだ食い込んでいない")}。折り目から {hit.rNear * Scale * 1000f:0}〜{hit.rFar * Scale * 1000f:0} mm、フラップから {hit.aMin:0.#}〜{hit.aMax:0.#}°（＋＝内側））");
+        foreach (var kv in near)
+        {
+            if ((kv.Value != 0) && (kv.Key.node == part.node) && (kv.Key != part.data))
+            {
+                side = kv.Value;
+                return true;
+            }
+        }
+        return false;
     }
 
     /// <summary>これ以上折れたフラップに先・横から入ってきた形は、閉じる側へ押す（度）</summary>
@@ -334,24 +343,24 @@ public partial class CardboardBoxScript
     /// <summary>形ごとに、向きをどう決めたか（ログ用）</summary>
     private readonly Dictionary<FlapPushers.MeshData, string>[] flapWhy = new Dictionary<FlapPushers.MeshData, string>[PanelCount * 2];
 
-    /// <summary>次のステップのために、今の部品の位置とフラップの枠を覚える</summary>
+    /// <summary>次のステップのために、今の部品の位置とフラップの枠を覚える（このステップで求めた物を使う）</summary>
     private void KeepFlapPrev()
     {
         flapPrevCall = flapFoldCalls;
         flapPrevNode.Clear();
-        foreach (var part in flapCandidates)
+        for (var i = 0; i < flapCandidates.Count; i++)
         {
-            if (part.node != null)
+            if (pieceCache[i].ok)
             {
-                flapPrevNode[part.node] = part.node.localToWorldMatrix;
+                flapPrevNode[flapCandidates[i].node] = pieceCache[i].m;
             }
         }
         for (var k = 0; k < flaps.Length; k++)
         {
-            flapPrevValid[k] = FlapGeometry(k, out var g);
+            flapPrevValid[k] = flapGeomOk[k];
             if (flapPrevValid[k])
             {
-                flapPrevHinge[k] = g.worldToHinge;
+                flapPrevHinge[k] = flapGeoms[k].worldToHinge;
                 flapPrevAngle[k] = flapAngles[k];
             }
         }
@@ -373,31 +382,39 @@ public partial class CardboardBoxScript
         var rad = theta * Mathf.Deg2Rad;
         var cos = Mathf.Cos(rad);
         var sin = Mathf.Sin(rad);
-        for (var pi = 0; pi < flapCandidates.Count; pi++)
+        if (remember)
         {
+            flapNearPieces.Clear();
+        }
+        // 押した先で見直す時（remember でない時）は、今の角度で見た時に回る範囲にかかっていた形だけを見る
+        var count = remember ? flapCandidates.Count : flapNearPieces.Count;
+        for (var i = 0; i < count; i++)
+        {
+            var pi = remember ? i : flapNearPieces[i];
             var pc = pieceCache[pi];
-            if (!pc.ok || !pc.bounds.Intersects(g.sweep))
-            {
-                // この形（凸包 1 つ）はフラップの回る範囲の外
-                continue;
-            }
             var part = flapCandidates[pi];
             var toHinge = g.worldToHinge * pc.m;
             // 先に形を囲む球で大まかに見る：板から十分離れていれば、三角形を調べずに「どちら側にいるか」だけ出す
             var c = toHinge.MultiplyPoint3x4(part.data.local.center);
             // 折り目の枠は箱の大きさの倍率も含むので、半径は toHinge の倍率で測る
             var cr = part.data.local.extents.magnitude * MaxScale(toHinge);
-            if ((c.x + cr < g.x0) || (c.x - cr > g.x1))
+            if (remember)
             {
-                FlapDebugPiece(k, g, part, pc.m, remember, "範囲の外", 0f, 0f);
-                continue;
+                // 角度によらない範囲（回る範囲の箱・幅・折り目からの距離）に入っていない形は、押した先でも見ない
+                if (!pc.ok || !pc.bounds.Intersects(g.sweep)
+                    || (c.x + cr < g.x0) || (c.x - cr > g.x1)
+                    || (new Vector2(c.y, c.z).magnitude - cr > g.rMax + thickness))
+                {
+                    continue;
+                }
+                flapNearPieces.Add(pi);
             }
             var u = c.y * g.sign;
             var fu = u * cos + c.z * sin;
             var fv = -u * sin + c.z * cos;
-            if ((fu + cr < 0f) || (new Vector2(fu, fv).magnitude - cr > g.rMax + thickness))
+            if (fu + cr < 0f)
             {
-                FlapDebugPiece(k, g, part, pc.m, remember, "範囲の外", 0f, 0f);
+                // 折り目より後ろ（フラップの無い側）
                 continue;
             }
             var quick = (fv - cr > 0f) ? -1 : ((fv + cr < -thickness) ? 1 : 0);
@@ -411,15 +428,11 @@ public partial class CardboardBoxScript
                     {
                         lastSideNext[part.data] = quick;
                     }
-                    FlapDebugPiece(k, g, part, pc.m, remember, (quick > 0) ? "外（球）" : "内（球）", 0f, 0f);
+                    FlapDebugPiece(part, pc.m, remember, (quick > 0) ? FlapColorOutside : FlapColorInside);
                     continue;
                 }
             }
             var touching = PushAngle(part.data, toHinge, g, theta, out var hit, out var near);
-            if (remember && near && !string.IsNullOrEmpty(part.unit))
-            {
-                NoteNear(k, part, hit, touching);
-            }
             // 板のどちら側にいるか（＋1＝外、−1＝内、0＝食い込み）。前のステップと反対側にいれば、1 ステップで板を突き抜けた
             // （処理落ちで 1 ステップに大きく動いた時。食い込んだ瞬間が無いので、そのままではすり抜ける）
             var tunneled = 0;
@@ -437,7 +450,10 @@ public partial class CardboardBoxScript
             }
             if (!touching && (tunneled == 0) && !sides.ContainsKey(part.data))
             {
-                FlapDebugPiece(k, g, part, pc.m, remember, near ? ((hit.aMaxEff <= 0f) ? "外" : "内") : "範囲の外", hit.aMin, hit.aMaxEff);
+                if (near)
+                {
+                    FlapDebugPiece(part, pc.m, remember, (hit.aMaxEff <= 0f) ? FlapColorOutside : FlapColorInside);
+                }
                 continue;
             }
             if (!touching && (tunneled == 0))
@@ -447,7 +463,6 @@ public partial class CardboardBoxScript
                 var beyond = (s0 > 0) ? (hit.aMin >= 0f) : (hit.aMaxEff <= 0f);
                 if (!near || !beyond)
                 {
-                    FlapDebugPiece(k, g, part, pc.m, remember, "離れた", hit.aMin, hit.aMaxEff);
                     continue;
                 }
             }
@@ -470,10 +485,6 @@ public partial class CardboardBoxScript
                     sides[part.data] = s;
                     whys[part.data] = decided;
                 }
-                else
-                {
-                    decided += "・押した先で";
-                }
             }
             else
             {
@@ -483,20 +494,22 @@ public partial class CardboardBoxScript
             {
                 flapTouched.Add(part.data);
             }
-            FlapDebugPiece(k, g, part, pc.m, remember, ((s > 0) ? "外から押す・" : "内から押す・") + decided, hit.aMin, hit.aMaxEff);
+            FlapDebugPiece(part, pc.m, remember, (s > 0) ? FlapColorPushIn : FlapColorPushOut);
             if (s > 0)
             {
                 if (toIn > r.pushIn)
                 {
                     r.pushIn = toIn;
-                    r.byIn = $"{part.renderer.name}[形{part.data.index}・{decided}]";
+                    r.partIn = part;
+                    r.whyIn = decided;
                     r.hitIn = hit.ToHit();
                 }
             }
             else if (toOut < r.pushOut)
             {
                 r.pushOut = toOut;
-                r.byOut = $"{part.renderer.name}[形{part.data.index}・{decided}]";
+                r.partOut = part;
+                r.whyOut = decided;
                 r.hitOut = hit.ToHit();
             }
         }
@@ -535,6 +548,9 @@ public partial class CardboardBoxScript
     private readonly Dictionary<FlapPushers.MeshData, int> lastSideNext = new();
 
     private readonly List<FlapPushers.MeshData> flapForget = new();
+
+    /// <summary>今の角度で見た時に、フラップの回る範囲にかかっていた形（候補の番号。押した先で見直す時はこれだけ見る）</summary>
+    private readonly List<int> flapNearPieces = new();
 
 
     /// <summary>近くの部品の形ごとの、このステップの位置（フラップ 8 枚・先読みで何度も使うので 1 回だけ求める）</summary>
@@ -647,6 +663,10 @@ public partial class CardboardBoxScript
         public Bounds sweep;
     }
 
+    /// <summary>フラップの板（名前で探すのは重いので、フラップごとに 1 回だけ探して覚える）</summary>
+    private readonly Transform[] flapPlates = new Transform[PanelCount * 2];
+    private readonly Transform[] flapPlateOwners = new Transform[PanelCount * 2];
+
     private bool FlapGeometry(int k, out FlapGeom g)
     {
         g = default;
@@ -658,7 +678,12 @@ public partial class CardboardBoxScript
         var top = (k % 2) == 0;
         var len = PanelLength(i);
         // 幅は板の大きさから（左右を少し詰めてある）
-        var plate = flaps[k].Find("Flap");
+        if (flapPlateOwners[k] != flaps[k])
+        {
+            flapPlateOwners[k] = flaps[k];
+            flapPlates[k] = flaps[k].Find("Flap");
+        }
+        var plate = flapPlates[k];
         if (plate != null)
         {
             g.x0 = plate.localPosition.x - plate.localScale.x / 2f;
@@ -700,24 +725,16 @@ public partial class CardboardBoxScript
     /// <summary>重なった時に内側のフラップが 90° を越えて押し込まれる角度（度。板の厚みの分）</summary>
     private float FlapOverlapDeg => Mathf.Atan2(thickness, flapGap + flapLength * 0.5f) * Mathf.Rad2Deg;
 
-    /// <summary>フラップ k の、同じ側（上・下）で隣の面のフラップ（重なる相手）</summary>
-    private IEnumerable<int> FlapNeighbors(int k)
+    /// <summary>フラップ k の、同じ側（上・下）で隣の面のフラップ（重なる相手。n＝0・1。無ければ −1）</summary>
+    private int FlapNeighbor(int k, int n)
     {
-        var i = k / 2;
-        var s = k % 2;
-        for (var d = 1; d <= 3; d += 2)
-        {
-            var j = ((i + d) % PanelCount) * 2 + s;
-            if (j < flapAngles.Length)
-            {
-                yield return j;
-            }
-        }
+        var j = ((k / 2 + ((n == 0) ? 1 : 3)) % PanelCount) * 2 + (k % 2);
+        return (j < flapAngles.Length) ? j : -1;
     }
 
     /// <summary>フラップ j が k より後に折れた（k の外側に重なる）か</summary>
     private bool FlapOuterOf(int j, int k) =>
-        (flapFoldStep[j] > 0) && (flapFoldStep[k] > 0) && (flapFoldStep[j] > flapFoldStep[k]);
+        (j >= 0) && (flapFoldStep[j] > 0) && (flapFoldStep[k] > 0) && (flapFoldStep[j] > flapFoldStep[k]);
 
     /// <summary>
     /// 折れる角度の上限。後から折れた外側のフラップは 90° まで。
@@ -725,14 +742,7 @@ public partial class CardboardBoxScript
     /// </summary>
     private float FlapLimit(int k)
     {
-        foreach (var j in FlapNeighbors(k))
-        {
-            if (FlapOuterOf(j, k))
-            {
-                return 90f + FlapOverlapDeg;
-            }
-        }
-        return 90f;
+        return (FlapOuterOf(FlapNeighbor(k, 0), k) || FlapOuterOf(FlapNeighbor(k, 1), k)) ? 90f + FlapOverlapDeg : 90f;
     }
 
     /// <summary>何ステップ目に折れたか（0＝折れていない）。折れた順を見る</summary>
@@ -768,8 +778,9 @@ public partial class CardboardBoxScript
                 continue;
             }
             var need = flapAngles[k];
-            foreach (var j in FlapNeighbors(k))
+            for (var n = 0; n < 2; n++)
             {
+                var j = FlapNeighbor(k, n);
                 if (FlapOuterOf(j, k))
                 {
                     need = Mathf.Max(need, 90f + Mathf.Clamp(flapAngles[j] - (90f - over), 0f, over));
@@ -995,28 +1006,18 @@ public partial class CardboardBoxScript
     #region デバッグ（フラップの判定を見る）
     /// <summary>
     /// フラップの判定を Scene / Game ビューに線で描く（Game ビューは上の「Gizmos」を押した時）。
-    /// フラップの板＝黄、押す物の形（凸包）＝緑：外にいる、青：内にいる、赤：外から押している、紫：内から押している、灰：回る範囲の外。
+    /// フラップの板＝黄、押す物の形（凸包）＝緑：外にいる、青：内にいる、赤：外から押している、紫：内から押している。
     /// 再生中に箱を選んで Inspector で入れる（プールの箱は使い回すので、入れた箱はそのまま残る）。全部の箱は flapDebugAll
     /// </summary>
     [Header("フラップのデバッグ")]
     [SerializeField] public bool flapDebugDraw;
 
-    /// <summary>
-    /// フラップの判定を 1 ステップずつ CSV に書く（プロジェクトの Logs/FlapTrace_箱_日時.csv）。
-    /// 形ごとに「どちら側にいたか・食い込み・どう決めたか」、フラップごとに「押す角度・次の角度」
-    /// </summary>
-    [SerializeField] public bool flapDebugTrace;
-
-    /// <summary>全部の箱で描く・書く（どれかの箱の Inspector で入れる）</summary>
+    /// <summary>全部の箱で描く（どれかの箱の Inspector で入れる）</summary>
     [SerializeField] public bool flapDebugAll;
 
     private static bool flapDebugDrawAll;
-    private static bool flapDebugTraceAll;
 
     private bool FlapDrawOn => flapDebugDraw || flapDebugDrawAll;
-    private bool FlapTraceOn => flapDebugTrace || flapDebugTraceAll;
-
-    private System.IO.StreamWriter flapTrace;
 
     /// <summary>全部の箱の切り替え（flapDebugAll を入れた箱の設定を全部の箱に使う）</summary>
     private void FlapDebugSync()
@@ -1024,247 +1025,66 @@ public partial class CardboardBoxScript
         if (flapDebugAll)
         {
             flapDebugDrawAll = flapDebugDraw;
-            flapDebugTraceAll = flapDebugTrace;
-            flapPauseAll = flapPauseOnTrouble;
         }
     }
 
-    /// <summary>フラップの板（今の角度）を描く・フラップ 1 枚の結果を書く</summary>
-    private void FlapDebugFlap(int k, FlapGeom g, float theta, FlapPushResult p, float next, int state)
+    private static readonly Color FlapColorOutside = Color.green;
+    private static readonly Color FlapColorInside = Color.blue;
+    private static readonly Color FlapColorPushIn = Color.red;
+    private static readonly Color FlapColorPushOut = new(0.7f, 0f, 1f);
+
+    /// <summary>フラップの板（今の角度）を描く</summary>
+    private void FlapDebugFlap(FlapGeom g, float theta)
     {
-        if (FlapDrawOn)
-        {
-            var rad = theta * Mathf.Deg2Rad;
-            var cos = Mathf.Cos(rad);
-            var sin = Mathf.Sin(rad);
-            // 板の 4 隅（フラップの向き u'＝根元〜先、内向き v'＝0（内の面）と −厚み（外の面））
-            Vector3 P(float x, float fu, float fv)
-            {
-                var u = fu * cos - fv * sin;
-                var v = fu * sin + fv * cos;
-                return g.hingeToWorld.MultiplyPoint3x4(new Vector3(x, u * g.sign, v));
-            }
-            foreach (var fv in new[] { 0f, -thickness })
-            {
-                var a = P(g.x0, g.rMin, fv);
-                var b = P(g.x1, g.rMin, fv);
-                var c = P(g.x1, g.rMax, fv);
-                var e = P(g.x0, g.rMax, fv);
-                FlapSeg(a, b, Color.yellow);
-                FlapSeg(b, c, Color.yellow);
-                FlapSeg(c, e, Color.yellow);
-                FlapSeg(e, a, Color.yellow);
-            }
-            // 内向き（＋）の印：板の真ん中から内側へ短い線
-            var mid = P((g.x0 + g.x1) * 0.5f, (g.rMin + g.rMax) * 0.5f, 0f);
-            var inward = P((g.x0 + g.x1) * 0.5f, (g.rMin + g.rMax) * 0.5f, (g.rMax - g.rMin) * 0.2f);
-            FlapSeg(mid, inward, Color.yellow);
-        }
-        var pushed = (p.pushIn > 0.01f) || (p.pushOut < -0.01f);
-        if (pushed)
-        {
-            FlapRecord($"{flapFoldCalls},{FlapName(k)},フラップ,{theta:0.##},{next:0.##},{StateName(state)},押す角度 内{p.pushIn:0.##} 外{p.pushOut:0.##},{Csv(p.byIn)},{Csv(p.byOut)},,");
-        }
-        // 押されているのに動けない（挟まれた・押した先で止められた）ステップが続いたら、めり込んでいるとみなして知らせる
-        // （折り切った・開き切った所で止まっているのは除く）
-        var atEnd = (next >= g.limit - FlapDoneTolerance) || (next <= FlapOpenLimit + FlapDoneTolerance);
-        var stuck = pushed && !atEnd && ((state == 4) || (Mathf.Abs(next - theta) < 0.01f));
-        flapStuck[k] = stuck ? flapStuck[k] + 1 : 0;
-        if (flapStuck[k] == FlapStuckSteps)
-        {
-            FlapTrouble(k, theta, p);
-        }
-        // 内側へ押されて折れ始めたのに、途中（10〜80°）のまま押す物が離れて 50 ステップ経った＝折れ切らなかった
-        if (state == 1 || state == 2 || state == 5)
-        {
-            flapPushedInAt[k] = flapFoldCalls;
-        }
-        else if (pushed)
-        {
-            flapPushedInAt[k] = 0;
-        }
-        if ((flapPushedInAt[k] > 0) && (flapFoldCalls - flapPushedInAt[k] == FlapHalfSteps) && (theta > 10f) && (theta < 80f)
-            && FlapCanDump($"折れ切らない_{FlapName(k)}"))
-        {
-            var path = FlapDump($"FlapHalf_{FlapName(k)}");
-            flapDebugDraw = true;
-            Debug.LogWarning($"[CardboardBox] {name}（ID {GetInstanceID()}）の {FlapName(k)}フラップが折れ切らないまま、押す物が離れました（{theta:0}°）。直前の判定：{path}　この箱の判定の線を描き始めました");
-            if (flapPauseOnTrouble || flapPauseAll)
-            {
-                Debug.Break();
-            }
-        }
-    }
-
-    /// <summary>何ステップ動けなかったら知らせるか</summary>
-    private const int FlapStuckSteps = 30;
-    private readonly int[] flapStuck = new int[PanelCount * 2];
-    /// <summary>内側へ押された最後のステップ（0＝無い）と、そこから何ステップ押されなければ「折れ切らない」とするか</summary>
-    private readonly int[] flapPushedInAt = new int[PanelCount * 2];
-    private const int FlapHalfSteps = 50;
-
-    /// <summary>知らせた回数（記録のファイルが増えすぎないように、種類・フラップごとに 3 回、全部で 60 回まで）</summary>
-    private static readonly Dictionary<string, int> flapDumpCounts = new();
-    private static int flapDumpTotal;
-
-    private static bool FlapCanDump(string key)
-    {
-        flapDumpCounts.TryGetValue(key, out var n);
-        if ((n >= 3) || (flapDumpTotal >= 60))
-        {
-            return false;
-        }
-        flapDumpCounts[key] = n + 1;
-        flapDumpTotal++;
-        return true;
-    }
-
-    /// <summary>
-    /// めり込み（押されているのに動けない）を知らせる：直前の判定（最近の数千行）をファイルに書き、この箱の線を描き始める。
-    /// flapPauseOnTrouble なら、そこで再生を一時停止する（エディタ）
-    /// </summary>
-    private void FlapTrouble(int k, float theta, FlapPushResult p)
-    {
-        if (!FlapCanDump($"動けない_{FlapName(k)}"))
+        if (!FlapDrawOn)
         {
             return;
         }
-        var path = FlapDump($"FlapTrouble_{FlapName(k)}");
-        flapDebugDraw = true;
-        Debug.LogWarning($"[CardboardBox] {name}（ID {GetInstanceID()}）の {FlapName(k)}フラップが {FlapStuckSteps} ステップ押されたまま動けません（{theta:0}°。外から：{p.byIn ?? "なし"}、内から：{p.byOut ?? "なし"}）。めり込んでいるかもしれません。直前の判定：{path}　この箱の判定の線を描き始めました（Scene ビュー／Game ビューの Gizmos）");
-        if (flapPauseOnTrouble || flapPauseAll)
+        var rad = theta * Mathf.Deg2Rad;
+        var cos = Mathf.Cos(rad);
+        var sin = Mathf.Sin(rad);
+        // 板の 4 隅（フラップの向き u'＝根元〜先、内向き v'＝0（内の面）と −厚み（外の面））
+        Vector3 P(float x, float fu, float fv)
         {
-            Debug.Break();
+            var u = fu * cos - fv * sin;
+            var v = fu * sin + fv * cos;
+            return g.hingeToWorld.MultiplyPoint3x4(new Vector3(x, u * g.sign, v));
         }
+        for (var side = 0; side < 2; side++)
+        {
+            var fv = (side == 0) ? 0f : -thickness;
+            var a = P(g.x0, g.rMin, fv);
+            var b = P(g.x1, g.rMin, fv);
+            var c = P(g.x1, g.rMax, fv);
+            var e = P(g.x0, g.rMax, fv);
+            FlapSeg(a, b, Color.yellow);
+            FlapSeg(b, c, Color.yellow);
+            FlapSeg(c, e, Color.yellow);
+            FlapSeg(e, a, Color.yellow);
+        }
+        // 内向き（＋）の印：板の真ん中から内側へ短い線
+        var mid = P((g.x0 + g.x1) * 0.5f, (g.rMin + g.rMax) * 0.5f, 0f);
+        var inward = P((g.x0 + g.x1) * 0.5f, (g.rMin + g.rMax) * 0.5f, (g.rMax - g.rMin) * 0.2f);
+        FlapSeg(mid, inward, Color.yellow);
     }
 
-    /// <summary>下内フラップ（W 面の下）が外へ大きく開いたとみなす角度（度）と、1 ステップで外へ動いた角度（度）</summary>
-    private const float FlapOpenWatchAngle = -20f;
-    private const float FlapOpenWatchJump = 20f;
-
-    /// <summary>
-    /// 下内フラップ（W1・W2 の下）が外へ大きく開いた時（−20° を越えて開いた・1 ステップで外へ 20° 以上動いた）に、
-    /// 直前の判定を Logs/FlapOpen_…csv に書いて知らせる（全部の箱で 20 回まで）。flapPauseOnTrouble なら一時停止
-    /// </summary>
-    private void FlapWatchOpen(int k, float theta, float next, FlapPushResult p)
+    /// <summary>形 1 つを描く（remember＝今の角度で見た時だけ）</summary>
+    private void FlapDebugPiece(FlapPushers.Part part, Matrix4x4 m, bool remember, Color color)
     {
-        var panel = PanelNames[k / 2];
-        if ((k % 2 == 0) || !panel.StartsWith("W"))
+        if (!remember || !FlapDrawOn)
         {
             return;
         }
-        var crossed = (theta > FlapOpenWatchAngle) && (next <= FlapOpenWatchAngle);
-        var jumped = (theta - next) >= FlapOpenWatchJump;
-        if ((!crossed && !jumped) || !FlapCanDump($"開いた_{FlapName(k)}"))
+        var v = part.data.v;
+        var t = part.data.t;
+        for (var n = 0; n + 2 < t.Length; n += 3)
         {
-            return;
-        }
-        var path = FlapDump($"FlapOpen_{FlapName(k)}");
-        flapDebugDraw = true;
-        Debug.LogWarning($"[CardboardBox] {name}（ID {GetInstanceID()}）の {FlapName(k)}フラップが外へ大きく開きました（{theta:0.#}° → {next:0.#}°。外へ押した物：{p.byOut ?? "なし"}、内へ押した物：{p.byIn ?? "なし"}）。直前の判定：{path}　この箱の判定の線を描き始めました");
-        if (flapPauseOnTrouble || flapPauseAll)
-        {
-            Debug.Break();
-        }
-    }
-
-    /// <summary>最近の判定の記録をファイルに書く（書いたパス）</summary>
-    private string FlapDump(string kind)
-    {
-        try
-        {
-            var dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath) ?? ".", "Logs");
-            System.IO.Directory.CreateDirectory(dir);
-            var path = System.IO.Path.Combine(dir, $"{kind}_{name}_{GetInstanceID()}_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv");
-            using var w = new System.IO.StreamWriter(path, false, new System.Text.UTF8Encoding(true));
-            w.WriteLine(FlapTraceHeader);
-            var start = (flapRingCount < flapRing.Length) ? 0 : flapRingPos;
-            for (var i = 0; i < flapRingCount; i++)
-            {
-                w.WriteLine(flapRing[(start + i) % flapRing.Length]);
-            }
-            return path;
-        }
-        catch (System.Exception e)
-        {
-            return $"（書けませんでした：{e.Message}）";
-        }
-    }
-
-    /// <summary>
-    /// 入れると、この箱の最近の判定（数千行・数秒分）をすぐファイルに書く（書いたら外れる）。
-    /// めり込みを見た時に一時停止して、箱を選んで入れる
-    /// </summary>
-    [SerializeField] public bool flapDumpNow;
-
-    private void OnValidate()
-    {
-        if (!flapDumpNow || !Application.isPlaying)
-        {
-            flapDumpNow = false;
-            return;
-        }
-        flapDumpNow = false;
-        flapDebugDraw = true;
-        Debug.Log($"[CardboardBox] {name}（ID {GetInstanceID()}）の最近のフラップの判定を書きました：{FlapDump("FlapDump")}（この箱の判定の線も描き始めました）");
-    }
-
-    /// <summary>めり込みを見つけたら再生を一時停止する（エディタ）</summary>
-    [SerializeField] public bool flapPauseOnTrouble;
-    private static bool flapPauseAll;
-
-    /// <summary>判定の記録の、最近の数千行（いつも残す。めり込みを見つけた時にファイルに書く）</summary>
-    private readonly string[] flapRing = new string[4000];
-    private int flapRingPos;
-    private int flapRingCount;
-
-    private const string FlapTraceHeader = "ステップ,フラップ,種類,角度,次の角度,状態・決め方,押す角度,ユニット／内へ押す物,部品[形]／外へ押す物,フラップからの角度 最小,最大＋厚み";
-
-    private void FlapRecord(string line)
-    {
-        flapRing[flapRingPos] = line;
-        flapRingPos = (flapRingPos + 1) % flapRing.Length;
-        if (flapRingCount < flapRing.Length)
-        {
-            flapRingCount++;
-        }
-        if (FlapTraceOn)
-        {
-            FlapTraceLine(line);
-        }
-    }
-
-    /// <summary>形 1 つの判定を描く・書く（remember＝今の角度で見た時だけ）</summary>
-    private void FlapDebugPiece(int k, FlapGeom g, FlapPushers.Part part, Matrix4x4 m, bool remember, string state, float aMin, float aMaxEff)
-    {
-        if (!remember)
-        {
-            return;
-        }
-        if (FlapDrawOn)
-        {
-            var color = state.StartsWith("外から") ? Color.red
-                : state.StartsWith("内から") ? new Color(0.7f, 0f, 1f)
-                : state.StartsWith("外") ? Color.green
-                : state.StartsWith("内") ? Color.blue
-                : Color.gray;
-            var v = part.data.v;
-            var t = part.data.t;
-            for (var n = 0; n + 2 < t.Length; n += 3)
-            {
-                var a = m.MultiplyPoint3x4(v[t[n]]);
-                var b = m.MultiplyPoint3x4(v[t[n + 1]]);
-                var c = m.MultiplyPoint3x4(v[t[n + 2]]);
-                FlapSeg(a, b, color);
-                FlapSeg(b, c, color);
-                FlapSeg(c, a, color);
-            }
-        }
-        // 記録は板の近くの形だけ（球で離れていると分かった形・範囲の外の形は、CSV を書いている時だけ）
-        var close = (state != "範囲の外") && (state != "外（球）") && (state != "内（球）");
-        if (close || (FlapTraceOn && (state != "範囲の外")))
-        {
-            FlapRecord($"{flapFoldCalls},{FlapName(k)},形,{flapAngles[k]:0.##},,{Csv(state)},,{Csv(part.unit)},{Csv(part.renderer.name)}[形{part.data.index}],{aMin:0.##},{aMaxEff:0.##}");
+            var a = m.MultiplyPoint3x4(v[t[n]]);
+            var b = m.MultiplyPoint3x4(v[t[n + 1]]);
+            var c = m.MultiplyPoint3x4(v[t[n + 2]]);
+            FlapSeg(a, b, color);
+            FlapSeg(b, c, color);
+            FlapSeg(c, a, color);
         }
     }
 
@@ -1299,71 +1119,6 @@ public partial class CardboardBoxScript
             Gizmos.color = c;
             Gizmos.DrawLine(a, b);
         }
-    }
-
-    private string FlapName(int k) => $"{PanelNames[k / 2]}{((k % 2 == 0) ? "上" : "下")}";
-
-    private static string StateName(int state) => state switch
-    {
-        1 => "内側へ押す",
-        2 => "折り終わり",
-        3 => "外側へ押す",
-        4 => "挟まれた",
-        _ => "",
-    };
-
-    private static string Csv(string s) => string.IsNullOrEmpty(s) ? "" : "\"" + s.Replace("\"", "\"\"") + "\"";
-
-    private void FlapTraceLine(string line)
-    {
-        if (flapTrace == null)
-        {
-            try
-            {
-                var dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(Application.dataPath) ?? ".", "Logs");
-                System.IO.Directory.CreateDirectory(dir);
-                var path = System.IO.Path.Combine(dir, $"FlapTrace_{name}_{GetInstanceID()}_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv");
-                flapTrace = new System.IO.StreamWriter(path, false, new System.Text.UTF8Encoding(true));
-                flapTrace.WriteLine(FlapTraceHeader);
-                Debug.Log($"[CardboardBox] {name} のフラップの判定を書いています：{path}");
-            }
-            catch (System.Exception e)
-            {
-                Debug.LogWarning($"[CardboardBox] フラップの判定の記録を作れませんでした：{e.Message}");
-                flapDebugTrace = false;
-                flapDebugTraceAll = false;
-                return;
-            }
-        }
-        flapTrace.WriteLine(line);
-    }
-
-    private void FlapTraceFlush()
-    {
-        if ((flapTrace != null) && !FlapTraceOn)
-        {
-            CloseFlapTrace();
-            return;
-        }
-        flapTrace?.Flush();
-    }
-
-    /// <summary>記録を閉じる（箱が消える・止めた時）</summary>
-    private void CloseFlapTrace()
-    {
-        if (flapTrace == null)
-        {
-            return;
-        }
-        try
-        {
-            flapTrace.Dispose();
-        }
-        catch (System.Exception)
-        {
-            // 閉じられなくても続ける
-        }
-        flapTrace = null;
     }
     #endregion
 }
@@ -1405,6 +1160,8 @@ internal static class FlapPushers
     private class PartSet
     {
         public readonly List<Part> parts = new();
+        /// <summary>部品（表示）ごとの形の並び（parts の start から count 個）。近いかは部品ごとに 1 回だけ見る</summary>
+        public readonly List<(MeshRenderer r, int start, int count)> groups = new();
         public float builtAt = float.NegativeInfinity;
         /// <summary>ユニットが全部見つかり、隠れた部品も無かった（もう作り直さない）</summary>
         public bool complete;
@@ -1452,15 +1209,16 @@ internal static class FlapPushers
         {
             Build(set, units);
         }
-        foreach (var p in set.parts)
+        // 部品（表示）ごとに 1 回だけ見る（曲がった部品は形が何個かあり、形ごとに見ると同じ部品の箱を何度も取っていた）
+        foreach (var (r, start, n) in set.groups)
         {
-            if ((p.renderer == null) || !p.renderer.enabled || !p.renderer.gameObject.activeInHierarchy)
+            if ((r == null) || !r.enabled || !r.gameObject.activeInHierarchy || !r.bounds.Intersects(area))
             {
                 continue;
             }
-            if (p.renderer.bounds.Intersects(area))
+            for (var i = start; i < start + n; i++)
             {
-                result.Add(p);
+                result.Add(set.parts[i]);
             }
         }
     }
@@ -1496,6 +1254,21 @@ internal static class FlapPushers
         set.complete = (missing.Count == 0) && (found.Count > 0) && ((hiddenSeen == 0) || same);
         set.lastCount = set.parts.Count;
         set.lastHidden = hiddenSeen;
+        // 続けて並んだ同じ部品（表示）の形をまとめる（Collect は部品ごとに形を続けて足す）
+        set.groups.Clear();
+        for (var i = 0; i < set.parts.Count; i++)
+        {
+            var r = set.parts[i].renderer;
+            var last = set.groups.Count - 1;
+            if ((last >= 0) && (set.groups[last].r == r))
+            {
+                set.groups[last] = (r, set.groups[last].start, set.groups[last].count + 1);
+            }
+            else
+            {
+                set.groups.Add((r, i, 1));
+            }
+        }
         var summary = string.Join("、", found) + ((missing.Count > 0) ? $"　見つからない：{string.Join("、", missing)}" : "")
             + ((boxes.Count > 0) ? $"　読めないメッシュ（外形の箱で代わり）：{string.Join("、", boxes.Take(10))}{((boxes.Count > 10) ? " …" : "")}" : "");
         if (summary == set.logged)

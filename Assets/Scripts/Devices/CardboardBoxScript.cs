@@ -85,7 +85,6 @@ public partial class CardboardBoxScript : MonoBehaviour
     private void OnDisable()
     {
         Instances.Remove(this);
-        CloseFlapTrace();
     }
 
     #region 形を作る
