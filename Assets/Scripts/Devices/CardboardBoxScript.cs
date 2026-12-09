@@ -526,6 +526,7 @@ public class CardboardBoxScript : MonoBehaviour
         everHeld = true;
         if (holds.Count == 1)
         {
+            releasedAt = double.NaN;
             // 運び始め：物理を止め、ほかの機構（コンベア等）に取り合いをさせない
             WorkOwnership.Claim(gameObject, this);
             if (TryGetComponent<ConveyorFallScript>(out var fall))
@@ -546,6 +547,20 @@ public class CardboardBoxScript : MonoBehaviour
         return true;
     }
 
+    /// <summary>
+    /// 全部の吸盤が離した物理ステップの時刻（Time.fixedTimeAsDouble。NaN＝離していない・受け取り済み）。
+    /// 受け取ったコンベア・フィーダーが、離してから受け取るまでにベルトが進んだ分を足すのに使う
+    /// </summary>
+    private double releasedAt = double.NaN;
+
+    /// <summary>離した時刻を取り出す（1 回だけ。離していなければ false）</summary>
+    public bool TakeRelease(out double at)
+    {
+        at = releasedAt;
+        releasedAt = double.NaN;
+        return !double.IsNaN(at);
+    }
+
     /// <summary>吸盤を離す</summary>
     public void Release(SuctionScript cup)
     {
@@ -564,6 +579,7 @@ public class CardboardBoxScript : MonoBehaviour
         // 数ステップはその場に止めて待ち、だれも拾わなければ物理へ戻す
         WorkOwnership.Release(gameObject, this);
         dropWait = DropWaitSteps;
+        releasedAt = Time.fixedTimeAsDouble;
         Debug.Log($"[CardboardBox] {name} を離しました（開き角 {open:0}°・位置 {transform.position * 1000f:F1} mm）");
     }
 
@@ -575,6 +591,7 @@ public class CardboardBoxScript : MonoBehaviour
         everHeld = false;
         stillApplied = false;
         dropWait = 0;
+        releasedAt = double.NaN;
         WorkOwnership.Release(gameObject, this);
         if (rigi != null)
         {

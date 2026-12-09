@@ -294,6 +294,14 @@ public class ConveyorScript : KssBaseScript
         {
             feed = currentSpeed * dt;
         }
+        // ベルトの送りの通算（離した段ボールを受け取る時に、離してから進んだ分を足すため）
+        var beltBefore = beltTotal;
+        beltTotal += feed;
+        beltHistory.Add((Time.fixedTimeAsDouble, beltTotal));
+        if (beltHistory.Count > 200)
+        {
+            beltHistory.RemoveAt(0);
+        }
 
         // フレーム・搬送領域・ストッパー/ガイド矩形を現在姿勢で再構成
         if (!BuildFrame(out var region))
@@ -355,6 +363,10 @@ public class ConveyorScript : KssBaseScript
                     continue;
                 }
                 Capture(obj);
+                if (!captured.Contains(obj))
+                {
+                    AddMissedFeed(obj, ref rect, beltBefore);
+                }
                 var gripEntry = RentEntry();
                 gripEntry.obj = obj;
                 gripEntry.rect = rect;
@@ -379,6 +391,7 @@ public class ConveyorScript : KssBaseScript
                     rect.uMin += snap;
                     rect.uMax += snap;
                 }
+                AddMissedFeed(obj, ref rect, beltBefore);
             }
             var entry = RentEntry();
             entry.obj = obj;
@@ -1156,6 +1169,54 @@ public class ConveyorScript : KssBaseScript
         var planOk = rect.fMin < lastRegion.fMax && rect.fMax > lastRegion.fMin && rect.lMin < lastRegion.lMax && rect.lMax > lastRegion.lMin;
         var heightOk = Mathf.Abs(rect.uMin - lastRegion.uMax) <= cv.margin;
         return planOk && heightOk;
+    }
+
+    /// <summary>ベルトの送りの通算（m）と、物理ステップごとの通算（時刻・そのステップの送りの後）</summary>
+    private double beltTotal;
+    private readonly List<(double t, double total)> beltHistory = new();
+
+    /// <summary>
+    /// 吸盤が離した段ボールを受け取った時、離してから受け取るまでにベルトが進んだ分だけ段ボールを進める。
+    /// 離した段ボールは拾われるまでその場に止めて待つので、止まっていたステップ数（フレームのタイミングで変わる）だけベルトに遅れ、
+    /// フィーダーで止まる位置が毎回ばらついていた（2026-12-09）。離した時の段ボールの位置は、そのステップの送りの後のベルトに当たる
+    /// </summary>
+    private void AddMissedFeed(GameObject obj, ref FrameRect rect, double beltBefore)
+    {
+        var box = obj.GetComponent<CardboardBoxScript>();
+        if ((box == null) || !box.TakeRelease(out var at))
+        {
+            return;
+        }
+        // 離してから長く経った物（落ちて置かれていた等）は足さない
+        if (Time.fixedTimeAsDouble - at > 0.5)
+        {
+            return;
+        }
+        var found = false;
+        var totalAt = 0.0;
+        foreach (var h in beltHistory)
+        {
+            if (System.Math.Abs(h.t - at) < 1e-6)
+            {
+                totalAt = h.total;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+        {
+            return;
+        }
+        // この物理ステップの送りの前までに、離してから進んだ分（同じステップで離した時は 0）
+        var missed = (float)(beltBefore - totalAt);
+        if (missed <= 0f)
+        {
+            return;
+        }
+        obj.transform.position += fDir * missed;
+        rect.fMin += missed;
+        rect.fMax += missed;
+        Debug.Log($"[Conveyor] {name} 離した段ボールを受け取り、離してから進んだ {missed * 1000f:0.0} mm を足しました");
     }
 
     /// <summary>
