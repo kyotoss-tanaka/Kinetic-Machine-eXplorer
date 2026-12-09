@@ -25,12 +25,13 @@ public class ExMechSwingInfo : ExMechInfo
     private Vector3 vPerp;       // v0の軸直交成分
     private Vector3 nCrossVPerp; // 軸×v0直交成分
     private Vector3 wCA;         // A→C（固定）
-    private float lastTheta;     // 前回のアーム角（角度を連続にするためだけに使う）
+    private float lastTheta;     // 前回のアーム角（枝の連続性用）
     /// <summary>
-    /// 解の側（初めの姿勢 θ=0 が phi＋delta 側なら +1、phi−delta 側なら -1、0＝決められない）。
-    /// 解は毎回この側を採る（前回角に近い方を採ると、処理落ちで大きく動いた時にもう一方の組み方へ入れ替わり、戻らなかった）
+    /// 1 回に解いて進むストローク（m）。毎回、初めの姿勢（ストローク 0・θ=0）から今のストロークまでこの刻みで、前回角に近い組み方を選びながら解く。
+    /// 前の計算に左右されないので、処理落ちで大きく動いても・途中でおかしくなっても次の計算で戻る（2026-12-09。
+    /// 以前は前回角に近い方を一度で選んでいて、大きく動くともう一方の組み方へ入れ替わって戻らなかった）
     /// </summary>
-    private float swingSide;
+    private const float StepStroke = 0.002f;
     private bool solverReady;
 
     // 親ユニットの動きに追従するため、幾何はユニット追従フレーム（workSpace）ローカルで保持し、毎フレームワールドへ変換する
@@ -195,23 +196,39 @@ public class ExMechSwingInfo : ExMechInfo
         rotRodRel = frameRotInv * mainAxis.model.transform.rotation;
 
         solverReady = len0 > 1e-6f;
-        // 初めの姿勢（ストローク 0・θ=0）がどちらの解か
-        swingSide = 0f;
-        {
-            var al = Vector3.Dot(wCA, vPerp);
-            var be = Vector3.Dot(wCA, nCrossVPerp);
-            var mg = Mathf.Sqrt(al * al + be * be);
-            if (solverReady && (mg > 1e-9f))
-            {
-                var k0 = (len0 * len0 - v0.sqrMagnitude - wCA.sqrMagnitude) / 2f - Vector3.Dot(wCA, vPar);
-                var ph0 = Mathf.Atan2(be, al) * Mathf.Rad2Deg;
-                var de0 = Mathf.Acos(Mathf.Clamp(k0 / mg, -1f, 1f)) * Mathf.Rad2Deg;
-                var e1 = Mathf.Abs(Mathf.DeltaAngle(ph0 + de0, 0f));
-                var e2 = Mathf.Abs(Mathf.DeltaAngle(ph0 - de0, 0f));
-                swingSide = (Mathf.Abs(e1 - e2) < 1e-4f) ? 0f : (e1 < e2 ? 1f : -1f);
-            }
-        }
         Debug.Log($"揺動機構: [{workSpace.transform.parent.name}] 初期化 回転軸={normalSrc} 軸長={len0 * 1000f:F1}mm アーム半径={vPerp.magnitude * 1000f:F1}mm 本体中心={pntA} アーム中心={pntC}");
+    }
+
+    /// <summary>
+    /// ストロークからアーム角θを解く（前回角に近い組み方。lastTheta を進める）。解けない形（NaN）は lastTheta を変えない
+    /// </summary>
+    private float SolveTheta(float stroke, out bool ok)
+    {
+        // アーム角θの厳密解：連結点 J(θ)=C+R(θ)v0 が |J(θ)-A|=軸長 を満たすθを解く（投影なし・3Dのまま）
+        // |J-A|² = |v0|² + |w|² + 2 w・R(θ)v0,  w=C-A
+        // w・R(θ)v0 = w・v∥ + cosθ(w・v⊥) + sinθ(w・(n×v⊥)) → αcosθ + βsinθ = k の標準形
+        var len3d = len0 + stroke;
+        var alpha = Vector3.Dot(wCA, vPerp);
+        var beta = Vector3.Dot(wCA, nCrossVPerp);
+        var k = (len3d * len3d - v0.sqrMagnitude - wCA.sqrMagnitude) / 2f - Vector3.Dot(wCA, vPar);
+        var mag = Mathf.Sqrt(alpha * alpha + beta * beta);
+        if (mag < 1e-9f)
+        {
+            ok = false;
+            return float.NaN;
+        }
+        // リンクが届かない（伸び切り・縮み切り）と解が無い
+        ok = Mathf.Abs(k / mag) <= 1f + 1e-5f;
+        var ratio = Mathf.Clamp(k / mag, -1f, 1f);   // 範囲外（リンク伸び切り）は端でクランプ
+        var phi = Mathf.Atan2(beta, alpha) * Mathf.Rad2Deg;
+        var delta = Mathf.Acos(ratio) * Mathf.Rad2Deg;
+        var th1 = phi + delta;
+        var th2 = phi - delta;
+        // 前回角に近い側を採用（枝の連続性）
+        var th = (Mathf.Abs(Mathf.DeltaAngle(lastTheta, th1)) <= Mathf.Abs(Mathf.DeltaAngle(lastTheta, th2))) ? th1 : th2;
+        th = lastTheta + Mathf.DeltaAngle(lastTheta, th);
+        lastTheta = th;
+        return th;
     }
 
     /// <summary>
@@ -249,28 +266,20 @@ public class ExMechSwingInfo : ExMechInfo
         // アーム角θの厳密解：連結点 J(θ)=C+R(θ)v0 が |J(θ)-A|=軸長 を満たすθを解く（投影なし・3Dのまま）
         // |J-A|² = |v0|² + |w|² + 2 w・R(θ)v0,  w=C-A
         // w・R(θ)v0 = w・v∥ + cosθ(w・v⊥) + sinθ(w・(n×v⊥)) → αcosθ + βsinθ = k の標準形
-        var len3d = len0 + stroke;
-        var alpha = Vector3.Dot(wCA, vPerp);
-        var beta = Vector3.Dot(wCA, nCrossVPerp);
-        var k = (len3d * len3d - v0.sqrMagnitude - wCA.sqrMagnitude) / 2f - Vector3.Dot(wCA, vPar);
-        var mag = Mathf.Sqrt(alpha * alpha + beta * beta);
-        if (mag < 1e-9f)
+        // 初めの姿勢（ストローク 0・θ=0）から今のストロークまで、StepStroke ずつ解いて進む（毎回初めから進むので、前の計算に左右されない）
+        lastTheta = 0f;
+        var steps = Mathf.Min(Mathf.Max(1, Mathf.CeilToInt(Mathf.Abs(stroke) / StepStroke)), 5000);
+        for (var s = 1; s < steps; s++)
+        {
+            SolveTheta(stroke * s / steps, out _);
+        }
+        var th = SolveTheta(stroke, out var thOk);
+        if (float.IsNaN(th))
         {
             solveOk = false;
             return;
         }
-        // リンクが届かない（伸び切り・縮み切り）と解が無い
-        solveOk = Mathf.Abs(k / mag) <= 1f + 1e-5f;
-        var ratio = Mathf.Clamp(k / mag, -1f, 1f);   // 範囲外（リンク伸び切り）は端でクランプ
-        var phi = Mathf.Atan2(beta, alpha) * Mathf.Rad2Deg;
-        var delta = Mathf.Acos(ratio) * Mathf.Rad2Deg;
-        var th1 = phi + delta;
-        var th2 = phi - delta;
-        // 初めの姿勢と同じ側の解を採る（決められない時だけ前回角に近い側）
-        var th = (swingSide > 0f) ? th1 : (swingSide < 0f) ? th2
-            : ((Mathf.Abs(Mathf.DeltaAngle(lastTheta, th1)) <= Mathf.Abs(Mathf.DeltaAngle(lastTheta, th2))) ? th1 : th2);
-        th = lastTheta + Mathf.DeltaAngle(lastTheta, th);
-        lastTheta = th;
+        solveOk = thOk;
         var rot = Quaternion.AngleAxis(th, n);
         var J = frame.TransformPoint(cL + Quaternion.AngleAxis(th, nL) * v0L);
 

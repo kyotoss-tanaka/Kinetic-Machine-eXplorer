@@ -39,13 +39,27 @@ public class ExMechParallelLinkInfo : ExMechInfo
     private Vector3 linkV;
     private float linkR;
     private Vector2 lastJ2;
+    /// <summary>前回解いた時の主軸の姿勢（ここから今の姿勢まで StepDeg ずつ解いて進む）</summary>
+    private Quaternion lastSolvedMainRot;
+    private bool hasLastSolved;
     /// <summary>
-    /// 連結点が「アーム2中心→アーム1回転中心」の線のどちら側か（初めの姿勢で決める。+1／-1、0＝決められない）。
-    /// 解は毎回この側を採る（前回の解に近い方を採ると、処理落ちで主軸が大きく動いた時にもう一方の組み方へ入れ替わり、戻らなかった）
+    /// 1 回に解いて進む主軸の角度（度）。前回の解に近い組み方を選ぶので、処理落ちで主軸が大きく動いた時に
+    /// 一度に解くともう一方の組み方へ入れ替わって戻らなかった（2026-12-09）。
+    /// 初めの組み方の側に決めてしまうと、リンクが一直線になる所を動作の途中で通る機構（R8120 シート吸引L）で反対側へ飛ぶので、刻んで進む
     /// </summary>
-    private float linkSide;
-    /// <summary>ダブルのプレートの解の側（初めの姿勢で決める。+1／-1、0＝決められない）</summary>
-    private float plateSide;
+    private const float StepDeg = 2f;
+
+    /// <summary>
+    /// 主軸の角度ごとの正しい解の表（読み込み時に作る）。初めの姿勢から ±180° を TableStep ずつ、前回の解に近い組み方を選びながら解いて覚える。
+    /// 動いている時は、今の角度の表の値に近い方の解を選ぶ（前回の値を使わないので、処理落ちで飛んでも・途中でおかしくなっても次の計算で戻る。
+    /// リンクが一直線になる所を通る機構も、表は連続して通った解なので正しい）
+    /// </summary>
+    private const float TableStep = 0.5f;
+    private const int TableHalf = 360;
+    /// <summary>角度ごとの連結点（アーム2の回転面内の座標）とプレートの角度。添字＝角度 / TableStep ＋ TableHalf</summary>
+    private Vector2[] tableJ;
+    private float[] tablePlate;
+    private bool hasTable;
     /// <summary>初めの連結点（面内の座標）。書き出しの確かめ用</summary>
     private Vector2 initJ2;
     /// <summary>ロッド（アーム1の回転中心→リンク1）のアーム2の回転面内の長さ</summary>
@@ -148,6 +162,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
         }
         // 主軸の初期姿勢（以後は初期姿勢からの差分回転角で従動側を回す）
         initMainRot = mainAxis.model.transform.localRotation;
+        lastSolvedMainRot = initMainRot;
+        hasLastSolved = true;
         initRotA1 = axisInfos[1].root.localRotation;
         if (isDouble && (axisInfos[4].model != null))
         {
@@ -189,11 +205,6 @@ public class ExMechParallelLinkInfo : ExMechInfo
             linkR = Vector3.ProjectOnPlane(j0, linkN).magnitude;
             lastJ2 = new Vector2(Vector3.Dot(j0, linkU), Vector3.Dot(j0, linkV));
             initJ2 = lastJ2;
-            // 初めの姿勢の組み方（連結点が線のどちら側か）。RenewPos の j1 側が +、j2 側が -
-            var pv0 = axisInfos[0].root.position - c;
-            var p20 = new Vector2(Vector3.Dot(pv0, linkU), Vector3.Dot(pv0, linkV));
-            var cross0 = (p20.x * initJ2.y) - (p20.y * initJ2.x);
-            linkSide = (Mathf.Abs(cross0) > 1e-9f) ? Mathf.Sign(cross0) : 0f;
             // ロッドの面内の長さ（円の交点はアーム2の回転面内で解くので、面内の長さを使う）。
             // リンク1 がアーム1の回転中心から軸の方向にずれている機構（R8120 横送りLアームは 48mm）で、
             // 立体の長さを使うと主軸 0° でも連結点が 9.5mm ずれ、ダブルのプレートが大きく傾いていた（2026-11-25）。
@@ -205,9 +216,9 @@ public class ExMechParallelLinkInfo : ExMechInfo
             var mechAxis = mainAxis.model.transform.TransformDirection(mainDir).normalized;
             legacyMotion = Vector3.ProjectOnPlane(initDir1, mechAxis).magnitude < 0.0001f;
         }
-        if (isDouble && (axisInfos[4].model != null) && (axisInfos[5].model != null))
+        if (!legacyMotion && linkSolverReady)
         {
-            plateSide = InitPlateSide();
+            BuildTable();
         }
         Debug.Log($"[ExMech] 並行リンク{(isDouble ? "（ダブル）" : "")}: {(legacyMotion ? "リンク1がアーム1の回転中心の真上・真下にあるため、従来の動かし方（アーム1・3は平行移動、アーム2・プレートは主軸と同じ角度）" : "四節リンクの機構解")}");
     }
@@ -284,7 +295,105 @@ public class ExMechParallelLinkInfo : ExMechInfo
             return;
         }
         base.RenewPos();
+        if (legacyMotion)
+        {
+            RenewPosLegacy();
+            return;
+        }
+        // 前回解いた主軸の姿勢から今の姿勢まで、StepDeg ずつ解いて進む（前回の解に近い組み方を選ぶので、刻めば一直線になる所も連続して通れる）。
+        // 角度ごとの表がある時は、表の値に近い方を選ぶので刻まない
+        var main = mainAxis.model.transform;
+        var now = main.localRotation;
+        if (hasLastSolved && !hasTable)
+        {
+            var span = Quaternion.Angle(lastSolvedMainRot, now);
+            if (span > StepDeg)
+            {
+                var steps = Mathf.Min(Mathf.CeilToInt(span / StepDeg), 720);
+                for (var k = 1; k < steps; k++)
+                {
+                    main.localRotation = Quaternion.Slerp(lastSolvedMainRot, now, (float)k / steps);
+                    SolveCurrent();
+                }
+                main.localRotation = now;
+                solveOk = true;
+            }
+        }
+        SolveCurrent();
+        lastSolvedMainRot = now;
+        hasLastSolved = true;
+    }
 
+    /// <summary>
+    /// 主軸の角度ごとの正しい解の表を作る（Initialize の最後。主軸は初めの姿勢）。終わったら主軸と各部品を元の姿勢に戻す
+    /// </summary>
+    private void BuildTable()
+    {
+        var main = mainAxis.model.transform;
+        var axis = mainDir.normalized;
+        if (axis == Vector3.zero)
+        {
+            return;
+        }
+        var saved = main.localRotation;
+        var n = (TableHalf * 2) + 1;
+        tableJ = new Vector2[n];
+        tablePlate = new float[n];
+        hasTable = false;
+        foreach (var dir in new[] { 1, -1 })
+        {
+            // 初めの姿勢から片側ずつ、前回の解に近い組み方で進む
+            lastJ2 = initJ2;
+            lastPlateAngle = 0f;
+            main.localRotation = initMainRot;
+            SolveCurrent();
+            tableJ[TableHalf] = lastJ2;
+            tablePlate[TableHalf] = lastPlateAngle;
+            for (var i = 1; i <= TableHalf; i++)
+            {
+                main.localRotation = initMainRot * Quaternion.AngleAxis(dir * i * TableStep, axis);
+                SolveCurrent();
+                tableJ[TableHalf + (dir * i)] = lastJ2;
+                tablePlate[TableHalf + (dir * i)] = lastPlateAngle;
+            }
+        }
+        // 元の姿勢に戻す
+        lastJ2 = initJ2;
+        lastPlateAngle = 0f;
+        hasTable = true;
+        main.localRotation = saved;
+        SolveCurrent();
+        solveOk = true;
+        lastSolvedMainRot = saved;
+    }
+
+    /// <summary>表の今の角度の連結点とプレートの角度（前後の点の間は補間）。表が無い・範囲の外は false</summary>
+    private bool TryTable(float ang, out Vector2 j, out float plate)
+    {
+        j = Vector2.zero;
+        plate = 0f;
+        if (!hasTable)
+        {
+            return false;
+        }
+        var f = (ang / TableStep) + TableHalf;
+        if ((f < 0f) || (f > TableHalf * 2))
+        {
+            return false;
+        }
+        var i0 = Mathf.Min(Mathf.FloorToInt(f), TableHalf * 2);
+        var i1 = Mathf.Min(i0 + 1, TableHalf * 2);
+        var t = f - i0;
+        j = Vector2.Lerp(tableJ[i0], tableJ[i1], t);
+        plate = tablePlate[i0] + (Mathf.DeltaAngle(tablePlate[i0], tablePlate[i1]) * t);
+        return true;
+    }
+
+    /// <summary>
+    /// 今の主軸の姿勢で、アーム・リンク・プレートを解いて置く（表があれば表の値に近い組み方、無ければ前回の解に近い組み方を選ぶ）
+    /// </summary>
+    private void SolveCurrent()
+    {
         // 主軸の初期姿勢からの実回転角（オイラー角の1成分だと回転軸が親ローカル軸とズレた機械で角度が一致しない）
         var dq = Quaternion.Inverse(initMainRot) * mainAxis.model.transform.localRotation;
         dq.ToAngleAxis(out var dAng, out var dAxis);
@@ -294,11 +403,10 @@ public class ExMechParallelLinkInfo : ExMechInfo
         }
         // 回転方向の符号は主軸方向との内積で決める
         var ang = dAng * Mathf.Sign(Vector3.Dot(dAxis, mainDir));
-        if (legacyMotion)
-        {
-            RenewPosLegacy();
-            return;
-        }
+        // 選ぶ基準：表の今の角度の値（無ければ前回の解）
+        var useTable = TryTable(ang, out var tableJNow, out var tablePlateNow);
+        var refJ = useTable ? tableJNow : lastJ2;
+        refPlateAngle = useTable ? tablePlateNow : lastPlateAngle;
 
         // アーム1の位置（主軸連結点に追従。回転中心=root）
         axisInfos[0].root.position = pntObj0.transform.position;
@@ -326,9 +434,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
                 var perp = new Vector2(-p2.y, p2.x) / d;
                 var j1 = basePnt + perp * h;
                 var j2 = basePnt - perp * h;
-                // 初めの姿勢と同じ組み方の側を採る（決められない時だけ前回解に近い側）
-                var J = (linkSide > 0f) ? j1 : (linkSide < 0f) ? j2
-                    : ((Vector2.Distance(j1, lastJ2) <= Vector2.Distance(j2, lastJ2)) ? j1 : j2);
+                // 表の値（無ければ前回解）に近い側を採用
+                var J = (Vector2.Distance(j1, refJ) <= Vector2.Distance(j2, refJ)) ? j1 : j2;
                 lastJ2 = J;
                 // アーム2角度＝初期連結点（角度0）からの回転角
                 var th = Mathf.Atan2(J.y, J.x) * Mathf.Rad2Deg;
@@ -456,43 +563,18 @@ public class ExMechParallelLinkInfo : ExMechInfo
         var j2 = basePnt - perp * h;
         var th1 = Mathf.Atan2(j1.y, j1.x) * Mathf.Rad2Deg;
         var th2 = Mathf.Atan2(j2.y, j2.x) * Mathf.Rad2Deg;
-        // 初めの姿勢と同じ組み方の側を採る（決められない時だけ前回の角度に近い方）
-        var th = (plateSide > 0f) ? th1 : (plateSide < 0f) ? th2
-            : (Mathf.Abs(Mathf.DeltaAngle(th1, lastPlateAngle)) <= Mathf.Abs(Mathf.DeltaAngle(th2, lastPlateAngle)) ? th1 : th2);
+        // 表の値（無ければ前回の角度）に近い方
+        var th = Mathf.Abs(Mathf.DeltaAngle(th1, refPlateAngle)) <= Mathf.Abs(Mathf.DeltaAngle(th2, refPlateAngle)) ? th1 : th2;
         lastPlateAngle = th;
         // 面内の回転（n まわり）を local の回転軸に直して掛ける（n＝プレートの初めの向きで dirs[4] を回したもの）
         plate.localRotation = initRotA4 * Quaternion.AngleAxis(th, dirs[4]);
         return true;
     }
 
-    /// <summary>
-    /// 初めの姿勢でのプレートの解の側（SolvePlate と同じ面内の座標で、初めのリンク2の点（角度 0）が
-    /// 「プレート中心→アーム3回転中心」の線のどちら側か。j1 側が +）
-    /// </summary>
-    private float InitPlateSide()
-    {
-        var plate = axisInfos[4].root;
-        var p = plate.position;
-        var n = (plate.rotation * dirs[4]).normalized;
-        if (n == Vector3.zero)
-        {
-            return 0f;
-        }
-        var r0In = Vector3.ProjectOnPlane(pntObj5_4.transform.position - p, n);
-        if (r0In.magnitude < 1e-6f)
-        {
-            return 0f;
-        }
-        var u = r0In.normalized;
-        var v = Vector3.Cross(n, u);
-        var a = axisInfos[3].root.position - p;
-        var a2 = new Vector2(Vector3.Dot(a, u), Vector3.Dot(a, v));
-        // 初めのリンク2の点は (radius, 0)。cross(a2, j) = -a2.y × radius
-        return (Mathf.Abs(a2.y) > 1e-9f) ? Mathf.Sign(-a2.y) : 0f;
-    }
-
     /// <summary>プレートの前回の角度（初めの向きから。度）。SolvePlate の枝の連続性に使う</summary>
     private float lastPlateAngle;
+    /// <summary>SolvePlate が選ぶ基準の角度（表の今の角度の値、無ければ前回の角度）。SolveCurrent が入れる</summary>
+    private float refPlateAngle;
 
     /// <summary>
     /// 書き出しの確かめ用：並行リンクの計算が使っている値
