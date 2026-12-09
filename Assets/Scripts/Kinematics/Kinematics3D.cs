@@ -49,8 +49,56 @@ public class Kinematics3D : KinematicsBase
     {
         get
         {
-            return hasInitialTarget ? initialTargetRaw + new Vector3(offsetX, offsetY, offsetZ) : Vector3.zero;
+            return hasInitialTarget ? FromRawTarget(initialTargetRaw) + new Vector3(offsetX, offsetY, offsetZ) : Vector3.zero;
         }
+    }
+
+    /// <summary>
+    /// 座標の反転（RobotInfo.json の inverts）を使う型か。6軸多関節は使わない
+    /// </summary>
+    protected virtual bool CanInvert
+    {
+        get { return true; }
+    }
+
+    /// <summary>
+    /// 目標の k 軸（0:X 1:Y 2:Z）を反転するか（RobotInfo.json の inverts [X, Y, Z]。無い・足りない軸は反転しない）。
+    /// 置き方（天吊り・床置き・倒して置く）で座標の向きが変わるロボットに、機械ごとに指定する
+    /// </summary>
+    protected bool Invert(int k)
+    {
+        return CanInvert && (robo != null) && (robo.inverts != null) && (k < robo.inverts.Count) && robo.inverts[k];
+    }
+
+    /// <summary>k 軸の向き（反転なら -1）</summary>
+    protected float InvertSign(int k)
+    {
+        return Invert(k) ? -1f : 1f;
+    }
+
+    /// <summary>
+    /// 目標（オフセットを引いた値）→ SetTarget に渡す形。既定は inverts の軸の符号を反転するだけ
+    /// </summary>
+    protected virtual Vector3 ToRawTarget(Vector3 value)
+    {
+        return new Vector3(InvertSign(0) * value.x, InvertSign(1) * value.y, InvertSign(2) * value.z);
+    }
+
+    /// <summary>
+    /// SetTarget に渡す形 → 目標（オフセットを引いた値）。ToRawTarget の逆
+    /// </summary>
+    protected virtual Vector3 FromRawTarget(Vector3 raw)
+    {
+        return new Vector3(InvertSign(0) * raw.x, InvertSign(1) * raw.y, InvertSign(2) * raw.z);
+    }
+
+    /// <summary>
+    /// 型の目標の範囲（txMin～txMax など。SetTarget に渡す形で決めてある）を、目標の形で。反転する軸は符号を裏返す
+    /// </summary>
+    protected (float lo, float hi) TargetRange(int k)
+    {
+        var (lo, hi) = (k == 0) ? (txMin, txMax) : (k == 1) ? (tyMin, tyMax) : (tzMin, tzMax);
+        return Invert(k) ? (-hi, -lo) : (lo, hi);
     }
     #endregion プロパティ
 
@@ -138,7 +186,7 @@ public class Kinematics3D : KinematicsBase
     {
         if ((manualJoints != null) && TryJointsTarget(manualJoints, out var raw))
         {
-            return raw + new Vector3(offsetX, offsetY, offsetZ);
+            return FromRawTarget(raw) + new Vector3(offsetX, offsetY, offsetZ);
         }
         return target;
     }
@@ -177,7 +225,7 @@ public class Kinematics3D : KinematicsBase
     {
         if (TryJointsOrigin(out var raw))
         {
-            t = raw + new Vector3(offsetX, offsetY, offsetZ);
+            t = FromRawTarget(raw) + new Vector3(offsetX, offsetY, offsetZ);
             return true;
         }
         if (ManualJointCount > 0)
@@ -321,7 +369,8 @@ public class Kinematics3D : KinematicsBase
         // X・Y・Z を動かしたら、関節を直接動かしている状態をやめて逆解に戻す
         // 時間割の軸で動くロボットは、X・Y・Z の範囲を時間割の軸から（可動範囲があればそれ、無ければ 1 サイクルで通る範囲）
         // 時間割の軸で動かないロボットは、型の目標の範囲（txMin〜txMax など。入っていない型は無制限）
-        (float lo, float hi) TypeRange(int k) => (k == 0) ? (txMin, txMax) : (k == 1) ? (tyMin, tyMax) : (tzMin, tzMax);
+        // （反転する軸は TargetRange で符号を裏返す）
+        (float lo, float hi) TypeRange(int k) => TargetRange(k);
         float Lo(int k) => TryTimeChartRange(k, out var lo, out _, out _) ? lo / AxisScale(k)
             : (!UsesTimeChartAxes && (TypeRange(k).hi > TypeRange(k).lo)) ? TypeRange(k).lo : float.NegativeInfinity;
         float Hi(int k) => TryTimeChartRange(k, out _, out var hi, out _) ? hi / AxisScale(k)
@@ -466,9 +515,9 @@ public class Kinematics3D : KinematicsBase
                     var y = string.IsNullOrEmpty(robo.tags[1]) ? initial.y : GetTagValueF(robo.tags[1], ref Y) / (robo.rates[1] == 0 ? 1000f : robo.rates[1] / 1000f);
                     var z = string.IsNullOrEmpty(robo.tags[2]) ? initial.z : GetTagValueF(robo.tags[2], ref Z) / (robo.rates[2] == 0 ? 1000f : robo.rates[2] / 1000f);
                     // mm単位系に変換済み
-                    target.x = CheckRangeF(x, txMin, txMax);
-                    target.y = CheckRangeF(y, tyMin, tyMax);
-                    target.z = CheckRangeF(z, tzMin, tzMax);
+                    target.x = CheckRangeF(x, TargetRange(0).lo, TargetRange(0).hi);
+                    target.y = CheckRangeF(y, TargetRange(1).lo, TargetRange(1).hi);
+                    target.z = CheckRangeF(z, TargetRange(2).lo, TargetRange(2).hi);
                     setTarget(target);
                 }
             }
@@ -551,7 +600,8 @@ public class Kinematics3D : KinematicsBase
     /// <param name="target"></param>
     public virtual void setTarget(Vector3 target)
     {
-        SetTarget(target.x - offsetX, target.y - offsetY, target.z - offsetZ);
+        var raw = ToRawTarget(new Vector3(target.x - offsetX, target.y - offsetY, target.z - offsetZ));
+        SetTarget(raw.x, raw.y, raw.z);
     }
 
     /// <summary>

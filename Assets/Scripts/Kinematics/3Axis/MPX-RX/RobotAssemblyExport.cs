@@ -57,7 +57,8 @@ public static class RobotAssemblyExport
         public bool isRvs { get; set; }
         public int axisType { get; set; }
         public float xSign { get; set; }
-        public float thetaSign { get; set; }
+        public float ySign { get; set; }
+        public float zSign { get; set; }
         public float zScale { get; set; }
         public float head_offset { get; set; }
         public float a0Init { get; set; }

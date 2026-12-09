@@ -816,6 +816,11 @@ namespace Parameters
         /// </summary>
         public List<float> offset { get; set; }
         /// <summary>
+        /// 座標の反転 [X, Y, Z]。true の軸は目標の符号を反転する（無い・足りない軸は反転しない）。
+        /// 置き方（天吊り・床置き・倒して置く）で座標の向きが変わるロボットに、機械ごとに指定する。6軸多関節以外の型で使う（Kinematics3D.ToRawTarget）
+        /// </summary>
+        public List<bool> inverts { get; set; } = new();
+        /// <summary>
         /// タイムチャート使用
         /// </summary>
         public bool isTm { get; set; }

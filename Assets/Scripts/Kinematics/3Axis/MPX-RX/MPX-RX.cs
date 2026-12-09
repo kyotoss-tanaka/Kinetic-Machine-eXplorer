@@ -70,6 +70,50 @@ public class MPX_RX : UseHeadBase3DScript
     }
 
     /// <summary>
+    /// Z（ヘッドの角度）の SetTarget に渡す形 ÷ 度（タイムチャートで動く 3軸は 1/1000 度）
+    /// </summary>
+    protected float ZScale
+    {
+        get { return (axisType == 3) && (robo != null) && robo.isTm ? 1000f : 1f; }
+    }
+
+    /// <summary>
+    /// 目標 → SetTarget に渡す形。X・Y・Z の符号の反転（Kinematics3D）に加えて、Z（ヘッドの角度。X の + 方向＝0°、Y の + 方向＝90°）を
+    /// 反転した X・Y の座標で同じ向きになるように合わせる（X だけ反転：180°-θ / Y だけ：-θ / X・Y：θ+180°）。
+    /// Z の反転（inverts[2]）は、そのうえで回る向きを逆にする
+    /// </summary>
+    protected override Vector3 ToRawTarget(Vector3 value)
+    {
+        var raw = base.ToRawTarget(value);
+        raw.z = FlipAngleXY(raw.z);
+        return raw;
+    }
+
+    /// <summary>ToRawTarget の逆</summary>
+    protected override Vector3 FromRawTarget(Vector3 raw)
+    {
+        raw.z = FlipAngleXY(raw.z);
+        return base.FromRawTarget(raw);
+    }
+
+    /// <summary>
+    /// ヘッドの角度（SetTarget に渡す形）の向き (cos, sin) の X・Y の符号を inverts で変えた角度。2 回かけると元に戻る。
+    /// 回転の無い型（axisType 3 以外）と、X・Y を反転しない時はそのまま
+    /// </summary>
+    private float FlipAngleXY(float z)
+    {
+        var sx = InvertSign(0);
+        var sy = InvertSign(1);
+        if ((axisType != 3) || ((sx > 0f) && (sy > 0f)))
+        {
+            return z;
+        }
+        var scale = ZScale;
+        var r = z / scale * Mathf.Deg2Rad;
+        return Mathf.Atan2(sy * Mathf.Sin(r), sx * Mathf.Cos(r)) * Mathf.Rad2Deg * scale;
+    }
+
+    /// <summary>
     /// 目標位置セット
     /// </summary>
     /// <param name="x"></param>

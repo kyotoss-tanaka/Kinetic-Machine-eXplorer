@@ -7,6 +7,12 @@ using UnityEngine;
 
 public class Kinematics6D : Kinematics3D, IRos2PlanTarget
 {
+    /// <summary>6軸多関節は座標の反転（RobotInfo.json の inverts）を使わない</summary>
+    protected override bool CanInvert
+    {
+        get { return false; }
+    }
+
     #region プロパティ
     [SerializeField]
     protected TagInfo RX;

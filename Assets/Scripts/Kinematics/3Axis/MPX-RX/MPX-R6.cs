@@ -102,8 +102,6 @@ public class MPX_R6 : MPX_RX, IJointProbe
         var a1 = -Mathf.DeltaAngle(0f, ang2_1.z);
         var a2 = Mathf.DeltaAngle(0f, (isRvs ? -90f : 90f) - head_offset - angP.z);
         raw = ForwardMPX(a0, a1, a2);
-        raw.x *= xSign;
-        raw.z = FromIkZ(raw.z);
         return true;
     }
 
@@ -123,14 +121,12 @@ public class MPX_R6 : MPX_RX, IJointProbe
             return false;
         }
         raw = ForwardMPX(q[0], q[1], q[2]);
-        raw.x *= xSign;
-        raw.z = FromIkZ(raw.z);
         return true;
     }
 
     public override void SetTarget(float x, float y, float z)
     {
-        base.SetTarget(xSign * x, y, ToIkZ(z));
+        base.SetTarget(x, y, z);   // 座標の反転（inverts）は Kinematics3D.setTarget・MPX_RX.ToRawTarget で済んでいる
         if (!isAssembled)
         {
             return;
@@ -417,53 +413,11 @@ public class MPX_R6 : MPX_RX, IJointProbe
     }
 
     /// <summary>
-    /// 目標の X の向き。+1＝逆解の X のまま / -1＝反転（DecideReachSide で決める）
-    /// </summary>
-    private float xSign = 1f;
-
-    /// <summary>
-    /// θ の回る向き。+1＝逆解の角度が増えると θ も増える / -1＝逆（DecideReachSide で、θ を増やすと X の + 方向から下へ回る向きに決める）
-    /// </summary>
-    private float thetaSign = -1f;
-
-    /// <summary>
-    /// 目標の X を反転する時の θ の変換（タイムチャートの θ → 逆解の角度）。
-    /// θ は R6 の座標で X の + 方向を向く時が 0°、- 方向が 180°、下を向く時が 90°。
-    /// 逆解の角度は 0° で逆解の X の + 方向（＝反転後の X の - 方向）を向くので、0° の位置が 180° ずれる。
-    /// 反転しない時はそのまま。z は SetTarget に渡す形（isTm の 3軸は 1/1000 度）
-    /// </summary>
-    private float ToIkZ(float z)
-    {
-        if (xSign > 0f)
-        {
-            return z;
-        }
-        var scale = ZScale;
-        return Mathf.DeltaAngle(0f, 180f + thetaSign * z / scale) * scale;
-    }
-
-    /// <summary>ToIkZ の逆（逆解の角度 → タイムチャートの θ）</summary>
-    private float FromIkZ(float z)
-    {
-        if (xSign > 0f)
-        {
-            return z;
-        }
-        var scale = ZScale;
-        return Mathf.DeltaAngle(0f, thetaSign * (z / scale - 180f)) * scale;
-    }
-
-    private float ZScale
-    {
-        get { return (axisType == 3) && (robo != null) && robo.isTm ? 1000f : 1f; }
-    }
-
-    /// <summary>
-    /// アームが伸びる向き（目標の X を増やした時にヘッドが動く向き）を、2軸目（アーム3 二軸レバーの軸）から
-    /// 1軸目（アーム1-1 の軸）へ向かう向きに合わせる。逆なら目標の X を反転する(xSign)。
-    /// 逆勝手(isRvs)と肘の向きを両方変えると鏡写しが打ち消し合って動きが変わらないため、目標の X の向きで合わせる。
-    /// （R9240 F1：モデルの初期姿勢の目標が X=-231.5 になり、タイムチャートの X=135～323 と符号だけ逆だった）
-    /// 確認用に、モデルの初期姿勢から求めた目標（タイムチャートの値と比べる）をログに出す
+    /// 確認用：目標の X を増やした時にヘッドが動く向きが、2軸目（アーム3 二軸レバーの軸）から 1軸目（アーム1-1 の軸）へ
+    /// 向かう向きかをログに出す。逆なら RobotInfo.json の inverts を確かめるよう知らせる（反転はしない）。
+    /// （以前はここで X を自動で反転していたが、置き方によっては Y・θ が合わなくなるため、機械ごとの指定にした。
+    ///   R9240 F1_ROBO は 90° 倒して床置き：モデルの初期姿勢の目標が X=-231.5 で、タイムチャートの X=135～323 と符号が逆）
+    /// あわせて、モデルの初期姿勢から求めた目標（タイムチャートの値と比べる）をログに出す
     /// </summary>
     private void DecideReachSide()
     {
@@ -480,46 +434,16 @@ public class MPX_R6 : MPX_RX, IJointProbe
             ApplyAngles(ik1[0], ik1[1], ik1[2], partSigns);
             var p1 = head.position;
             ApplyAngles(a0Init, a1Init, a2Init, partSigns);   // 初期の姿勢に戻す
-            var moved = Vector3.Dot(p1 - p0, reachDir.normalized) * 1000f;
-            xSign = moved < 0f ? -1f : 1f;
-            if (xSign < 0f)
+            var moved = InvertSign(0) * Vector3.Dot(p1 - p0, reachDir.normalized) * 1000f;   // 目標の X を +10mm した時
+            if (moved < 0f)
             {
-                Debug.Log($"[Robot] {unitSetting.name}: アームの伸びる向きを 2軸目→1軸目 に合わせるため、目標の X を反転しました（X を +10mm した時のヘッドの動き {moved:0.0}mm）");
-                DecideThetaSign(xSign * (p1 - p0).normalized);
+                Debug.LogWarning($"[Robot] {unitSetting.name}: 目標の X を増やすとアームが 2軸目→1軸目 と逆に動きます（X を +10mm した時 {moved:0.0}mm）。" +
+                                 $"座標が逆なら RobotInfo.json の inverts [X, Y, Z] で反転してください（今は [{Invert(0)}, {Invert(1)}, {Invert(2)}]）");
             }
         }
-        Debug.Log($"[Robot] {unitSetting.name}: モデルの初期姿勢の目標 = ({xSign * t0.x:0.0}, {t0.y:0.0}, {FromIkZ(t0.z):0.0})（タイムチャートの値と比べて確認）");
-    }
-
-    /// <summary>
-    /// θ の回る向きを仮想で確かめる。ヘッドの角度を少し回して、X の + 方向に向いた向きが下（重力の向き）へ回るなら
-    /// θ が増える向き。xDir は目標の X の + 方向（ワールド）
-    /// </summary>
-    private void DecideThetaSign(Vector3 xDir)
-    {
-        if (plate == null)
-        {
-            return;
-        }
-        var axisWorld = arm1_1.transform.TransformDirection(Vector3.forward);
-        var down = Vector3.ProjectOnPlane(Vector3.down, axisWorld);
-        if (down.sqrMagnitude < 0.01f)
-        {
-            Debug.LogWarning($"[Robot] {unitSetting.name}: 回転軸が上下を向いているため θ の回る向き（下＝90°）を決められません。θ は 180°-θ で変換します");
-            return;
-        }
-        var plateT = plate.transform;
-        ApplyAngles(a0Init, a1Init, a2Init, partSigns);
-        var local = plateT.InverseTransformDirection(xDir);
-        ApplyAngles(a0Init, a1Init, a2Init + 10f, partSigns);
-        var turnedDir = plateT.TransformDirection(local);
-        ApplyAngles(a0Init, a1Init, a2Init, partSigns);   // 初期の姿勢に戻す
-        // X の + 方向から下へ回る向きを + とした回転角（逆解の角度 a2 を +10° した時）
-        var n = Vector3.Cross(xDir, down.normalized);
-        var turned = Vector3.SignedAngle(xDir, turnedDir, n);
-        var s = isRvs ? -1f : 1f;   // ForwardMPX：逆解の角度 z = s*a2 + s*a1
-        thetaSign = (turned * s > 0f) ? 1f : -1f;
-        Debug.Log($"[Robot] {unitSetting.name}: θ の回る向きを仮想で確認（逆解の角度 +10° で下へ {turned:0.0}°）→ θ = {(thetaSign > 0 ? "逆解の角度 - 180°" : "180° - 逆解の角度")}（X の + 方向＝0°・下＝90°）");
+        var u0 = FromRawTarget(t0);   // 目標の形（オフセット前）
+        Debug.Log($"[Robot] {unitSetting.name}: モデルの初期姿勢の目標 = ({u0.x:0.0}, {u0.y:0.0}, {u0.z:0.0})" +
+                  $"（inverts [{Invert(0)}, {Invert(1)}, {Invert(2)}]。タイムチャートの値と比べて確認）");
     }
 
     /// <summary>
@@ -604,15 +528,18 @@ public class MPX_R6 : MPX_RX, IJointProbe
                 elbowSign = elbowSign,
                 isRvs = isRvs,
                 axisType = axisType,
-                xSign = xSign,
-                thetaSign = thetaSign,
+                xSign = InvertSign(0),
+                ySign = InvertSign(1),
+                zSign = InvertSign(2),
                 zScale = ZScale,
                 head_offset = head_offset,
                 a0Init = a0Init,
                 a1Init = a1Init,
                 a2Init = a2Init,
                 initialTarget = RobotAssemblyExport.Vec3.Of(InitialTarget),
-                formula = "SetTarget(x,y,z)：逆解へ (xSign*x, y, ToIkZ(z))。ToIkZ(z) = xSign>0 ? z : DeltaAngle(0, 180 + thetaSign*z/zScale)*zScale。" +
+                formula = "(x,y,z) = 目標 - offset を、逆解へ (xSign*x, ySign*y, F(zSign*z/zScale)*zScale) で渡す（Kinematics3D.setTarget・MPX_RX.ToRawTarget）。" +
+                          "xSign・ySign・zSign は RobotInfo.json の inverts [X,Y,Z]（true で -1）。F(d) = (xSign>0 かつ ySign>0) ? d : atan2(ySign*sin d, xSign*cos d)（度）。" +
+                          "Y などの範囲（min～max）は反転する軸なら -max～-min。" +
                           "axisType 3 かつ isTm なら逆解の前に z/1000。angle = kinematics_R(...)（MPX-RX.cs、elbowSign・isRvs を使う）。" +
                           "d0..d2 = DeltaAngle(a0Init, angle[0]) ほか。各部品 localRotation = AngleAxis(sign*delta, axis) * localRotation（初め）",
             },

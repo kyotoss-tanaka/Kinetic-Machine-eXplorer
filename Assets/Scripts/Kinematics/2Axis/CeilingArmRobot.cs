@@ -13,7 +13,7 @@ public class CeilingArmRobot : ArmRobot
     /// <param name="z"></param>
     public override void SetTarget(float x, float y, float z)
     {
-        base.SetTarget(-x, -y, -90);
+        base.SetTarget(x, -y, -90);
     }
 
     /// <summary>
@@ -25,10 +25,10 @@ public class CeilingArmRobot : ArmRobot
     }
 
     /// <summary>
-    /// SetTarget に渡す形から目標の形へ（x,y の符号を戻す。z は使わないので 0）
+    /// SetTarget に渡す形から目標の形へ（y の符号を戻す。z は使わないので 0）
     /// </summary>
     protected override Vector3 ToInputTarget(Vector3 value)
     {
-        return new Vector3(-value.x, -value.y, 0f);
+        return new Vector3(value.x, -value.y, 0f);
     }
 }

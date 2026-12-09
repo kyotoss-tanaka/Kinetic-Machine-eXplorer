@@ -5,6 +5,12 @@ using UnityEngine;
 
 public class Robo6Axis : UseHeadBase3DScript
 {
+    /// <summary>6軸多関節は座標の反転（RobotInfo.json の inverts）を使わない</summary>
+    protected override bool CanInvert
+    {
+        get { return false; }
+    }
+
     #region プロパティ
     [SerializeField]
     protected TagInfo J1;
