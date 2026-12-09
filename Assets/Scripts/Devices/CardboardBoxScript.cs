@@ -627,7 +627,7 @@ public partial class CardboardBoxScript : MonoBehaviour
         {
             // 重い時だけ（2 秒に 1 回まで）。どれだけ掛かったか・近くの部品の数
             slowFlapLogAt = Time.realtimeSinceStartup;
-            Debug.Log($"[CardboardBox] {name} のフラップの判定に {ms:0.0} ms 掛かりました（近くの部品 {flapCandidates.Count} 個：{FlapCandidateNames()}）");
+            Debug.Log($"[CardboardBox] {name} のフラップの判定に {ms:0.0} ms 掛かりました（{FlapCostDetail()}。近くの形 {flapCandidates.Count} 個：{FlapCandidateNames()}）");
         }
     }
 
