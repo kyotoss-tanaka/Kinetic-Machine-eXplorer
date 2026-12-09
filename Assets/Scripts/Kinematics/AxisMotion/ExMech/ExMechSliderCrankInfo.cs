@@ -314,22 +314,10 @@ public class SliderCrankInfo : ExMechInfo
         res.theta.Add(theta2 * Mathf.Rad2Deg);
         res.message = "ok";
 
-        // chosen の選択ロジック
-        var prevThetaRad = mainAxis.root.localEulerAngles.z - initMainAngleOffset;
-        if (!float.IsNaN(prevThetaRad))
-        {
-            // 正規化して差の小さい方を選ぶ
-            float p = NormalizeRad(prevThetaRad);
-            float d1 = Mathf.Abs(NormalizeRad(theta1 - p));
-            float d2 = Mathf.Abs(NormalizeRad(theta2 - p));
-            res.chosen = ((d1 <= d2) ? theta1 : theta2) * Mathf.Rad2Deg;
-        }
-        else
-        {
-            // prev が無ければ、物理的に「クランク角がより上死点寄り（小さい絶対値）」などの基準で選ぶ
-            // ここでは |theta| が小さい方を選ぶ（用途によって変更可）
-            res.chosen = ((Mathf.Abs(theta1) <= Mathf.Abs(theta2)) ? theta1 : theta2) * Mathf.Rad2Deg;
-        }
+        // chosen：Initialize・RenewPos と同じく大きい方の角度（前回の角度は使わない。
+        // 前回に近い方を選ぶと、処理落ちで大きく動いた時にもう一方の組み方へ入れ替わって戻らない。
+        // 以前ここで使っていた前回の角度は、度の値をラジアンとして比べていた）
+        res.chosen = Mathf.Max(theta1, theta2) * Mathf.Rad2Deg;
         return res;
     }
 

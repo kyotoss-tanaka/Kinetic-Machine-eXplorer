@@ -229,7 +229,18 @@ public class CardboardBoxScript : MonoBehaviour
         {
             return null;
         }
-        material = new Material(baseMaterial) { name = "Cardboard", color = new Color(0.78f, 0.62f, 0.42f) };
+        var kraft = new Color(0.78f, 0.62f, 0.42f);
+        material = new Material(baseMaterial) { name = "Cardboard", color = kraft };
+        // 色は _BaseColor（URP の Lit・KMX の OpaqueShader）にも直接入れる。
+        // 標準の材質のシェーダーが KMX の読み込みで差し替わっていると、color は _Color に入るだけで色が付かず灰色になった
+        if (material.HasProperty("_BaseColor"))
+        {
+            material.SetColor("_BaseColor", kraft);
+        }
+        if (material.HasProperty("_Color"))
+        {
+            material.SetColor("_Color", kraft);
+        }
         return material;
     }
 

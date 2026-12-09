@@ -25,7 +25,12 @@ public class ExMechSwingInfo : ExMechInfo
     private Vector3 vPerp;       // v0の軸直交成分
     private Vector3 nCrossVPerp; // 軸×v0直交成分
     private Vector3 wCA;         // A→C（固定）
-    private float lastTheta;     // 前回のアーム角（枝の連続性用）
+    private float lastTheta;     // 前回のアーム角（角度を連続にするためだけに使う）
+    /// <summary>
+    /// 解の側（初めの姿勢 θ=0 が phi＋delta 側なら +1、phi−delta 側なら -1、0＝決められない）。
+    /// 解は毎回この側を採る（前回角に近い方を採ると、処理落ちで大きく動いた時にもう一方の組み方へ入れ替わり、戻らなかった）
+    /// </summary>
+    private float swingSide;
     private bool solverReady;
 
     // 親ユニットの動きに追従するため、幾何はユニット追従フレーム（workSpace）ローカルで保持し、毎フレームワールドへ変換する
@@ -190,6 +195,22 @@ public class ExMechSwingInfo : ExMechInfo
         rotRodRel = frameRotInv * mainAxis.model.transform.rotation;
 
         solverReady = len0 > 1e-6f;
+        // 初めの姿勢（ストローク 0・θ=0）がどちらの解か
+        swingSide = 0f;
+        {
+            var al = Vector3.Dot(wCA, vPerp);
+            var be = Vector3.Dot(wCA, nCrossVPerp);
+            var mg = Mathf.Sqrt(al * al + be * be);
+            if (solverReady && (mg > 1e-9f))
+            {
+                var k0 = (len0 * len0 - v0.sqrMagnitude - wCA.sqrMagnitude) / 2f - Vector3.Dot(wCA, vPar);
+                var ph0 = Mathf.Atan2(be, al) * Mathf.Rad2Deg;
+                var de0 = Mathf.Acos(Mathf.Clamp(k0 / mg, -1f, 1f)) * Mathf.Rad2Deg;
+                var e1 = Mathf.Abs(Mathf.DeltaAngle(ph0 + de0, 0f));
+                var e2 = Mathf.Abs(Mathf.DeltaAngle(ph0 - de0, 0f));
+                swingSide = (Mathf.Abs(e1 - e2) < 1e-4f) ? 0f : (e1 < e2 ? 1f : -1f);
+            }
+        }
         Debug.Log($"揺動機構: [{workSpace.transform.parent.name}] 初期化 回転軸={normalSrc} 軸長={len0 * 1000f:F1}mm アーム半径={vPerp.magnitude * 1000f:F1}mm 本体中心={pntA} アーム中心={pntC}");
     }
 
@@ -245,8 +266,9 @@ public class ExMechSwingInfo : ExMechInfo
         var delta = Mathf.Acos(ratio) * Mathf.Rad2Deg;
         var th1 = phi + delta;
         var th2 = phi - delta;
-        // 前回角に近い側を採用（枝の連続性）
-        var th = (Mathf.Abs(Mathf.DeltaAngle(lastTheta, th1)) <= Mathf.Abs(Mathf.DeltaAngle(lastTheta, th2))) ? th1 : th2;
+        // 初めの姿勢と同じ側の解を採る（決められない時だけ前回角に近い側）
+        var th = (swingSide > 0f) ? th1 : (swingSide < 0f) ? th2
+            : ((Mathf.Abs(Mathf.DeltaAngle(lastTheta, th1)) <= Mathf.Abs(Mathf.DeltaAngle(lastTheta, th2))) ? th1 : th2);
         th = lastTheta + Mathf.DeltaAngle(lastTheta, th);
         lastTheta = th;
         var rot = Quaternion.AngleAxis(th, n);

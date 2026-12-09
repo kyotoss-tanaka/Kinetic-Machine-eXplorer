@@ -39,6 +39,13 @@ public class ExMechParallelLinkInfo : ExMechInfo
     private Vector3 linkV;
     private float linkR;
     private Vector2 lastJ2;
+    /// <summary>
+    /// 連結点が「アーム2中心→アーム1回転中心」の線のどちら側か（初めの姿勢で決める。+1／-1、0＝決められない）。
+    /// 解は毎回この側を採る（前回の解に近い方を採ると、処理落ちで主軸が大きく動いた時にもう一方の組み方へ入れ替わり、戻らなかった）
+    /// </summary>
+    private float linkSide;
+    /// <summary>ダブルのプレートの解の側（初めの姿勢で決める。+1／-1、0＝決められない）</summary>
+    private float plateSide;
     /// <summary>初めの連結点（面内の座標）。書き出しの確かめ用</summary>
     private Vector2 initJ2;
     /// <summary>ロッド（アーム1の回転中心→リンク1）のアーム2の回転面内の長さ</summary>
@@ -182,6 +189,11 @@ public class ExMechParallelLinkInfo : ExMechInfo
             linkR = Vector3.ProjectOnPlane(j0, linkN).magnitude;
             lastJ2 = new Vector2(Vector3.Dot(j0, linkU), Vector3.Dot(j0, linkV));
             initJ2 = lastJ2;
+            // 初めの姿勢の組み方（連結点が線のどちら側か）。RenewPos の j1 側が +、j2 側が -
+            var pv0 = axisInfos[0].root.position - c;
+            var p20 = new Vector2(Vector3.Dot(pv0, linkU), Vector3.Dot(pv0, linkV));
+            var cross0 = (p20.x * initJ2.y) - (p20.y * initJ2.x);
+            linkSide = (Mathf.Abs(cross0) > 1e-9f) ? Mathf.Sign(cross0) : 0f;
             // ロッドの面内の長さ（円の交点はアーム2の回転面内で解くので、面内の長さを使う）。
             // リンク1 がアーム1の回転中心から軸の方向にずれている機構（R8120 横送りLアームは 48mm）で、
             // 立体の長さを使うと主軸 0° でも連結点が 9.5mm ずれ、ダブルのプレートが大きく傾いていた（2026-11-25）。
@@ -192,6 +204,10 @@ public class ExMechParallelLinkInfo : ExMechInfo
             // リンク1がアーム1の回転中心の真上・真下（面内のずれ 0.1mm 未満）なら従来の動かし方
             var mechAxis = mainAxis.model.transform.TransformDirection(mainDir).normalized;
             legacyMotion = Vector3.ProjectOnPlane(initDir1, mechAxis).magnitude < 0.0001f;
+        }
+        if (isDouble && (axisInfos[4].model != null) && (axisInfos[5].model != null))
+        {
+            plateSide = InitPlateSide();
         }
         Debug.Log($"[ExMech] 並行リンク{(isDouble ? "（ダブル）" : "")}: {(legacyMotion ? "リンク1がアーム1の回転中心の真上・真下にあるため、従来の動かし方（アーム1・3は平行移動、アーム2・プレートは主軸と同じ角度）" : "四節リンクの機構解")}");
     }
@@ -310,8 +326,9 @@ public class ExMechParallelLinkInfo : ExMechInfo
                 var perp = new Vector2(-p2.y, p2.x) / d;
                 var j1 = basePnt + perp * h;
                 var j2 = basePnt - perp * h;
-                // 前回解に近い側を採用（枝の連続性）
-                var J = (Vector2.Distance(j1, lastJ2) <= Vector2.Distance(j2, lastJ2)) ? j1 : j2;
+                // 初めの姿勢と同じ組み方の側を採る（決められない時だけ前回解に近い側）
+                var J = (linkSide > 0f) ? j1 : (linkSide < 0f) ? j2
+                    : ((Vector2.Distance(j1, lastJ2) <= Vector2.Distance(j2, lastJ2)) ? j1 : j2);
                 lastJ2 = J;
                 // アーム2角度＝初期連結点（角度0）からの回転角
                 var th = Mathf.Atan2(J.y, J.x) * Mathf.Rad2Deg;
@@ -439,12 +456,39 @@ public class ExMechParallelLinkInfo : ExMechInfo
         var j2 = basePnt - perp * h;
         var th1 = Mathf.Atan2(j1.y, j1.x) * Mathf.Rad2Deg;
         var th2 = Mathf.Atan2(j2.y, j2.x) * Mathf.Rad2Deg;
-        // 前回の角度に近い方（枝の連続性）
-        var th = Mathf.Abs(Mathf.DeltaAngle(th1, lastPlateAngle)) <= Mathf.Abs(Mathf.DeltaAngle(th2, lastPlateAngle)) ? th1 : th2;
+        // 初めの姿勢と同じ組み方の側を採る（決められない時だけ前回の角度に近い方）
+        var th = (plateSide > 0f) ? th1 : (plateSide < 0f) ? th2
+            : (Mathf.Abs(Mathf.DeltaAngle(th1, lastPlateAngle)) <= Mathf.Abs(Mathf.DeltaAngle(th2, lastPlateAngle)) ? th1 : th2);
         lastPlateAngle = th;
         // 面内の回転（n まわり）を local の回転軸に直して掛ける（n＝プレートの初めの向きで dirs[4] を回したもの）
         plate.localRotation = initRotA4 * Quaternion.AngleAxis(th, dirs[4]);
         return true;
+    }
+
+    /// <summary>
+    /// 初めの姿勢でのプレートの解の側（SolvePlate と同じ面内の座標で、初めのリンク2の点（角度 0）が
+    /// 「プレート中心→アーム3回転中心」の線のどちら側か。j1 側が +）
+    /// </summary>
+    private float InitPlateSide()
+    {
+        var plate = axisInfos[4].root;
+        var p = plate.position;
+        var n = (plate.rotation * dirs[4]).normalized;
+        if (n == Vector3.zero)
+        {
+            return 0f;
+        }
+        var r0In = Vector3.ProjectOnPlane(pntObj5_4.transform.position - p, n);
+        if (r0In.magnitude < 1e-6f)
+        {
+            return 0f;
+        }
+        var u = r0In.normalized;
+        var v = Vector3.Cross(n, u);
+        var a = axisInfos[3].root.position - p;
+        var a2 = new Vector2(Vector3.Dot(a, u), Vector3.Dot(a, v));
+        // 初めのリンク2の点は (radius, 0)。cross(a2, j) = -a2.y × radius
+        return (Mathf.Abs(a2.y) > 1e-9f) ? Mathf.Sign(-a2.y) : 0f;
     }
 
     /// <summary>プレートの前回の角度（初めの向きから。度）。SolvePlate の枝の連続性に使う</summary>
