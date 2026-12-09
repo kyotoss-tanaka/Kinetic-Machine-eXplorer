@@ -36,7 +36,8 @@ public class SuctionScript : UseTagBaseScript
     public bool IsSuck;
 
     /// <summary>
-    /// 蛇腹（m）。吸うと蛇腹が縮んで、この分だけ離れた段ボールも引き寄せる
+    /// 蛇腹（m）。吸った時に蛇腹が縮む量。掴んだ段ボールの面を、吸盤の先からこの分だけ吸盤の側へ引き寄せる
+    /// （掴めるのは吸盤の先が面に触れている時だけ）
     /// </summary>
     [SerializeField]
     public float Bellows;

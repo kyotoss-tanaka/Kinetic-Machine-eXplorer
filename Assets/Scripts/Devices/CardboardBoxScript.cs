@@ -384,8 +384,9 @@ public class CardboardBoxScript : MonoBehaviour
     /// </summary>
     public bool TryGrab(SuctionScript cup, List<Vector3> cupPoints)
     {
-        // 掴む距離：吸盤は吸うと蛇腹が縮んで、蛇腹の分だけ離れた面も引き寄せる
-        var reach = Mathf.Max(margin, cup.Bellows);
+        // 掴む距離：吸盤の先が面に触れている（許容 margin 以内）時だけ吸える。離れていたらリークして吸えない
+        // （以前は蛇腹の分だけ離れた面も掴んでいた）
+        var reach = margin;
         if (holds.Exists(d => d.cup == cup))
         {
             return true;
@@ -506,12 +507,24 @@ public class CardboardBoxScript : MonoBehaviour
         }
         var panelPose = RootPose() * PanelLocal(bestPanel, open);
         var cupPose = CupPose(cup);
-        if ((holds.Count == 0) && (best > 0f))
+        // 吸盤の先（面に一番近い点）の、面からの距離（面の外側が＋、面にめり込んでいる時は −。ワールド）。
+        // 掴んだ瞬間に吸盤の先がもう面に入り込んでいることがあり、離れている距離だけ見ていると、その分めり込み量がばらついた
+        var scaleW = Mathf.Max(1e-6f, Mathf.Abs(transform.lossyScale.x));
+        var tipZ = float.MinValue;
+        foreach (var p in cupPoints)
         {
-            // 運ぶ吸盤：離れていた分（蛇腹で引き寄せる分）だけ、面を吸盤の側（面の外側＝-z）へ寄せた所で掴む。
-            // 次の Follow で箱がその分だけ吸盤へ寄る
-            var scale = Mathf.Max(1e-6f, Mathf.Abs(transform.lossyScale.x));
-            panelPose *= Matrix4x4.Translate(new Vector3(0f, 0f, -best / scale));
+            tipZ = Mathf.Max(tipZ, panels[bestPanel].InverseTransformPoint(p).z);
+        }
+        var gap = (-thickness - tipZ) * scaleW;
+        // 吸盤の先の面（面に平行）の上の点＝掴む点を面の外側へ gap だけ動かした所
+        var outward = -panels[bestPanel].TransformDirection(Vector3.forward).normalized;
+        var tipPoint = bestContact + (outward * gap);
+        if (holds.Count == 0)
+        {
+            // 運ぶ吸盤：吸うと蛇腹が縮むので、面を吸盤の先から蛇腹の分だけ吸盤の側（面の外側＝-z）へ引き寄せた所で掴む
+            // （吸盤の先までの距離＋蛇腹の縮み。CAD の吸盤は蛇腹が伸びた形なので、運ぶ時は面が吸盤に蛇腹の分めり込んで見える）。
+            // 吸盤の先から面までは、掴んだ瞬間の位置に関係なく、いつも蛇腹の分になる。次の Follow で箱がその分だけ吸盤へ寄る
+            panelPose *= Matrix4x4.Translate(new Vector3(0f, 0f, -(gap + cup.Bellows) / scaleW));
         }
         holds.Add(new Hold
         {
@@ -519,7 +532,8 @@ public class CardboardBoxScript : MonoBehaviour
             panel = bestPanel,
             cupInPanel = panelPose.inverse * cupPose,
             pointInPanel = panelPose.inverse.MultiplyPoint3x4(bestContact),
-            pointInCup = cupPose.inverse.MultiplyPoint3x4(bestContact),
+            // 開く吸盤の基準：吸盤の先の点（開き角は、面がここから蛇腹の分だけ奥に来るように決める）
+            pointInCup = cupPose.inverse.MultiplyPoint3x4(tipPoint),
             xInCup = Quaternion.Inverse(cup.transform.rotation) * panelPose.MultiplyVector(Vector3.right).normalized,
             upInCup = Quaternion.Inverse(cup.transform.rotation) * panelPose.MultiplyVector(Vector3.up).normalized,
         });
@@ -543,7 +557,7 @@ public class CardboardBoxScript : MonoBehaviour
                 rigi.useGravity = false;
             }
         }
-        Debug.Log($"[CardboardBox] {name} の {PanelNames[bestPanel]} を {cup.name} が掴みました（{(holds.Count == 1 ? "運ぶ" : "開く")}・触れた点 {bestCount}/{cupPoints.Count}・隙間 {best * 1000f:0.#} mm・開き角 {open:0}°）");
+        Debug.Log($"[CardboardBox] {name} の {PanelNames[bestPanel]} を {cup.name} が掴みました（{(holds.Count == 1 ? "運ぶ" : "開く")}・触れた点 {bestCount}/{cupPoints.Count}・吸盤の先から面まで {gap * 1000f:0.#} mm（−はめり込み）・蛇腹 {cup.Bellows * 1000f:0.#} mm・開き角 {open:0}°）");
         return true;
     }
 
@@ -928,7 +942,8 @@ public class CardboardBoxScript : MonoBehaviour
             var panel = root * PanelLocal(h.panel, phi);
             var onPanel = panel.MultiplyPoint3x4(h.pointInPanel);
             var normal = panel.MultiplyVector(Vector3.forward).normalized;
-            var target = CupPose(h.cup).MultiplyPoint3x4(h.pointInCup);
+            // 開く吸盤も蛇腹が縮むので、面は吸盤の先から蛇腹の分だけ吸盤の側（-normal）にあるのが合っている
+            var target = CupPose(h.cup).MultiplyPoint3x4(h.pointInCup) - (normal * h.cup.Bellows);
             var d = Vector3.Dot(target - onPanel, normal);
             sum += d * d;
         }
