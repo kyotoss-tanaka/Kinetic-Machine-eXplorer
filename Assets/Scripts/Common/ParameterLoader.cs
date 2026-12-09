@@ -2529,6 +2529,11 @@ namespace Parameters
                             var db = (ComEthernetIP)globalSetting.AddComponent<ComEthernetIP>();
                             db.SetParameter(p.No, p.Cycle, p.Server, p.Port, p.Database, p.User, p.Password, p.isClientMode, ex, direct);
                         }
+                        else if (direct.isAds)
+                        {
+                            var db = (ComAds)globalSetting.AddComponent<ComAds>();
+                            db.SetParameter(p.No, p.Cycle, p.Server, p.Port, p.Database, p.User, p.Password, p.isClientMode, ex, direct);
+                        }
                     }
                 }
             }

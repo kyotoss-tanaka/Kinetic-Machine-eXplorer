@@ -82,6 +82,12 @@ namespace Parameters
             public string nameSpaceIndex { get; set; } = "";
             public bool ethernetIpIsLarge { get; set; }
             public int ethernetIpLargeSize { get; set; }
+            /// <summary>ADS：相手（PLC）の AMS NetId（空なら IP アドレス＋.1.1）</summary>
+            public string adsNetId { get; set; } = "";
+            /// <summary>ADS：相手の AMS ポート（0 なら TwinCAT 3 の PLC1 の 851）</summary>
+            public int adsPort { get; set; }
+            /// <summary>ADS：この PC の AMS NetId（空ならつないだ IP アドレス＋.1.1。PLC 側のルートに登録した物と合わせる）</summary>
+            public string adsLocalNetId { get; set; } = "";
             public List<KMXDBSetting> tags { get; set; } = new();
             /// <summary>エミュレータにつなぐか（KMXTool の接続先の「エミュレータ」。IpAddress・PortNo はエミュレータの物）</summary>
             public bool isEmulator { get; set; }
@@ -126,6 +132,13 @@ namespace Parameters
                 get
                 {
                     return protocol == eProtocolType.EtherNetIP;
+                }
+            }
+            public bool isAds
+            {
+                get
+                {
+                    return protocol == eProtocolType.ADS;
                 }
             }
         }

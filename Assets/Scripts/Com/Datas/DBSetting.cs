@@ -68,7 +68,12 @@ namespace Parameters
             /// <summary>
             /// 接続先なし
             /// </summary>
-            None
+            None,
+            /// <summary>
+            /// Beckhoff ADS（TwinCAT 3）
+            /// ※None の後ろに足した（数値は KMXTool(MMS) 側と一致させる。Postgres.json に数値で出力される）
+            /// </summary>
+            ADS
         }
 
         /// <summary>

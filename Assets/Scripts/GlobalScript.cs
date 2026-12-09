@@ -252,6 +252,11 @@ public static class GlobalScript
     public static Dictionary<string, ITagCom> ethernetips = new Dictionary<string, ITagCom>();
 
     /// <summary>
+    /// ADS通信（Beckhoff TwinCAT 3）
+    /// </summary>
+    public static Dictionary<string, ITagCom> adses = new Dictionary<string, ITagCom>();
+
+    /// <summary>
     /// ワーク
     /// </summary>
     public static Dictionary<string, GameObject> works = new Dictionary<string, GameObject>();
@@ -570,6 +575,7 @@ public static class GlobalScript
         mickses = new Dictionary<string, ITagCom>();
         opcuas = new Dictionary<string, ITagCom>();
         ethernetips = new Dictionary<string, ITagCom>();
+        adses = new Dictionary<string, ITagCom>();
         works = new Dictionary<string, GameObject>();
         workModels = new Dictionary<string, GameObject>();
         regObjects = new Dictionary<string, List<GameObject>>();
@@ -883,6 +889,10 @@ public static class GlobalScript
         else if (ethernetips.ContainsKey(database))
         {
             ethernetips[database].SetDatas(tags);
+        }
+        else if (adses.ContainsKey(database))
+        {
+            adses[database].SetDatas(tags);
         }
     }
 
