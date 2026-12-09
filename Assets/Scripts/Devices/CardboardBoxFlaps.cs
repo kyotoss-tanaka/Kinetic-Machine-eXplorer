@@ -59,6 +59,7 @@ public partial class CardboardBoxScript
                 lastSide[k]?.Clear();
                 flapFoldStep[k] = 0;
                 flapStuck[k] = 0;
+                flapPushedInAt[k] = 0;
             }
             if (flaps[k] != null)
             {
@@ -139,27 +140,29 @@ public partial class CardboardBoxScript
             int state;
             if ((p.pushIn > 0.01f) && (p.pushOut < -0.01f))
             {
-                // 両側から食い込んでいる（挟まれている）：動かさない
-                // （真ん中へ寄せると、深く食い込んだ側へ毎ステップ少しずつずれて開いていった）
-                next = theta;
-                state = 4;
+                // 両側から食い込んでいる（挟まれている）：閉じる側を優先して内側へ押す
+                // （折る機械とガイド・保持が同時に当たった時、ガイド・保持が「内から」に見えて止まり、折れ切らなかった。
+                //   機械で挟んでフラップを開いたまま止める所は無いので、折る側を通す）
+                next = theta + p.pushIn;
+                state = 5;
             }
             else
             {
                 var inward = p.pushIn > 0.01f;
                 next = theta + (inward ? p.pushIn : p.pushOut);
-                // 逃がした先で反対側の部品に食い込むなら挟まれている（行ったり来たりしないよう、両方の真ん中に置く）
+                // 逃がした先で反対側の部品に食い込むなら挟まれている
                 var q = FlapPush(k, g, Mathf.Clamp(next, FlapOpenLimit, g.limit), false);
                 if (inward && (q.pushOut < -0.01f))
                 {
-                    next = Mathf.Max(theta, next + q.pushOut * 0.5f);
+                    // 内側へ押した先で内の物に当たる：閉じる側を優先してそのまま押す
                     p.byOut = q.byOut;
                     p.hitOut = q.hitOut;
-                    state = 4;
+                    state = 5;
                 }
                 else if (!inward && (q.pushIn > 0.01f))
                 {
-                    next = Mathf.Min(theta, next + q.pushIn * 0.5f);
+                    // 外側へ押した先で外の物に当たる：開かない（閉じる側を優先）
+                    next = theta;
                     p.byIn = q.byIn;
                     p.hitIn = q.hitIn;
                     state = 4;
@@ -170,6 +173,10 @@ public partial class CardboardBoxScript
                 }
             }
             next = Mathf.Clamp(next, FlapOpenLimit, g.limit);
+            if ((state == 5) && (next >= g.limit - FlapDoneTolerance))
+            {
+                state = 2;
+            }
             FlapDebugFlap(k, g, theta, p, next, state);
             // 挟まれている時は少しの差では動かさない（止まっている時に揺れないように）
             var move = Mathf.Abs(next - theta) >= ((state == 4) ? FlapClampDeadband : 0.01f);
@@ -191,6 +198,10 @@ public partial class CardboardBoxScript
                 if (state == 4)
                 {
                     Debug.Log($"[CardboardBox] {name} の {PanelNames[k / 2]} {side}フラップが {p.byIn}（外から）と {p.byOut}（内から）に挟まれました（{theta:0}° → {next:0}°。外から：折り目から {p.hitIn.rNear * Scale * 1000f:0}〜{p.hitIn.rFar * Scale * 1000f:0} mm、内から：折り目から {p.hitOut.rNear * Scale * 1000f:0}〜{p.hitOut.rFar * Scale * 1000f:0} mm）");
+                }
+                else if (state == 5)
+                {
+                    Debug.Log($"[CardboardBox] {name} の {PanelNames[k / 2]} {side}フラップが {p.byIn}（外から）と {p.byOut}（内から）に挟まれ、閉じる側を優先して押しました（{theta:0}° → {next:0}°。外から：折り目から {p.hitIn.rNear * Scale * 1000f:0}〜{p.hitIn.rFar * Scale * 1000f:0} mm、内から：折り目から {p.hitOut.rNear * Scale * 1000f:0}〜{p.hitOut.rFar * Scale * 1000f:0} mm）");
                 }
                 else
                 {
@@ -242,6 +253,15 @@ public partial class CardboardBoxScript
     /// </summary>
     private int ComeFrom(int k, FlapPushers.Part part, FlapGeom g, float theta, TriHit now, Dictionary<FlapPushers.MeshData, int> sides, out string why)
     {
+        if (theta >= FlapGuideAngle)
+        {
+            // 折れかけ（45° 以上）のフラップに新しく当たった形は、いつも閉じる側へ押す。
+            // 折ったフラップは、ガイド・保持のローラーなどで閉じたまま運ぶ（折ったフラップを開く機械は無い）。
+            // フラップが 90° の手前で止まっていると、箱の面に沿って来る部品が、フラップと面のすき間（内側）にいるように見え、
+            // 開く側と取り違えて、挟まれて折れ切らなかったり、外へ開いたりした
+            why = "折れかけは閉じる";
+            return 1;
+        }
         if ((flapPrevCall == flapFoldCalls - 1) && flapPrevValid[k] && (part.node != null) && flapPrevNode.TryGetValue(part.node, out var prevNode))
         {
             var toHinge = flapPrevHinge[k] * prevNode;
@@ -251,14 +271,6 @@ public partial class CardboardBoxScript
                 // 板より外側（角度が −）にいた → 外から来た
                 why = "前のステップの位置";
                 return (prev.aMaxEff <= 0f) ? 1 : -1;
-            }
-            if (!near && (theta >= FlapGuideAngle))
-            {
-                // 折れかけ（45° 以上）のフラップに、先や横の外から入ってきた形は、閉じる側へ押す（外から当たったとみなす）。
-                // 入口のフラップ折りガイドなどは、途中まで折れたフラップの先に横・先から入って 90° まで折る
-                // （延ばした板で見ると、フラップと箱の底のすき間に入ってきたように見え、内から＝開く側と取り違えた）
-                why = "先・横から入った（折れかけは閉じる）";
-                return 1;
             }
             if (!near)
             {
@@ -455,7 +467,8 @@ public partial class CardboardBoxScript
             var whys = flapWhy[k] ??= new Dictionary<FlapPushers.MeshData, string>();
             if (tunneled != 0)
             {
-                sides[part.data] = tunneled;
+                // 折れかけ（45° 以上）なら、突き抜けた向きに関わらず閉じる側
+                sides[part.data] = (theta >= FlapGuideAngle) ? 1 : tunneled;
                 whys[part.data] = "1 ステップで突き抜けた";
             }
             string decided;
@@ -755,7 +768,6 @@ public partial class CardboardBoxScript
             else
             {
                 flapFoldStep[k] = 0;
-                flapStuck[k] = 0;
             }
         }
         var over = FlapOverlapDeg;
@@ -1072,13 +1084,50 @@ public partial class CardboardBoxScript
         {
             FlapTrouble(k, theta, p);
         }
+        // 内側へ押されて折れ始めたのに、途中（10〜80°）のまま押す物が離れて 50 ステップ経った＝折れ切らなかった
+        if (state == 1 || state == 2 || state == 5)
+        {
+            flapPushedInAt[k] = flapFoldCalls;
+        }
+        else if (pushed)
+        {
+            flapPushedInAt[k] = 0;
+        }
+        if ((flapPushedInAt[k] > 0) && (flapFoldCalls - flapPushedInAt[k] == FlapHalfSteps) && (theta > 10f) && (theta < 80f)
+            && FlapCanDump($"折れ切らない_{FlapName(k)}"))
+        {
+            var path = FlapDump($"FlapHalf_{FlapName(k)}");
+            flapDebugDraw = true;
+            Debug.LogWarning($"[CardboardBox] {name}（ID {GetInstanceID()}）の {FlapName(k)}フラップが折れ切らないまま、押す物が離れました（{theta:0}°）。直前の判定：{path}　この箱の判定の線を描き始めました");
+            if (flapPauseOnTrouble || flapPauseAll)
+            {
+                Debug.Break();
+            }
+        }
     }
 
     /// <summary>何ステップ動けなかったら知らせるか</summary>
     private const int FlapStuckSteps = 30;
     private readonly int[] flapStuck = new int[PanelCount * 2];
-    /// <summary>知らせた回数（記録のファイルが増えすぎないように、全部の箱で 20 回まで）</summary>
-    private static int flapTroubleCount;
+    /// <summary>内側へ押された最後のステップ（0＝無い）と、そこから何ステップ押されなければ「折れ切らない」とするか</summary>
+    private readonly int[] flapPushedInAt = new int[PanelCount * 2];
+    private const int FlapHalfSteps = 50;
+
+    /// <summary>知らせた回数（記録のファイルが増えすぎないように、種類・フラップごとに 3 回、全部で 60 回まで）</summary>
+    private static readonly Dictionary<string, int> flapDumpCounts = new();
+    private static int flapDumpTotal;
+
+    private static bool FlapCanDump(string key)
+    {
+        flapDumpCounts.TryGetValue(key, out var n);
+        if ((n >= 3) || (flapDumpTotal >= 60))
+        {
+            return false;
+        }
+        flapDumpCounts[key] = n + 1;
+        flapDumpTotal++;
+        return true;
+    }
 
     /// <summary>
     /// めり込み（押されているのに動けない）を知らせる：直前の判定（最近の数千行）をファイルに書き、この箱の線を描き始める。
@@ -1086,11 +1135,10 @@ public partial class CardboardBoxScript
     /// </summary>
     private void FlapTrouble(int k, float theta, FlapPushResult p)
     {
-        if (flapTroubleCount >= 20)
+        if (!FlapCanDump($"動けない_{FlapName(k)}"))
         {
             return;
         }
-        flapTroubleCount++;
         var path = FlapDump($"FlapTrouble_{FlapName(k)}");
         flapDebugDraw = true;
         Debug.LogWarning($"[CardboardBox] {name}（ID {GetInstanceID()}）の {FlapName(k)}フラップが {FlapStuckSteps} ステップ押されたまま動けません（{theta:0}°。外から：{p.byIn ?? "なし"}、内から：{p.byOut ?? "なし"}）。めり込んでいるかもしれません。直前の判定：{path}　この箱の判定の線を描き始めました（Scene ビュー／Game ビューの Gizmos）");
@@ -1117,11 +1165,10 @@ public partial class CardboardBoxScript
         }
         var crossed = (theta > FlapOpenWatchAngle) && (next <= FlapOpenWatchAngle);
         var jumped = (theta - next) >= FlapOpenWatchJump;
-        if ((!crossed && !jumped) || (flapTroubleCount >= 20))
+        if ((!crossed && !jumped) || !FlapCanDump($"開いた_{FlapName(k)}"))
         {
             return;
         }
-        flapTroubleCount++;
         var path = FlapDump($"FlapOpen_{FlapName(k)}");
         flapDebugDraw = true;
         Debug.LogWarning($"[CardboardBox] {name}（ID {GetInstanceID()}）の {FlapName(k)}フラップが外へ大きく開きました（{theta:0.#}° → {next:0.#}°。外へ押した物：{p.byOut ?? "なし"}、内へ押した物：{p.byIn ?? "なし"}）。直前の判定：{path}　この箱の判定の線を描き始めました");
@@ -1272,6 +1319,7 @@ public partial class CardboardBoxScript
         2 => "折り終わり",
         3 => "外側へ押す",
         4 => "挟まれた",
+        5 => "挟まれた・閉じる側を優先",
         _ => "",
     };
 
