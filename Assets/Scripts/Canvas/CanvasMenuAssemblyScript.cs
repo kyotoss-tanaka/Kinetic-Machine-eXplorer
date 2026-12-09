@@ -16,6 +16,8 @@ public class CanvasMenuAssemblyScript : CanvasMenuBaseScript
     private TextMeshProUGUI baseText;
 
     private List<TextMeshProUGUI> viewTexts = new();
+    /// <summary>行ごとのオブジェクト（行を作った時の階層。ダブルクリックでコピーするパスを、この行のオブジェクトから取る）</summary>
+    private readonly Dictionary<TextMeshProUGUI, GameObject> textTargets = new();
 
     private GameObject selectedObject;
     private TextMeshProUGUI selectedText;
@@ -260,14 +262,47 @@ public class CanvasMenuAssemblyScript : CanvasMenuBaseScript
                     StartCoroutine(TextEffect(text));
                     // クリップボードにコピー：prefab内の設計パスを優先する
                     // （再構成後のシーンパスはKMXToolのprefabツリーと一致しないため、
-                    //   KMXToolの*パス貼り付けで解決できる設計パスを記録から引く）
-                    var path = ((selectedVisible != null) && GlobalScript.designPaths.TryGetValue(selectedVisible, out var designPath))
-                        ? designPath
-                        : text.name;
+                    //   KMXToolの*パス貼り付けで解決できる設計パスを記録から引く）。
+                    // オブジェクトはダブルクリックした行のもの（以前は前に選んだオブジェクト selectedVisible のままのことがあり、
+                    // 違うモデルや KMXTool で探せないパスがコピーされて貼り付かなかった）
+                    var target = textTargets.TryGetValue(text, out var tt) ? tt : selectedVisible;
+                    var path = DesignPathOf(target) ?? text.name;
                     GUIUtility.systemCopyBuffer = "*" + path;
+                    Debug.Log($"[Assembly] コピー：*{path}");
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// オブジェクトの prefab 内の設計パス。KMX が実行中に作ったオブジェクト（ユニット・回転中心のピボットなど）は設計パスが無いので、
+    /// その下で一番近い設計パスのあるオブジェクト（ユニットならそのモデル）のパスにする。無ければ null
+    /// </summary>
+    private static string DesignPathOf(GameObject obj)
+    {
+        if (obj == null)
+        {
+            return null;
+        }
+        if (GlobalScript.designPaths.TryGetValue(obj, out var path))
+        {
+            return path;
+        }
+        var queue = new Queue<Transform>();
+        queue.Enqueue(obj.transform);
+        while (queue.Count > 0)
+        {
+            var tr = queue.Dequeue();
+            foreach (Transform child in tr)
+            {
+                if (GlobalScript.designPaths.TryGetValue(child.gameObject, out var p))
+                {
+                    return p;
+                }
+                queue.Enqueue(child);
+            }
+        }
+        return null;
     }
 
     /// <summary>
@@ -388,12 +423,24 @@ public class CanvasMenuAssemblyScript : CanvasMenuBaseScript
             }
         }
         viewTexts.Clear();
+        textTargets.Clear();
         // 階層取得
         var texts = selectedObject == null ? new() : CommonFunction.GetScenePath(selectedObject);
         texts.Reverse();
         if (texts.Count > 0)
         {
             texts.RemoveAt(0);
+        }
+        // 階層のオブジェクト（texts と同じ並び：一番上を除いた、上から選んだオブジェクトまで）
+        var chain = new List<GameObject>();
+        for (var tr = (selectedObject == null) ? null : selectedObject.transform; tr != null; tr = tr.parent)
+        {
+            chain.Add(tr.gameObject);
+        }
+        chain.Reverse();
+        if (chain.Count > 0)
+        {
+            chain.RemoveAt(0);
         }
         // 動作ユニット取得
         var fontSize = baseText.fontSize + 5;
@@ -423,6 +470,10 @@ public class CanvasMenuAssemblyScript : CanvasMenuBaseScript
             //            t.fontSharedMaterial.EnableKeyword("GLOW_ON");
             t.name = string.Join('\\', names);
             viewTexts.Add(t);
+            if ((names.Count > 0) && (names.Count <= chain.Count))
+            {
+                textTargets[t] = chain[names.Count - 1];
+            }
             LayoutRebuilder.ForceRebuildLayoutImmediate(rt);
             index++;
             isWork = true;
@@ -469,6 +520,10 @@ public class CanvasMenuAssemblyScript : CanvasMenuBaseScript
                 //            t.fontSharedMaterial.EnableKeyword("GLOW_ON");
                 t.name = string.Join('\\', names);
                 viewTexts.Add(t);
+                if (i < chain.Count)
+                {
+                    textTargets[t] = chain[i];
+                }
                 if (isUnitLine)
                 {
                     lastUnitView = viewTexts.Count - 1;
