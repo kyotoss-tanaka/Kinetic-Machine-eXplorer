@@ -140,29 +140,27 @@ public partial class CardboardBoxScript
             int state;
             if ((p.pushIn > 0.01f) && (p.pushOut < -0.01f))
             {
-                // 両側から食い込んでいる（挟まれている）：閉じる側を優先して内側へ押す
-                // （折る機械とガイド・保持が同時に当たった時、ガイド・保持が「内から」に見えて止まり、折れ切らなかった。
-                //   機械で挟んでフラップを開いたまま止める所は無いので、折る側を通す）
-                next = theta + p.pushIn;
-                state = 5;
+                // 両側から食い込んでいる（挟まれている）：動かさない
+                // （真ん中へ寄せると、深く食い込んだ側へ毎ステップ少しずつずれて開いていった）
+                next = theta;
+                state = 4;
             }
             else
             {
                 var inward = p.pushIn > 0.01f;
                 next = theta + (inward ? p.pushIn : p.pushOut);
-                // 逃がした先で反対側の部品に食い込むなら挟まれている
+                // 逃がした先で反対側の部品に食い込むなら挟まれている（行ったり来たりしないよう、両方の真ん中に置く）
                 var q = FlapPush(k, g, Mathf.Clamp(next, FlapOpenLimit, g.limit), false);
                 if (inward && (q.pushOut < -0.01f))
                 {
-                    // 内側へ押した先で内の物に当たる：閉じる側を優先してそのまま押す
+                    next = Mathf.Max(theta, next + q.pushOut * 0.5f);
                     p.byOut = q.byOut;
                     p.hitOut = q.hitOut;
-                    state = 5;
+                    state = 4;
                 }
                 else if (!inward && (q.pushIn > 0.01f))
                 {
-                    // 外側へ押した先で外の物に当たる：開かない（閉じる側を優先）
-                    next = theta;
+                    next = Mathf.Min(theta, next + q.pushIn * 0.5f);
                     p.byIn = q.byIn;
                     p.hitIn = q.hitIn;
                     state = 4;
@@ -173,10 +171,6 @@ public partial class CardboardBoxScript
                 }
             }
             next = Mathf.Clamp(next, FlapOpenLimit, g.limit);
-            if ((state == 5) && (next >= g.limit - FlapDoneTolerance))
-            {
-                state = 2;
-            }
             FlapDebugFlap(k, g, theta, p, next, state);
             // 挟まれている時は少しの差では動かさない（止まっている時に揺れないように）
             var move = Mathf.Abs(next - theta) >= ((state == 4) ? FlapClampDeadband : 0.01f);
@@ -198,10 +192,6 @@ public partial class CardboardBoxScript
                 if (state == 4)
                 {
                     Debug.Log($"[CardboardBox] {name} の {PanelNames[k / 2]} {side}フラップが {p.byIn}（外から）と {p.byOut}（内から）に挟まれました（{theta:0}° → {next:0}°。外から：折り目から {p.hitIn.rNear * Scale * 1000f:0}〜{p.hitIn.rFar * Scale * 1000f:0} mm、内から：折り目から {p.hitOut.rNear * Scale * 1000f:0}〜{p.hitOut.rFar * Scale * 1000f:0} mm）");
-                }
-                else if (state == 5)
-                {
-                    Debug.Log($"[CardboardBox] {name} の {PanelNames[k / 2]} {side}フラップが {p.byIn}（外から）と {p.byOut}（内から）に挟まれ、閉じる側を優先して押しました（{theta:0}° → {next:0}°。外から：折り目から {p.hitIn.rNear * Scale * 1000f:0}〜{p.hitIn.rFar * Scale * 1000f:0} mm、内から：折り目から {p.hitOut.rNear * Scale * 1000f:0}〜{p.hitOut.rFar * Scale * 1000f:0} mm）");
                 }
                 else
                 {
@@ -1319,7 +1309,6 @@ public partial class CardboardBoxScript
         2 => "折り終わり",
         3 => "外側へ押す",
         4 => "挟まれた",
-        5 => "挟まれた・閉じる側を優先",
         _ => "",
     };
 
