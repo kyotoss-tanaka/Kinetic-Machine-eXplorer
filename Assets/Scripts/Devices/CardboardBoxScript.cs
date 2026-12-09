@@ -9,7 +9,7 @@ using UnityEngine;
 ///   φ＝L1 と W1 の間の角。0°＝畳んだ状態 W2L1 | W1L2（｜＝平らに折れた折り目。W1 が L1 に折り重なる）、
 ///   90°＝四角い筒、180°＝反対に畳んだ状態 W1L1 | W2L2。畳み方は生成した時の φ が違うだけ。
 ///   箱の枠（frame）の原点は L1 と W1 の間の折り目・胴の底。x＝L1 の向き、y＝高さ、z＝筒の断面のもう 1 つの向き。
-///   寸法は内寸、厚みは外側に付ける。フラップは各面の上下に付く（今は伸ばしたまま）。
+///   寸法は内寸、厚みは外側に付ける。フラップは各面の上下に付き、機械の部品に押されると内側へ折れる（CardboardBoxFlaps.cs）。
 ///   プレハブに置かれた CAD モデルがあれば、その外形に中心を合わせて置く（向きは外形の長さの順。L と W の境目の位置は畳み方で決まる）。
 ///
 /// 吸盤：タグが ON の間、吸盤の形が胴の面に触れたら（許容以内）その面を掴む。どの面かは決めない（当たった面）。
@@ -17,7 +17,7 @@ using UnityEngine;
 ///   2 つ目からの吸盤＝開く。掴んだ点が吸盤に一番近くなる φ にする（どちらの吸盤が動いても同じ）。
 ///   全部離したら、その形のまま物理（重力）に戻す。
 /// </summary>
-public class CardboardBoxScript : MonoBehaviour
+public partial class CardboardBoxScript : MonoBehaviour
 {
     /// <summary>面の数（胴）</summary>
     public const int PanelCount = 4;
@@ -85,6 +85,7 @@ public class CardboardBoxScript : MonoBehaviour
     private void OnDisable()
     {
         Instances.Remove(this);
+        CloseFlapTrace();
     }
 
     #region 形を作る
@@ -122,6 +123,7 @@ public class CardboardBoxScript : MonoBehaviour
         box.margin = (spec.margin > 0 ? spec.margin : 5f) / 1000f;
         // 畳み方：0＝W2L1 | W1L2（φ＝0°）、1＝W1L1 | W2L2（φ＝180°）。どちらも 90° が四角い筒
         box.initialOpen = (spec.fold == 1) ? MaxOpen : 0f;
+        box.flapUnits = (spec.flapUnits != null) ? new List<string>(spec.flapUnits) : new List<string>();
         box.open = box.initialOpen;
 
         var material = CardboardMaterial();
@@ -612,13 +614,25 @@ public class CardboardBoxScript : MonoBehaviour
             rigi.isKinematic = false;
         }
         ApplyOpen(initialOpen);
+        ResetFlaps();
     }
 
     private void FixedUpdate()
     {
         Follow();
         WaitDrop();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
+        FoldFlaps();
+        var ms = (System.Diagnostics.Stopwatch.GetTimestamp() - started) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        if ((ms > 5.0) && (Time.realtimeSinceStartup - slowFlapLogAt > 2f))
+        {
+            // 重い時だけ（2 秒に 1 回まで）。どれだけ掛かったか・近くの部品の数
+            slowFlapLogAt = Time.realtimeSinceStartup;
+            Debug.Log($"[CardboardBox] {name} のフラップの判定に {ms:0.0} ms 掛かりました（近くの部品 {flapCandidates.Count} 個：{FlapCandidateNames()}）");
+        }
     }
+
+    private float slowFlapLogAt = float.NegativeInfinity;
 
     /// <summary>離してから物理へ戻すまで待つ物理ステップ数</summary>
     private const int DropWaitSteps = 3;

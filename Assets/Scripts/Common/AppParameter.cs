@@ -1366,6 +1366,10 @@ namespace Parameters
         /// 1＝W1L1 | W2L2（開き角 180°）
         /// </summary>
         public int fold { get; set; }
+        /// <summary>
+        /// フラップを折るユニット（ユニット名）。このユニットの部品がフラップに当たったら折る。空＝折らない
+        /// </summary>
+        public List<string> flapUnits { get; set; } = new();
     }
 
     [Serializable]
