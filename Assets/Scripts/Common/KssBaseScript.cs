@@ -459,8 +459,21 @@ public class KssBaseScript : BaseBehaviour
     /// </summary>
     protected static bool TryParseBitTag(ref string tag, out int bitNo)
     {
+        if (!ParseBitNo(tag, out bitNo, out int colon))
+        {
+            return false;
+        }
+        tag = tag.Substring(0, colon);
+        return true;
+    }
+
+    /// <summary>
+    /// "name:bit" のビット番号だけを読む（文字列を作らない）。colon は ':' の位置
+    /// </summary>
+    protected static bool ParseBitNo(string tag, out int bitNo, out int colon)
+    {
         bitNo = 0;
-        int colon = tag.LastIndexOf(':');
+        colon = (tag == null) ? -1 : tag.LastIndexOf(':');
         if (colon < 0 || colon >= tag.Length - 1)
         {
             return false;
@@ -476,13 +489,13 @@ public class KssBaseScript : BaseBehaviour
             n = n * 10 + (c - '0');
         }
         bitNo = n;
-        tag = tag.Substring(0, colon);
         return true;
     }
 
     protected int GetTagValue(string dbName, string mechId, string tag, ref TagInfo tagInfo, int index = -1)
     {
-        bool hasBit = TryParseBitTag(ref tag, out int bitNo);
+        // タグ情報を覚えている時（毎フレームの普通の場合）は、基底名の文字列を作らない
+        bool hasBit = ParseBitNo(tag, out int bitNo, out int colon);
         if (tagInfo != null)
         {
             if (tagInfo.IsDestroyed())
@@ -500,6 +513,10 @@ public class KssBaseScript : BaseBehaviour
                     return tagInfo.isFloat ? (int)(tagInfo.fValue * 1000000f) : tagInfo.Value;
                 }
             }
+        }
+        if (hasBit)
+        {
+            tag = tag.Substring(0, colon);
         }
         int value = 0;
         if ((dbName == null) || (tag == ""))
@@ -604,7 +621,7 @@ public class KssBaseScript : BaseBehaviour
 
     protected void SetTagValue(string dbName, string mechId, string tag, ref TagInfo tagInfo, int value, int index = -1)
     {
-        bool hasBit = TryParseBitTag(ref tag, out int bitNo);
+        bool hasBit = ParseBitNo(tag, out int bitNo, out int colon);
         if (tagInfo != null)
         {
             if (hasBit)
@@ -616,6 +633,10 @@ public class KssBaseScript : BaseBehaviour
                 tagInfo.Value = value;
             }
             return;
+        }
+        if (hasBit)
+        {
+            tag = tag.Substring(0, colon);
         }
         if (tag == "")
         {

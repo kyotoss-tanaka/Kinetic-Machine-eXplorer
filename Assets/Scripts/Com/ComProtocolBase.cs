@@ -174,8 +174,24 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     /// </summary>
     private static string BaseTag(string tag)
     {
-        var match = Regex.Match(tag ?? "", @"^(.*?):(\d+)$");
-        return match.Success ? match.Groups[1].Value : (tag ?? "");
+        // 正規表現を使わない（^(.*?):(\d+)$ と同じ）。ビット指定が無ければそのまま返し、文字列を作らない
+        if (string.IsNullOrEmpty(tag))
+        {
+            return "";
+        }
+        int colon = tag.LastIndexOf(':');
+        if ((colon < 0) || (colon >= tag.Length - 1))
+        {
+            return tag;
+        }
+        for (int i = colon + 1; i < tag.Length; i++)
+        {
+            if ((tag[i] < '0') || (tag[i] > '9'))
+            {
+                return tag;
+            }
+        }
+        return tag.Substring(0, colon);
     }
 
     /// <summary>
@@ -410,6 +426,21 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     /// データ交換の作成の結果を出したか
     /// </summary>
     private bool exBuildLogged;
+
+    /// <summary>
+    /// データ交換を作り終えたか（つながる物が 0 件でも、毎フレーム作り直さないように）
+    /// </summary>
+    private bool exBuilt;
+
+    /// <summary>
+    /// タグが見つからず作り直しを待っている時の、次に作り直す時刻（実時間）
+    /// </summary>
+    private float exRetryAt;
+
+    /// <summary>
+    /// タグが見つからず作り直した回数
+    /// </summary>
+    private int exTries;
 
     /// <summary>
     /// 機番ごとの登録の様子をログに出す（1 つの接続先を何個かの機番で使う時の確認用）
@@ -968,9 +999,11 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     /// </summary>
     protected override void DataExchangeProcess()
     {
-        if ((dataExchange.datas.Count > 0) && dataExchanges.Count == 0)
+        if ((dataExchange.datas.Count > 0) && (dataExchanges.Count == 0) && !exBuilt && (Time.realtimeSinceStartup >= exRetryAt))
         {
-            // 初回データ作成
+            // 初回データ作成。つながる物が 0 件の時、前は毎フレーム作り直していて重かった。
+            // タグが見つからない物があれば 2 秒おきに（30 回まで）作り直し、そうでなければ作り終える
+            initDatas.Clear();
             var skipped = 0;
             foreach (var data in dataExchange.datas)
             {
@@ -1058,6 +1091,8 @@ public class ComProtocolBase : ComBaseScript, ITagCom
                 Debug.Log($"[DataExchange] {GetType().Name} {Server}:{Port} つながった {(made == "" ? "なし" : made)}" +
                     (exMissing.Count > 0 ? $" / タグが見つからない {exMissing.Count} 件: {string.Join(", ", exMissing.Take(20))}{(exMissing.Count > 20 ? " ほか" : "")}" : ""));
             }
+            exBuilt = (dataExchanges.Count > 0) || (exMissing.Count == 0) || (++exTries >= 30);
+            exRetryAt = Time.realtimeSinceStartup + 2f;
             exMissing.Clear();
         }
         if (isFirst)
@@ -2121,6 +2156,9 @@ public class ComProtocolBase : ComBaseScript, ITagCom
         hsRegMechTag.Clear();
         sharedTagCount = 0;
         exBuildLogged = false;
+        exBuilt = false;
+        exRetryAt = 0f;
+        exTries = 0;
 
         // 前に覚えさせたエミュレータのタグを消す（受信タグソート処理で CC-Link のタグを覚え直すので、その前に）
         ForgetEmulatorTags();
