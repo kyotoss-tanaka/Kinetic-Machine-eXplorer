@@ -60,6 +60,7 @@ public static class StrokeEstimator
         cache.Clear();
         guideCache.Clear();
         meshCache.Clear();
+        pathIndex = null;
         var list = new List<(string path, DriveCatalog.Kind kind, string code)>();
         var glist = new List<(string path, GuideKind kind, string code)>();
         foreach (var kv in dict)
@@ -142,13 +143,17 @@ public static class StrokeEstimator
             return cached;
         }
         var set = new HashSet<MeshFilter>();
-        foreach (var kv in GlobalScript.designPaths)
+        // CAD のパスを並べた索引から、partPath で始まる所だけを見る（前は部品ごとに全パスを見ていて、LM ガイドが多いと十数秒掛かった）
+        var index = PathIndex();
+        var i0 = LowerBound(index, partPath);
+        for (var i = i0; (i < index.Count) && index[i].path.StartsWith(partPath, StringComparison.Ordinal); i++)
         {
-            if ((kv.Key == null) || !Under(kv.Value.Replace('\\', '/'), partPath))
+            var (p, go) = index[i];
+            if ((go == null) || !Under(p, partPath))
             {
                 continue;
             }
-            foreach (var mf in kv.Key.GetComponentsInChildren<MeshFilter>(true))
+            foreach (var mf in go.GetComponentsInChildren<MeshFilter>(true))
             {
                 if (mf.sharedMesh != null)
                 {
@@ -159,6 +164,47 @@ public static class StrokeEstimator
         var list = set.ToList();
         meshCache[partPath] = list;
         return list;
+    }
+
+    /// <summary>CAD のパス（'/' 区切り）と節の、パスの順（Ordinal）に並べた索引。Build で作り直す</summary>
+    private static List<(string path, GameObject go)> pathIndex;
+
+    private static List<(string path, GameObject go)> PathIndex()
+    {
+        if (pathIndex != null)
+        {
+            return pathIndex;
+        }
+        var list = new List<(string path, GameObject go)>(GlobalScript.designPaths.Count);
+        foreach (var kv in GlobalScript.designPaths)
+        {
+            if ((kv.Key != null) && (kv.Value != null))
+            {
+                list.Add((kv.Value.Replace('\\', '/'), kv.Key));
+            }
+        }
+        list.Sort((a, b) => string.CompareOrdinal(a.path, b.path));
+        pathIndex = list;
+        return list;
+    }
+
+    /// <summary>並べた索引で、key 以上の最初の位置</summary>
+    private static int LowerBound(List<(string path, GameObject go)> list, string key)
+    {
+        int lo = 0, hi = list.Count;
+        while (lo < hi)
+        {
+            var mid = (lo + hi) >> 1;
+            if (string.CompareOrdinal(list[mid].path, key) < 0)
+            {
+                lo = mid + 1;
+            }
+            else
+            {
+                hi = mid;
+            }
+        }
+        return lo;
     }
 
     /// <summary>メッシュの箱の角を、基準の座標（parent のローカル）で向き u・v・w に投影した範囲</summary>

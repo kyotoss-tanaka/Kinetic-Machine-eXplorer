@@ -173,6 +173,12 @@ namespace KMX.Interference
             }
             stats.RangeGroups = groups.Count;
             stats.RangeReused = groups.Count - toScan.Count;
+            if (cacheOnly && (toScan.Count > 0))
+            {
+                // 起動時に前の結果だけで出す時：動作範囲で前の結果に無い組がある
+                cacheMiss = $"動作範囲 {toScan.Count} 組";
+                yield break;
+            }
 
             var need = new HashSet<Link>(toScan.SelectMany(g => new[] { g.Key.Item1, g.Key.Item2 }));
             var samples = new Dictionary<Link, LinkSamples>();

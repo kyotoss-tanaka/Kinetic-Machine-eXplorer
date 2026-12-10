@@ -18,7 +18,7 @@ namespace KMX.Interference
         public float Radius;
         /// <summary>頂点を包む箱の 8 隅（リンクの座標。動く範囲を取るのに使う）</summary>
         public Vector3[] Corners;
-        /// <summary>形の中身（凸包の頂点）から作った番号。前の計算の結果を使い回す時の鍵（同じ形なら作り方が違っても同じ）</summary>
+        /// <summary>形の番号（形を探す鍵と何個目かから作る。起動し直しても同じ形なら同じ）。前の計算の結果を使い回す時の鍵</summary>
         public ulong Hash;
 
         /// <summary>形は同じで、部品と名前だけ違う物（前に作った形を使い回す時）</summary>
@@ -225,7 +225,7 @@ namespace KMX.Interference
                 // 前に作った形（メッシュの中身・行列・分け方の設定が同じ物）
                 var key = Hasher.New();
                 key.Add(it.Data.Hash);
-                key.Add(it.M, 1e-6f);
+                key.Add(it.M, 1e-5f);   // 10 µm（今の姿勢で測るので、1 µm だと浮動小数の誤差で起動ごとに変わった）
                 key.Add(Math.Max(1, MaxPieces));
                 key.Add(SplitGain);
                 key.Add(Quant(minPieceMesh));
@@ -264,6 +264,12 @@ namespace KMX.Interference
                         var shape = MakeShape(pc, it.M);
                         if (shape != null)
                         {
+                            // 形の番号は、形を探す鍵（メッシュの中身・10 µm に丸めた行列・設定）と何個目かから作る。
+                            // 凸包の頂点から作ると、今の姿勢で測る行列の誤差で起動ごとに変わり、動く範囲などの前の結果が使えなかった
+                            var sh = Hasher.New();
+                            sh.Add(key.Value);
+                            sh.Add(made.Count);
+                            shape.Hash = sh.Value;
                             made.Add(shape);
                         }
                     }

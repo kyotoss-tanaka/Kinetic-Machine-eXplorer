@@ -279,8 +279,8 @@ namespace KMX.Interference
                     h.Add(l.Unit);
                     h.Add(l.Name);
 
-                    h.Add(l.Body.localToWorldMatrix, 1e-6f);
-                    h.Add(l.Body.lossyScale, 1e-6f);
+                    h.Add(l.Body.localToWorldMatrix, 1e-5f);   // 10 µm（姿勢を当てて戻す誤差で番号が変わらないように）
+                    h.Add(l.Body.lossyScale, 1e-5f);
                     foreach (var dh in deps.Select(d => d.Hash).OrderBy(x => x))
                     {
                         h.Add(dh);
@@ -288,10 +288,86 @@ namespace KMX.Interference
                     l.Sig = h.Value;
                     linkDeps[l] = deps;
                 }
+                // 時刻 0 の姿勢のまま記録する
+                LogSigChanges();
             }
             finally
             {
                 RestoreAll();
+            }
+        }
+
+        /// <summary>
+        /// 動きの番号の中身をファイル（persistentDataPath/InterferenceSigs.txt）に書き、前の回と違う所をログに出す
+        /// （前の結果が使い回せない時に、どの軸・リンクの何が変わったかを見るため）
+        /// </summary>
+        private void LogSigChanges()
+        {
+            try
+            {
+                string Label(Driver d) => (d as ValueAxis)?.Name ?? d.GetType().Name;
+                ulong PosHash(Vector3[] a)
+                {
+                    var h = Hasher.New();
+                    h.Add(a);
+                    return h.Value;
+                }
+                var now = new Dictionary<string, string>();
+                foreach (var d in drivers)
+                {
+                    var detail = $"hash={d.Hash:X16}";
+                    if (d is ValueAxis va)
+                    {
+                        detail += $" min={va.Min:R} max={va.Max:R}";
+                    }
+                    if (d is AxisDriver ad)
+                    {
+                        detail += $" pos={PosHash(ad.Pos):X16}";
+                    }
+                    if (d is ExMechDriver ed)
+                    {
+                        detail += $" pos={PosHash(ed.Pos):X16}";
+                    }
+                    now[$"D {Label(d)}"] = detail;
+                }
+                foreach (var l in links)
+                {
+                    var m = l.Body.localToWorldMatrix;
+                    var h = Hasher.New();
+                    h.Add(m, 1e-5f);
+                    now[$"L {l.Unit}/{l.Name}"] = $"sig={l.Sig:X16} mat={h.Value:X16} t=({m.m03:R},{m.m13:R},{m.m23:R})";
+                }
+                var file = Path.Combine(Application.persistentDataPath, "InterferenceSigs.txt");
+                if (File.Exists(file))
+                {
+                    var before = new Dictionary<string, string>();
+                    foreach (var line in File.ReadAllLines(file))
+                    {
+                        var tab = line.IndexOf('\t');
+                        if (tab > 0)
+                        {
+                            before[line.Substring(0, tab)] = line.Substring(tab + 1);
+                        }
+                    }
+                    var diffs = now.Where(kv => before.TryGetValue(kv.Key, out var b) && (b != kv.Value))
+                        .Select(kv => $"{kv.Key}：前 {before[kv.Key]} → 今 {kv.Value}").ToList();
+                    var added = now.Keys.Count(k => !before.ContainsKey(k));
+                    var dChanged = diffs.Count(s => s.StartsWith("D "));
+                    if ((diffs.Count > 0) || (added > 0))
+                    {
+                        Debug.Log($"{Tag} 動きの番号が前の回と違う所：軸 {dChanged} 個・リンク {diffs.Count - dChanged} 個・新しい物 {added} 個\n" +
+                            string.Join("\n", diffs.OrderBy(s => s.StartsWith("L ")).Take(30)));
+                    }
+                    else
+                    {
+                        Debug.Log($"{Tag} 動きの番号は前の回と同じです");
+                    }
+                }
+                File.WriteAllLines(file, now.Select(kv => $"{kv.Key}\t{kv.Value}"));
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning($"{Tag} 動きの番号の記録に失敗：{e.Message}");
             }
         }
 

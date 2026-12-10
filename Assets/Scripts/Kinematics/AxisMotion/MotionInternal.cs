@@ -1844,12 +1844,26 @@ public class MotionInternal : AxisMotionBase
         prvPos = nowPos;
     }
 
+    /// <summary>動かせないチャックの子ユニットを知らせたか（1 回だけ出す）</summary>
+    private bool chuckChildWarned;
+
+    private void WarnChuckChild(ChuckUnit child)
+    {
+        if (chuckChildWarned)
+        {
+            return;
+        }
+        chuckChildWarned = true;
+        var why = (child?.setting == null) ? "ユニットが見つかりません" : "動作部（moveObject）がありません";
+        UnityEngine.Debug.LogWarning($"チャックの子ユニット {child?.name} を動かせないので飛ばします（{why}）。親：{name}");
+    }
+
     /// <summary>
     /// チャックの子ユニットを動かす
     /// </summary>
     private void ApplyChuckChildren(Vector3 position)
     {
-        if (chuckSetting == null)
+        if (chuckSetting?.children == null)
         {
             return;
         }
@@ -1858,6 +1872,12 @@ public class MotionInternal : AxisMotionBase
             // 回転動作
             foreach (var child in chuckSetting.children)
             {
+                if (child?.setting?.moveObject == null)
+                {
+                    // 子ユニットが見つからない・動作部が無い（ChuckChildUnits と同じく飛ばす）
+                    WarnChuckChild(child);
+                    continue;
+                }
                 child.setting.moveObject.transform.localEulerAngles = (exModeChange ? position : moveObject.transform.localEulerAngles) * child.dir * child.rate + child.offset * moveDir;
             }
         }
@@ -1866,6 +1886,12 @@ public class MotionInternal : AxisMotionBase
             // 直線動作
             foreach (var child in chuckSetting.children)
             {
+                if (child?.setting?.moveObject == null)
+                {
+                    // 子ユニットが見つからない・動作部が無い（ChuckChildUnits と同じく飛ばす）
+                    WarnChuckChild(child);
+                    continue;
+                }
                 child.setting.moveObject.transform.localPosition = (exModeChange ? position : moveObject.transform.localPosition) * child.dir * child.rate + child.offset * moveDir / Thousand;
             }
         }
@@ -1998,7 +2024,7 @@ public class MotionInternal : AxisMotionBase
         }
         // KssBaseScript.GetTagValue の、引き当て済みの時と同じ読み方。
         // TagInfo は ScriptableObject なので、== null（Unity の比較）は使わず参照で比べる
-        bool hasBit = TryParseBitTag(ref tag, out int bitNo);
+        bool hasBit = ParseBitNo(tag, out int bitNo, out int colon);
         if (!ReferenceEquals(tagInfo, null))
         {
             if (hasBit)
@@ -2008,6 +2034,10 @@ public class MotionInternal : AxisMotionBase
             return tagInfo.isFloat ? (int)(tagInfo.fValue * 1000000f) : tagInfo.Value;
         }
         // 数値指定（常に ON 等）
+        if (hasBit)
+        {
+            tag = tag.Substring(0, colon);
+        }
         return int.TryParse(tag, out var value) ? value : 0;
     }
 
@@ -2026,7 +2056,7 @@ public class MotionInternal : AxisMotionBase
         {
             return;
         }
-        if (TryParseBitTag(ref tag, out int bitNo))
+        if (ParseBitNo(tag, out int bitNo, out _))
         {
             SetTagBit(tagInfo, bitNo, value == 1);
         }

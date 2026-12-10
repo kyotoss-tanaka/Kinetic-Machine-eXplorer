@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Parameters;
 using UnityEngine;
@@ -31,8 +32,11 @@ namespace KMX.Interference
         public int maxSweepMs = 600000;
         /// <summary>組の絞り込みと、部品の動く速さを測るために姿勢を取る間隔 [ms]</summary>
         public int prepassStrideMs = 5;
-        /// <summary>1 フレームで計算に使う時間 [ms]（画面を止めないよう、残りは次のフレームに回す）</summary>
-        public float frameBudgetMs = 8f;
+        /// <summary>
+        /// 1 フレームで計算に使う時間 [ms]（画面を止めないよう、残りは次のフレームに回す）。
+        /// 8 ms だと、エディタの 1 フレームの方がずっと長く、姿勢を当てる段階（動く範囲・動作範囲）が待ち時間ばかりになった（12/10。150 秒近く）
+        /// </summary>
+        public float frameBudgetMs = 12f;
         /// <summary>ログに出す区間の数</summary>
         public int logIntervals = 50;
         /// <summary>Gizmo で描く物（0：描かない 1：警告・干渉の部品だけ 2：近づく組の部品 3：全部）</summary>
@@ -183,7 +187,26 @@ namespace KMX.Interference
         public float Margin { get; private set; }
         public bool IsReady { get; private set; }
         public float Progress { get; private set; }
-        public string Status { get; private set; } = "";
+        public string Status
+        {
+            get => status;
+            private set
+            {
+                if (status == value)
+                {
+                    return;
+                }
+                status = value;
+                if (runStartedAt >= 0f)
+                {
+                    // 計算のどの段階で止まっているか分かるように、段階が変わる度に出す（画面には % しか出ないので）
+                    Debug.Log($"{Tag} 計算：{value}（始めてから {Time.realtimeSinceStartup - runStartedAt:0.0} 秒）");
+                }
+            }
+        }
+        private string status = "";
+        /// <summary>計算を始めた時刻（ログ用。計算していない時は −1）</summary>
+        private float runStartedAt = -1f;
         /// <summary>再生中の今の姿勢で、一番すき間の小さい組とその点</summary>
         public Pair LiveWorst { get; private set; }
         public float LiveWorstClearance { get; private set; } = float.PositiveInfinity;
@@ -255,12 +278,17 @@ namespace KMX.Interference
             }
             wasLoading = loading;
             UpdateReadiness();
+            TryLoadPrevious();
             UpdatePreview();
             if (IsReady && GlobalScript.isCollision)
             {
+                var te = System.Diagnostics.Stopwatch.GetTimestamp();
                 EvaluateLive();
+                SlowLog("再生中の距離（EvaluateLive）", DiscoverMs(te), $"組 {livePairs.Count}");
             }
+            var th = System.Diagnostics.Stopwatch.GetTimestamp();
             DrawHulls();
+            SlowLog("凸包の表示（DrawHulls）", DiscoverMs(th), $"部品 {parts.Count}");
         }
 
         /// <summary>結果が変わるたびに増える番号（表を作り直すため）</summary>
@@ -327,6 +355,7 @@ namespace KMX.Interference
             readyMeshes = -1;
             readyReason = "読み込み中です";
             waitLogged = false;
+            previousTried = false;
         }
 
         /// <summary>揃ったかを数え直す（ReadyCheckInterval おき。揃ったら次のロードまでは数えない）</summary>
@@ -431,12 +460,99 @@ namespace KMX.Interference
             Progress = 0f;
         }
 
+        #region 起動時に前の結果を読む
+        /// <summary>前の結果だけで出す計算か（起動時・F5 の後。前の結果に無い所があればやめる）</summary>
+        private bool cacheOnly;
+        /// <summary>前の結果だけで出す計算で、前の結果に無かった物（動作範囲の所で入れる。無ければ null）</summary>
+        private string cacheMiss;
+        /// <summary>このロードで、前の結果を読むのを試したか</summary>
+        private bool previousTried;
+
+        /// <summary>
+        /// 部品が揃ったら、前の結果（InterferenceCache.bin）だけで結果を出す。
+        /// 部品の形・動く範囲・1 周・動作範囲が全部前の結果にあれば、重い計算をせずに結果が出る。
+        /// どこか 1 つでも無ければ（部品やタイムチャートを変えた）、そこでやめて「未計算」にする（重い計算は Calculate の時だけ）
+        /// </summary>
+        private void TryLoadPrevious()
+        {
+            if (previousTried || !sceneReady || (routine != null) || IsReady)
+            {
+                return;
+            }
+            previousTried = true;
+            cachePath ??= Path.Combine(Application.persistentDataPath, "InterferenceCache.bin");
+            if (!File.Exists(cachePath))
+            {
+                return;
+            }
+            Debug.Log($"{Tag} 前の結果を読んでいます（前の結果に無い所があれば、やめて未計算にします）");
+            Stop();
+            ResultVersion++;
+            Setting = InterferenceSetting.Load();
+            cacheOnly = true;
+            runStartedAt = Time.realtimeSinceStartup;
+            routine = StartCoroutine(Guard(Run()));
+        }
+
+        /// <summary>前の結果だけで出す計算で、前の結果に無い所があった：やめて未計算にする</summary>
+        private void CacheOnlyMissed(string what)
+        {
+            Debug.Log($"{Tag} 前の結果と違う所があるので、前の結果は出しませんでした（{what}）。Calculate で計算してください");
+            cacheOnly = false;
+            runStartedAt = -1f;
+            routine = null;
+            Progress = 0f;
+            IsReady = false;
+            ClearResults();
+            Status = "未計算";
+        }
+        #endregion
+
         private void Restart()
         {
             Stop();
             ResultVersion++;
             Setting = InterferenceSetting.Load();
-            routine = StartCoroutine(Run());
+            cacheOnly = false;
+            runStartedAt = Time.realtimeSinceStartup;
+            routine = StartCoroutine(Guard(Run()));
+        }
+
+        /// <summary>
+        /// 計算のコルーチンを回し、途中で例外が出たら止める。
+        /// （そのままだと例外でコルーチンが止まっても routine が残り、「Calculating 0%」のまま進まなかった。
+        ///   姿勢は Run の finally で戻る）
+        /// </summary>
+        private IEnumerator Guard(IEnumerator run)
+        {
+            while (true)
+            {
+                object current;
+                try
+                {
+                    if (!run.MoveNext())
+                    {
+                        yield break;
+                    }
+                    current = run.Current;
+                }
+                catch (Exception e)
+                {
+                    Debug.LogException(e);
+                    Status = "計算で例外";
+                    Debug.LogWarning($"{Tag} 計算の途中で例外が出たので止めました（{e.GetType().Name}：{e.Message}）。Calculate でやり直せます");
+                    if (currentSweep != null)
+                    {
+                        currentSweep.Cancel = true;
+                        currentSweep = null;
+                    }
+                    Progress = 0f;
+                    runStartedAt = -1f;
+                    routine = null;
+                    yield break;
+                }
+                yield return current;
+            }
         }
 
         #region 動かし方（1 ms ごとの姿勢を当てる）
@@ -473,6 +589,8 @@ namespace KMX.Interference
             /// <summary>表に出す値（直動は mm、回転は °）</summary>
             public float Display(float v) => Rotary ? v : v * 1000f;
             public string Unit => Rotary ? "°" : "mm";
+            /// <summary>範囲を番号にする時の刻み（推定した範囲は測った姿勢で少しずつ変わるので、直動 10 µm・回転 0.001° に丸める）</summary>
+            protected float RangeQ => Rotary ? 1e-3f : 1e-5f;
 
             /// <summary>可動範囲（KMXTool で入れた機械の端）を使っているか</summary>
             public bool StrokeRange;
@@ -553,8 +671,8 @@ namespace KMX.Interference
                 h.Add(Rotary);
                 h.Add(Pos);
                 // 可動範囲（動作範囲の計算に使う）
-                h.Add(Min);
-                h.Add(Max);
+                h.Add(Min, RangeQ);
+                h.Add(Max, RangeQ);
                 Hash = h.Value;
             }
 
@@ -791,8 +909,8 @@ namespace KMX.Interference
                 h.Add(Rotary);
                 h.Add(ModeChange);
                 h.Add(Pos);
-                h.Add(Min);
-                h.Add(Max);
+                h.Add(Min, RangeQ);
+                h.Add(Max, RangeQ);
                 Hash = h.Value;
             }
 
@@ -1065,6 +1183,22 @@ namespace KMX.Interference
             links.Add(new Link { Unit = unit, Name = name, Body = body });
         }
 
+        #region 部品と動かし方を調べる時間（重い時に見る）
+        private double discoverBuild, discoverInit;
+        private long discoverStart;
+        private readonly List<(string name, double build, double init)> discoverSlow = new();
+
+        private static double DiscoverMs(long from) => (System.Diagnostics.Stopwatch.GetTimestamp() - from) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+
+        /// <summary>部品と動かし方を調べた時間の内訳（1 ms 刻みの動きを作る・ストロークを調べる。時間の掛かった軸の上位）</summary>
+        private void LogDiscover()
+        {
+            var total = DiscoverMs(discoverStart);
+            var top = string.Join("、", discoverSlow.OrderByDescending(d => d.build + d.init).Take(8).Select(d => $"{d.name}（動き {d.build / 1000.0:0.0} 秒・ストローク {d.init / 1000.0:0.0} 秒）"));
+            Debug.Log($"{Tag} 部品と動かし方を調べた時間 {total / 1000.0:0.0} 秒：1 ms 刻みの動きを作る {discoverBuild / 1000.0:0.0} 秒・ストロークを調べる {discoverInit / 1000.0:0.0} 秒（軸 {discoverSlow.Count} 個）。時間の掛かった軸：{top}");
+        }
+        #endregion
+
         /// <summary>動かし方とリンクを集める</summary>
         private void Discover()
         {
@@ -1083,6 +1217,10 @@ namespace KMX.Interference
             shared.Clear();
 
             var units = (GlobalScript.unitSettings ?? new List<UnitSetting>()).Where(d => (d != null) && (d.moveObject != null)).ToList();
+            discoverBuild = 0;
+            discoverInit = 0;
+            discoverSlow.Clear();
+            discoverStart = System.Diagnostics.Stopwatch.GetTimestamp();
             string Key(UnitSetting us) => $"{us.mechId}/{us.name}";
 
             // ロボットの時間割の軸（見た目は動かさず、ロボットの目標に使う）
@@ -1195,13 +1333,20 @@ namespace KMX.Interference
                     skipped.Add($"{Key(us)}：ユニットのサイクルもマスターサイクルも 0");
                     continue;
                 }
-                if (!motion.TryBuildCycle(out var pos, out var cyc) || (cyc <= 0))
+                var tb0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                var built = motion.TryBuildCycle(out var pos, out var cyc);
+                discoverBuild += DiscoverMs(tb0);
+                if (!built || (cyc <= 0))
                 {
                     skipped.Add($"{Key(us)}：1 ms 刻みの動きを作れない（回り続ける軸・バケット・拡張機構のモード変更など）");
                     continue;
                 }
                 var d = new AxisDriver { Name = us.name, Motion = motion, Pos = pos, Cycle = cyc, Pose = !robotAxes.Contains(motion) };
+                var ti0 = System.Diagnostics.Stopwatch.GetTimestamp();
                 d.Init();
+                var initMs = DiscoverMs(ti0);
+                discoverInit += initMs;
+                discoverSlow.Add((us.name, DiscoverMs(tb0) - initMs, initMs));
                 if (d.Pose)
                 {
                     d.Moves.Add(us.moveObject.transform);
@@ -1437,7 +1582,9 @@ namespace KMX.Interference
             generation++;
             PartShapeBuilder.PurgeMeshes();
 
+            Status = "部品と動かし方を調べています";
             Discover();
+            LogDiscover();
             Margin = Setting.marginMm / 1000f;
             var rec = RecordMargin(Margin);
             var budget = Math.Max(1f, Setting.frameBudgetMs);
@@ -1456,6 +1603,7 @@ namespace KMX.Interference
             CycleMs = Math.Min(FullCycleMs, Math.Max(1, Setting.maxSweepMs));
             var cycles = string.Join("・", drivers.Select(d => d.Cycle).Distinct().OrderBy(c => c).Select(c => $"{c}"));
             // リンクの動きの番号（変わったリンクの組だけ計算し直す）
+            Status = "動きの番号を作っています";
             ComputeLinkSigs();
 
             // 部品の形（メッシュを読むのはメインスレッド、凹んだ部品を分けて凸包を作るのは別スレッド）
@@ -1557,6 +1705,11 @@ namespace KMX.Interference
                 {
                     prepLinks.Add(l);
                 }
+            }
+            if (cacheOnly && (prepLinks.Count > 0))
+            {
+                CacheOnlyMissed($"動く範囲 {prepLinks.Count} リンク");
+                yield break;
             }
             stats.PrepLinks = links.Count(l => (l != frame) && (l.Parts.Count > 0));
             stats.PrepMeasured = prepLinks.Count;
@@ -1781,6 +1934,11 @@ namespace KMX.Interference
                 }
             }
             stats.PairsReused = n - todo.Count;
+            if (cacheOnly && (todo.Count > 0))
+            {
+                CacheOnlyMissed($"1 周 {todo.Count} 組");
+                yield break;
+            }
             if (todo.Count > 0)
             {
                 var subPairs = todo.Select(k => pairs[k]).ToList();
@@ -1897,10 +2055,16 @@ namespace KMX.Interference
 
             // 5) 動作範囲（ストロークの端から端まで）で当たる可能性のある組と、当たる範囲（PLC のインターロック・カムポジ用）
             Status = "動作範囲で当たる可能性を調べています";
+            cacheMiss = null;
             var ranges = RunRanges(budget, stats);
             while (ranges.MoveNext())
             {
                 yield return ranges.Current;
+            }
+            if (cacheMiss != null)
+            {
+                CacheOnlyMissed(cacheMiss);
+                yield break;
             }
 
             // 再生中に調べる組（1 周の中で、余裕代の 3 倍より近づく組）
@@ -1915,11 +2079,21 @@ namespace KMX.Interference
             IsReady = true;
             ResultVersion++;
             Status = "完了";
+            runStartedAt = -1f;
             stats.TotalMs = total.ElapsedMilliseconds;
             Log(stats, AlwaysByLink(always));
             routine = null;
             // 次の計算・次の起動で使えるよう、結果をファイルに書く（別スレッド）
-            SaveCacheAsync();
+            if (cacheOnly)
+            {
+                // 前の結果だけで出した：書き直す物は無い
+                Debug.Log($"{Tag} 前の結果を読みました（Calculate を押さなくても結果を出しています。部品やタイムチャートを変えた時は Calculate で計算し直してください）");
+                cacheOnly = false;
+            }
+            else
+            {
+                SaveCacheAsync();
+            }
         }
 
         /// <summary>部品の組の区間を、リンクの組・種類ごとに、時間が重なる物どうしつなぐ</summary>
@@ -2008,7 +2182,32 @@ namespace KMX.Interference
             }
         }
 
+        /// <summary>重い処理の時間を、5 ms を超えた時だけ出す（同じ物は 2 秒に 1 回まで）</summary>
+        private readonly Dictionary<string, float> slowLogAt = new();
+
+        private void SlowLog(string what, double ms, string detail)
+        {
+            if (ms <= 5.0)
+            {
+                return;
+            }
+            var now = Time.realtimeSinceStartup;
+            if (slowLogAt.TryGetValue(what, out var at) && (now - at < 2f))
+            {
+                return;
+            }
+            slowLogAt[what] = now;
+            Debug.Log($"{Tag} {what} に {ms:0.0} ms 掛かりました（{detail}）");
+        }
+
         private void OnDrawGizmos()
+        {
+            var tg = System.Diagnostics.Stopwatch.GetTimestamp();
+            DrawGizmoHulls();
+            SlowLog("Gizmos（OnDrawGizmos）", DiscoverMs(tg), $"部品 {parts.Count}");
+        }
+
+        private void DrawGizmoHulls()
         {
             var mode = Setting.gizmoMode;
             if ((mode <= 0) || !IsReady)
@@ -2061,38 +2260,19 @@ namespace KMX.Interference
             }
             if (lineMaterials == null)
             {
-                var sh = Shader.Find("Hidden/Internal-Colored") ?? Shader.Find("Sprites/Default");
-                if (sh == null)
-                {
-                    return;
-                }
-                lineMaterials = new[] { HullBlue, HullOrange, HullRed }.Select(c =>
-                {
-                    var m = new Material(sh) { hideFlags = HideFlags.HideAndDontSave, color = c };
-                    m.SetInt("_ZTest", (int)UnityEngine.Rendering.CompareFunction.Always);
-                    m.SetInt("_ZWrite", 0);
-                    m.SetInt("_Cull", 0);
-                    m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-                    m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-                    m.renderQueue = 4000;
-                    return m;
-                }).ToArray();
+                // 線：部品に隠れても見えるよう、奥行きを見ずに一番手前に描く
+                lineMaterials = new[] { HullBlue, HullOrange, HullRed }
+                    .Select(c => HullMaterial(c, UnityEngine.Rendering.CompareFunction.Always, UnityEngine.Rendering.CullMode.Off, 4000)).ToArray();
             }
             if (fillMaterials == null)
             {
-                // 塗り：部品の奥行きに合わせて描く（部品に隠れる所は描かない）。凸包と部品の平らな面が重なってちらつかないよう少し手前に寄せる
-                fillMaterials = new[] { FillBlue, FillOrange, FillRed }.Select(c =>
-                {
-                    var m = new Material(lineMaterials[0].shader) { hideFlags = HideFlags.HideAndDontSave, color = c };
-                    m.SetInt("_ZTest", (int)UnityEngine.Rendering.CompareFunction.LessEqual);
-                    m.SetInt("_ZWrite", 0);
-                    m.SetInt("_Cull", (int)UnityEngine.Rendering.CullMode.Back);
-                    m.SetFloat("_ZBias", -1f);
-                    m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-                    m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-                    m.renderQueue = 3100;
-                    return m;
-                }).ToArray();
+                // 塗り：部品の奥行きに合わせて描く（部品に隠れる所は描かない）
+                fillMaterials = new[] { FillBlue, FillOrange, FillRed }
+                    .Select(c => HullMaterial(c, UnityEngine.Rendering.CompareFunction.LessEqual, UnityEngine.Rendering.CullMode.Back, 3100)).ToArray();
+            }
+            if (lineMaterials.Any(m => m == null) || fillMaterials.Any(m => m == null))
+            {
+                return;
             }
             RenderParams Rp(Material m) => new(m)
             {
@@ -2107,6 +2287,8 @@ namespace KMX.Interference
             var drawLine = style != 1;
             var drawFill = style != 0;
             // 太らせる量 [m]（+Margin/2：計算に使った余裕代の半分。2 つの部品の太らせた形が重なる所＝すき間が余裕代未満）
+            var drawnFill = 0;
+            var drawnLine = 0;
             var inflate = (Setting.hullSize == 1) ? Margin * 0.5f : 0f;
             if (!Mathf.Approximately(inflate, meshInflate))
             {
@@ -2135,11 +2317,20 @@ namespace KMX.Interference
                 if (fill != null)
                 {
                     Graphics.RenderMesh(fps[level], fill, 0, m);
+                    drawnFill++;
                 }
                 if (drawLine || (fill == null))
                 {
                     Graphics.RenderMesh(rps[level], LineMesh(p.Shape, d), 0, m);
+                    drawnLine++;
                 }
+            }
+            if (hullLogVersion != ResultVersion)
+            {
+                // 見えない時の手掛かり（結果が変わるたびに 1 回）
+                hullLogVersion = ResultVersion;
+                Debug.Log($"{Tag} 凸包の表示：塗り {drawnFill}・線 {drawnLine}（部品 {parts.Count}・表示 {mode}・描き方 {style}）" +
+                    $"・カメラ {cam.name}（有効 {cam.isActiveAndEnabled}・Default の層を写す {(cam.cullingMask & 1) != 0}）・シェーダ {fillMaterials[0].shader.name}");
             }
             if ((LiveWorst != null) && (LiveWorstClearance < Margin))
             {
@@ -2154,6 +2345,52 @@ namespace KMX.Interference
         }
 
         private Mesh worstLine;
+
+        /// <summary>凸包の表示のログを出した時の結果の番号</summary>
+        private int hullLogVersion = -1;
+
+        /// <summary>
+        /// 凸包を描く半透明の材質。URP の Unlit を半透明にして使う（Hidden/Internal-Colored を Graphics.RenderMesh で描くと、
+        /// URP では見えないことがあった）。URP が無ければ Hidden/Internal-Colored
+        /// </summary>
+        private static Material HullMaterial(Color c, UnityEngine.Rendering.CompareFunction zTest, UnityEngine.Rendering.CullMode cull, int queue)
+        {
+            Material m;
+            var urp = Shader.Find("Universal Render Pipeline/Unlit");
+            if (urp != null)
+            {
+                m = new Material(urp) { hideFlags = HideFlags.HideAndDontSave };
+                m.SetColor("_BaseColor", c);
+                m.SetFloat("_Surface", 1f);     // 半透明
+                m.SetFloat("_Blend", 0f);       // アルファ
+                m.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                m.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                m.SetFloat("_SrcBlendAlpha", (float)UnityEngine.Rendering.BlendMode.One);
+                m.SetFloat("_DstBlendAlpha", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+                m.SetFloat("_ZWrite", 0f);
+                m.SetFloat("_ZTest", (float)zTest);
+                m.SetFloat("_Cull", (float)cull);
+                m.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+                m.SetOverrideTag("RenderType", "Transparent");
+            }
+            else
+            {
+                var sh = Shader.Find("Hidden/Internal-Colored") ?? Shader.Find("Sprites/Default");
+                if (sh == null)
+                {
+                    return null;
+                }
+                m = new Material(sh) { hideFlags = HideFlags.HideAndDontSave, color = c };
+                m.SetInt("_ZTest", (int)zTest);
+                m.SetInt("_ZWrite", 0);
+                m.SetInt("_Cull", (int)cull);
+                m.SetFloat("_ZBias", -1f);
+                m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+                m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            }
+            m.renderQueue = queue;
+            return m;
+        }
 
         /// <summary>凸包の辺の線のメッシュ（リンクの座標。三角形の辺の重なりは除く。平たい部品は点を順に結ぶ）</summary>
         private Mesh LineMesh(PartShape s, float inflate)
@@ -2382,10 +2619,6 @@ namespace KMX.Interference
             private Vector3[][] verts;
             private Vector3[] center;
             private float[] radius;
-            private Vector3[][] world;
-            private Vector3[] wc;
-            private float[] wr;
-            private long[] stampC, stampV;
 
             public volatile bool Cancel;
             public volatile int Done;
@@ -2446,11 +2679,6 @@ namespace KMX.Interference
                 verts = new Vector3[np][];
                 center = new Vector3[np];
                 radius = new float[np];
-                world = new Vector3[np][];
-                wc = new Vector3[np];
-                wr = new float[np];
-                stampC = Enumerable.Repeat(-1L, np).ToArray();
-                stampV = Enumerable.Repeat(-1L, np).ToArray();
                 foreach (var p in pairs.SelectMany(d => new[] { d.A, d.B }).Distinct())
                 {
                     var i = p.Index;
@@ -2458,65 +2686,155 @@ namespace KMX.Interference
                     verts[i] = p.Shape.Verts;
                     center[i] = p.Shape.Center;
                     radius[i] = p.Shape.Radius;
-                    world[i] = new Vector3[p.Shape.Verts.Length];
                 }
                 pa = pairs.Select(d => d.A.Index).ToArray();
                 pb = pairs.Select(d => d.B.Index).ToArray();
             }
 
-            private void Centre(int p, long t, int row, Matrix4x4[] mats, float[] scales, int m)
+            /// <summary>
+            /// 並べて計算する 1 本分（組の番号 k0〜k1−1）。部品の位置の作業場所はこの中だけで使う
+            /// （組ごとの記録は組ごとに別なので、組を分ければ並べて計算できる）
+            /// </summary>
+            private sealed class Lane
             {
-                if (stampC[p] == t)
+                public int k0, k1;
+                public Vector3[][] world;
+                public Vector3[] wc;
+                public float[] wr;
+                public long[] stampC, stampV;
+            }
+
+            private Lane[] lanes;
+            /// <summary>並べた全部の本で済んだ行の数（進み具合）</summary>
+            private long rowsDone;
+
+            private Lane NewLane(int k0, int k1)
+            {
+                var np = verts.Length;
+                return new Lane
+                {
+                    k0 = k0,
+                    k1 = k1,
+                    world = new Vector3[np][],
+                    wc = new Vector3[np],
+                    wr = new float[np],
+                    stampC = Enumerable.Repeat(-1L, np).ToArray(),
+                    stampV = Enumerable.Repeat(-1L, np).ToArray(),
+                };
+            }
+
+            private void Centre(Lane lane, int p, long t, int row, Matrix4x4[] mats, float[] scales, int m)
+            {
+                if (lane.stampC[p] == t)
                 {
                     return;
                 }
                 var idx = row * m + partLink[p];
-                wc[p] = mats[idx].MultiplyPoint3x4(center[p]);
-                wr[p] = radius[p] * scales[idx];
-                stampC[p] = t;
+                lane.wc[p] = mats[idx].MultiplyPoint3x4(center[p]);
+                lane.wr[p] = radius[p] * scales[idx];
+                lane.stampC[p] = t;
             }
 
-            private void Points(int p, long t, int row, Matrix4x4[] mats, int m)
+            private Vector3[] Points(Lane lane, int p, long t, int row, Matrix4x4[] mats, int m)
             {
-                if (stampV[p] == t)
+                var v = verts[p];
+                var w = lane.world[p] ??= new Vector3[v.Length];
+                if (lane.stampV[p] == t)
                 {
-                    return;
+                    return w;
                 }
                 var mat = mats[row * m + partLink[p]];
-                var v = verts[p];
-                var w = world[p];
                 for (var i = 0; i < v.Length; i++)
                 {
                     w[i] = mat.MultiplyPoint3x4(v[i]);
                 }
-                stampV[p] = t;
+                lane.stampV[p] = t;
+                return w;
             }
 
+            /// <summary>
+            /// 1 区切り（segN ms）を計算する。組を何本かに分けて、CPU のコアで並べて計算する
+            /// （1 本だけだと、大きいプロジェクトで距離の計算に 100 秒以上掛かった）
+            /// </summary>
             public void Run(long segStart, int segN, Matrix4x4[] mats, float[] scales, int m)
             {
                 Done = 0;
+                rowsDone = 0;
+                if (lanes == null)
+                {
+                    // 組の重さはばらつくので、コアの数より多めに分けて、空いたコアから取っていく
+                    var count = Math.Max(1, Math.Min(n, Environment.ProcessorCount * 4));
+                    lanes = new Lane[count];
+                    for (var i = 0; i < count; i++)
+                    {
+                        lanes[i] = NewLane((int)((long)n * i / count), (int)((long)n * (i + 1) / count));
+                    }
+                }
+                // 優先度を下げた専用のスレッドで回す（画面の処理を先にする。スレッドプールで全部のコアを使うと、計算中の画面が 3 fps まで落ちた）
+                var workers = Math.Max(1, Math.Min(lanes.Length, Environment.ProcessorCount - 2));
+                var next = -1;
+                Exception error = null;
+                var threads = new Thread[workers];
+                for (var i = 0; i < workers; i++)
+                {
+                    threads[i] = new Thread(() =>
+                    {
+                        try
+                        {
+                            int li;
+                            while (((li = Interlocked.Increment(ref next)) < lanes.Length) && !Cancel)
+                            {
+                                RunLane(lanes[li], segStart, segN, mats, scales, m);
+                            }
+                        }
+                        catch (Exception e)
+                        {
+                            error = e;
+                            Cancel = true;
+                        }
+                    })
+                    {
+                        IsBackground = true,
+                        Priority = System.Threading.ThreadPriority.BelowNormal,
+                        Name = "InterferenceSweep",
+                    };
+                    threads[i].Start();
+                }
+                foreach (var th in threads)
+                {
+                    th.Join();
+                }
+                if (error != null)
+                {
+                    throw new Exception("干渉の距離の計算で例外", error);
+                }
+            }
+
+            private void RunLane(Lane lane, long segStart, int segN, Matrix4x4[] mats, float[] scales, int m)
+            {
+                long evaluations = 0, exact = 0;
                 for (var row = 0; row < segN; row++)
                 {
                     if (Cancel)
                     {
-                        return;
+                        break;
                     }
                     var t = segStart + row;
                     var tf = (float)t;
-                    for (var k = 0; k < n; k++)
+                    for (var k = lane.k0; k < lane.k1; k++)
                     {
                         int a = pa[k], b = pb[k];
-                        Centre(a, t, row, mats, scales, m);
-                        Centre(b, t, row, mats, scales, m);
-                        var c = (wc[a] - wc[b]).magnitude - wr[a] - wr[b];
+                        Centre(lane, a, t, row, mats, scales, m);
+                        Centre(lane, b, t, row, mats, scales, m);
+                        var c = (lane.wc[a] - lane.wc[b]).magnitude - lane.wr[a] - lane.wr[b];
                         if (c <= rec)
                         {
-                            Points(a, t, row, mats, m);
-                            Points(b, t, row, mats, m);
-                            c = InterferenceMath.Distance(world[a], world[b], ref Dir[k], out _, out _);
-                            Exact++;
+                            var wa = Points(lane, a, t, row, mats, m);
+                            var wb = Points(lane, b, t, row, mats, m);
+                            c = InterferenceMath.Distance(wa, wb, ref Dir[k], out _, out _);
+                            exact++;
                         }
-                        Evaluations++;
+                        evaluations++;
                         if (c >= 0f)
                         {
                             AllNeg[k] = false;
@@ -2561,8 +2879,10 @@ namespace KMX.Interference
                         Record(k, t, c);
                         PrevC[k] = c;
                     }
-                    Done = row + 1;
+                    Done = (int)(Interlocked.Increment(ref rowsDone) / lanes.Length);
                 }
+                Interlocked.Add(ref Evaluations, evaluations);
+                Interlocked.Add(ref Exact, exact);
             }
 
             /// <summary>rec より小さいすき間を残す</summary>
@@ -2590,11 +2910,11 @@ namespace KMX.Interference
                     }
                     lv.Add(q);
                     curN[k].Add(1);
-                    if (++runs > MaxRecordedRuns)
+                    if (Interlocked.Increment(ref runs) > MaxRecordedRuns)
                     {
                         // 多すぎる：この組は残さない（今の余裕代の区間だけ残す）
                         dropped[k] = true;
-                        runs -= segs[k].Sum(d => d.V.Length) + lv.Count;
+                        Interlocked.Add(ref runs, -(segs[k].Sum(d => d.V.Length) + lv.Count));
                         segs[k] = null;
                         curV[k] = null;
                         curN[k] = null;

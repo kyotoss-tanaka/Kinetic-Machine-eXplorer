@@ -273,15 +273,21 @@ namespace KMX.Interference
             return pts[best];
         }
 
+        // Distance の作業用（スレッドごと）
+        [ThreadStatic] private static Vector3[] tsWa, tsWb, tsW, tsT1, tsT2, tsT3;
+        [ThreadStatic] private static float[] tsBary;
+        private static readonly (int, int, int, int)[] TetraFaces = { (0, 1, 2, 3), (0, 1, 3, 2), (0, 2, 3, 1), (1, 2, 3, 0) };
+
         /// <summary>
         /// 2 つの点の集まりの凸包どうしの最短距離（重なっていれば Penetrating）。
         /// dir は前回の向き（同じ組を続けて計算する時に渡すと、早く終わる）。onA・onB は最近接点
         /// </summary>
         public static float Distance(Vector3[] A, Vector3[] B, ref Vector3 dir, out Vector3 onA, out Vector3 onB)
         {
-            var wa = new Vector3[4];
-            var wb = new Vector3[4];
-            var w = new Vector3[4];
+            // 作業用の配列はスレッドごとに使い回す（1 回の計算で何百万回も呼ぶので、毎回作るとゴミが多い。別スレッドから並べて呼ぶ）
+            var wa = tsWa ??= new Vector3[4];
+            var wb = tsWb ??= new Vector3[4];
+            var w = tsW ??= new Vector3[4];
             var n = 0;
             var d = (dir.sqrMagnitude > 1e-20f) ? dir : (A[0] - B[0]);
             if (d.sqrMagnitude < 1e-20f)
@@ -296,7 +302,7 @@ namespace KMX.Interference
             w[0] = sa - sb;
             n = 1;
             var v = w[0];
-            var bary = new float[4];
+            var bary = tsBary ??= new float[4];
             bary[0] = 1f;
             for (var iter = 0; iter < 64; iter++)
             {
@@ -398,7 +404,7 @@ namespace KMX.Interference
                 default:
                     {
                         // 四面体：原点が外にある面のうち、一番近い面
-                        var faces = new[] { (0, 1, 2, 3), (0, 1, 3, 2), (0, 2, 3, 1), (1, 2, 3, 0) };
+                        var faces = TetraFaces;
                         var bestD = float.PositiveInfinity;
                         var found = false;
                         Vector3 bestV = Vector3.zero;
@@ -440,9 +446,12 @@ namespace KMX.Interference
                             return false;
                         }
                         // その面の 3 点に詰めてから、使う頂点だけにする
-                        var tw = new[] { w[fa], w[fb], w[fc] };
-                        var ta = new[] { wa[fa], wa[fb], wa[fc] };
-                        var tb = new[] { wb[fa], wb[fb], wb[fc] };
+                        var tw = tsT1 ??= new Vector3[3];
+                        var ta = tsT2 ??= new Vector3[3];
+                        var tb = tsT3 ??= new Vector3[3];
+                        tw[0] = w[fa]; tw[1] = w[fb]; tw[2] = w[fc];
+                        ta[0] = wa[fa]; ta[1] = wa[fb]; ta[2] = wa[fc];
+                        tb[0] = wb[fa]; tb[1] = wb[fb]; tb[2] = wb[fc];
                         for (var k = 0; k < 3; k++)
                         {
                             w[k] = tw[k];
@@ -475,7 +484,6 @@ namespace KMX.Interference
 
         private static void Apply(Vector3[] w, Vector3[] wa, Vector3[] wb, ref int n, int mask, float[] bary, float u0, float u1, float u2)
         {
-            var u = new[] { u0, u1, u2 };
             var m = 0;
             for (var k = 0; k < 3; k++)
             {
@@ -484,7 +492,7 @@ namespace KMX.Interference
                     w[m] = w[k];
                     wa[m] = wa[k];
                     wb[m] = wb[k];
-                    bary[m] = u[k];
+                    bary[m] = (k == 0) ? u0 : ((k == 1) ? u1 : u2);
                     m++;
                 }
             }
