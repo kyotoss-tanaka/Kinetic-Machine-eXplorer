@@ -1,0 +1,58 @@
+- [Industry Toolkit の 401 は仕様通り](industry-toolkit-401-is-expected.md) — 起動時エラーは Continue でよい。Library 削除時の落とし穴あり
+- [Zscaler SSL 検査と Unity](zscaler-ssl-inspection-unity.md) — Unity ドメインは除外済み。証明書エラー再発時の切り分け手順
+- [Robo Sync 調査と KMX 比較](robo-sync-vs-kmx-research.md) — 2026-08 調査。ROS2 の立場が正反対・競合ではない。事業ポジション考察とアーティファクトURL
+- [KMXワーク取り扱い再設計ロードマップ](kmx-work-handling-roadmap.md) — 実装済み機能と合意済みの次段階（スイムレーン図→編集可能ビュー、isChange削除待ち）
+- [KMXTool/KMX編集時の注意](kmxtool-encoding-caution.md) — SJIS事故歴・enum数値永続化・ビルド検証手順・画面追加パターン
+- [バケット経路機能の設計](kmx-backet-path-feature.md) — 経路設定ページ・外形凸包ラップ・周長/スケーリング・診断ログの見方
+- [KMX/KMXTool全体構造と約束事](kmx-architecture-conventions.md) — データフロー・単位/スケール規約・Ctrl+Shift確認表示・スクリプト分担
+- [拡張機構(ExMech)の仕様と回転中心](kmx-exmech-feature.md) — スロット役割・回転中心の別モデル指定・四節リンク機構解
+- [コンベア機構(ロジック搬送)](kmx-conveyor-feature.md) — 速度テーブル/ストッパー押し戻し/落下乗り継ぎ・搬送面の優先順位とすり抜け診断・isTouch/オフセット修正
+- [ワーク位置調整パネル(F9)と削除位置の基準](kmx-workop-adjust-panel.md) — KMXで合わせて転記する往復手順・機構別の基準3種・設定項目追加時に直す4箇所
+- [KMX負荷調査と対策](kmx-performance-profiling.md) — PlayerLoop 101.69→16.63ms。計測の勘所・LODは不要と判明・塗り律速
+- [リニアユニットの構成変更](kmx-linear-unit-structure.md) — ムーバー=ユニットのモデル・種別リニア/セグメント・カーブ吸収・R9830実測値
+- [KMX残項目一覧](kmx-pending-items.md) — 性能は一区切り。Render Scale・応答時間の表は確認済み。次はスイムレーン図の動作確認
+- [UnityのProjectSettings再読込の罠](unity-projectsettings-reload-trap.md) — 起動中は外部変更が反映されず上書きされる。プル時も要注意
+- [Prev/Next は見るだけの履歴](kmx-history-view.md) — HistoryRecorder・timeScale=0 で停止・予定表は不採用・継続インターロックは開始タグを読む癖
+- [KMXToolで直接通信を編集](kmxtool-direct-com-editing.md) — 接続先・タグ・ユニットタグをMMS無しで。id参照・保存時にタグへ写す・UseTagAssist
+- [ロボットの定義ファイル](kmx-robot-definitions.md) — RobotModels.json は型ごとにアーム→名前の一覧。Finder で探す。パラレルは保留
+- [ビルド先WebGLだと直接通信不可](kmx-webgl-target-editor-comm.md) — エディタでもpingスタブでConnect不可。通信不可の相談はまずビルド先確認
+- [プール再利用でコルーチンが死ぬ罠](unity-pooled-coroutine-trap.md) — SetActive(false)で停止するが参照は残る。時間経過の劣化の原因
+- [返答は日本語で](reply-in-japanese.md) — 要約・継続後も英語にしない
+- [ロボット定義の編集アーティファクト](kmx-robot-definitions-artifact.md) — URL・db の形・「反映して」の書き戻し手順
+- [実行ファイルがロードで止まる](kmx-build-load-hang.md) — Player.log の場所・非表示TMPの文字幅でNRE・ROSはWSL無しなら無効
+- [ロードが遅い件（1fpsの待ち）](kmx-load-speed.md) — yield1回≒1秒・カメラ描画を止めて60fpsに変更（未計測）
+- [ROS経路計画の説明資料（経営層向け・技術交流会向け）](ros-path-planning-exec-deck.md) — 置き場所・前提の事実・資料の出典（planner_node.py とWSL内yaml）
+- [ROSがDisconnectedになる（ポート10000の取り合い）](ros-port-10000-conflict.md) — mirroredモードでWindows側の10000をVS Code拡張が握っていた。10/9に一時10010へ変更、10/10に10000へ戻し済み
+- [ROS受け口が再接続で落ちる](ros-endpoint-crash-on-reconnect.md) — ros_tcp_endpoint v0.7.0の競合で exit1。respawn・生存確認・ログ保存で対策済み（未コミット）
+- [モデルの見た目だけ崩れる→再起動で直った](kmx-model-render-corruption-restart.md) — 倍率は正常で描画のみ。GPU Resident Drawer 疑い・Datasはgit管理外
+- [VmmemWSL の CPU 負荷](ros-wsl-cpu-load.md) — 制御ループ500→10Hz・/tf購読停止・RVizはCPU描画で5コア→普段は起動しない。測り方
+- [プレハブ初期オフセットとプロジェクト統合](kmx-project-merge-prefab-offset.md) — 機番単位のPose・統合はB機番をA DBへ・Addressablesは作り直し（プッシュ済み）
+- [全部連続のバケットが始まらない→回り続ける軸](kmx-loop-axis-all-continuous.md) — isContinue全部trueでComInnerが開始しない。時刻基準で回す・dir掛けない（4a77e5f）
+- [2軸アーム・MPX-R6を共通軸で回す](kmx-arm-robot-common-axis.md) — Z軸裏返し部品の逆回転→共通軸＋変化分。R6はX反転・θ定義(X+=0°/下=90°)。プッシュ済み
+- [製造部向け線画ナビ（グループ→ユニット→部品）](kmx-line-art-navigation.md) — Editor/LineArtで書き出しWebで見る・KMX実行時の線画モードは撤去・カバー=登録+CADで標準品名カバー×アクリル材
+- [新しい製番を作る流れ（ボタン一つ）](kmx-new-prod-pipeline.md) — KMX/KMXTool両方プッシュ済み(11/9)・線画ナビ書き出しもKMXToolから・正本はdocs/新しい製番を作る流れ_引継ぎ.md
+- [PCが重い→Defender/SKYSEA・クロックはファームウェアが制限](pc-heavy-defender-monitor.md) — CPU は AC でも電池でも 1.09GHz（上限52%）。id=37「ファームウェアによって制限」。アダプタ/パナソニック設定を疑う。SenseNdr 異常終了
+- [外部通信の完了IOを通信スレッドで判定](kmx-external-response-thread.md) — 描画が止まるとPLCで詰まり判定→通信スレッド化＋Tickを受信直後に。プッシュ済み
+- [KMX.exe の起動が遅い（DLLの読み込み）](kmx-startup-assembly-load.md) — Loaded All Assemblies が主因・ネットワークドライブで数倍・対策は KMXLauncher.exe（起動中の画面）
+- [リニアのポイント位置の検査](kmx-linear-point-check.md) — 区間の考え方（TPは位置+wait）・通過区間の中に次のポイントで動けない・S1820の重なり4件
+- [ロボットのプレート＝定義の図番→無ければヘッドのユニット](kmx-robot-plate-head-rule.md) — 名前「ヘッド」で探さない・全型共通 FindPlate・MPX-R2 追加（X の向き未確認）
+- [リニアの計算シミュレーションと最適化](kmx-linear-calc-sim.md) — KMXTool・MotionLinear の移植・山登り・B3 の等速で詰まる・3D との一致は未確認
+- [KMXTool のプロジェクトを開くのが遅い](kmxtool-project-load-speed.md) — ユニットごとのサブメニュー作成が原因→後で作る・15秒→2.4秒・進み具合の窓（0cf5fec プッシュ済み）
+- [1 台の PLC を 2 つの機番で使う時](kmx-one-plc-two-mechs.md) — タグに機番を書き出し KMX はタグの機番で登録・重なりは同じ入れ物（12/3 プッシュ・MICKS の null とログを 941bfb0 で追加・再確認待ち）
+- [引継ぎ資料とメモリの写し](kmx-claude-handoff.md) — docs/Claude引継ぎ に README と memory の写し（11/13 作成・コミットとプッシュはユーザー判断待ち）
+- [KMX とエミュレータの接続・時間合わせ](kmx-emulator-connection.md) — PLC MC 5010・MICKS TCP 2002・スロット1で仮想時間に合わせる（EmuTimeLink/SimClock）・KMXTool に「エミュレータ」列（e47a173 でプッシュ済み・時計 #1 で実機確認）
+- [システムレコーダの記録を読むコード](kmx-system-recorder-reader.md) — KMX SystemRecorder/ と SystemRecorderTest・読めるのは RSI/mri/mrb/mrd だけ・比較機能なし
+- [品種は値ごとの差分を足す作り・今は暫定](kmxtool-kind-design-provisional.md) — 新名さんの PR #1（品種別サイクル時間）を 11/25 マージ。田中さんは品種の考え方を作り直したい
+- [KMXTool の保存フォルダが相対パスだと出力されない](kmxtool-relative-save-dir.md) — 作業フォルダ基準で見て黙って外れていた→プロジェクト基準に直した（12/3 c44394f でプッシュ済み）
+- [加減速の時間の単位が KMXTool と KMX で違った](kmx-acl-time-unit-mismatch.md) — 12/4 箱立横送りで位置が飛び KMX を ms 読みに・MS は計算シートの形・減速 0 は速度保持（12/5 c2a4f96 プッシュ・Unity 未確認）・下内フラップ折りの 0.8 は要確認
+- [KMX.exe は Windows 10 21H1 以降が必要](kmx-exe-windows-version.md) — 古い PC では SetThreadDescription が見つからず起動しない・まず winver
+- [EtherNet/IP の Logix タグ名と Excel 一括入出力](kmx-eip-logix-tagnames-and-excel-io.md) — KMX 880045b・KMXTool の Excel 一括入出力 4188127 までプッシュ済み・仕様書と見本の URL
+- [機器番号を鍵にした KMX の最終形と waits の案](kmx-device-key-and-waits-plan.md) — 田中さんの方針4点・HMX/QDX へ出した kmx-seq 0.1 の案（11/14・未決定）
+- [部品の質量・重心のメタデータとモータの負荷率](kmx-part-mass-metadata.md) — Pixyz Metadata の KSSSW質量(g)・重心(mm)・慣性(g·mm²)・モータ負荷の表と波形・原動計算シートに合わせた（12/5 c2a4f96 プッシュ・正本 docs/モータ負荷と動作曲線_引継ぎ.md）
+- [メニューの挙動の調査（一般的なアプリとの差）](kmx-menu-behavior-survey.md) — Esc なし・前面に来ない・位置を覚えない・UI 上のドラッグがカメラへ・F9 は IMGUI → 12/4 全部直した（12/5 4d058c1 プッシュ・Unity 未確認）
+- [内部処理で重いと動作が欠ける→飛ばさない時間割](kmx-inner-timing-no-skip.md) — ComInner の due（予定の通しの時刻）・timings の飛び越しも ON を保つ（12/5 7a141ed プッシュ）・直接通信は対象外
+- [干渉チェックの拡張機構・シリンダ・フレーム](kmx-interference-exmech.md) — ExMechDriver・腕に付く部品の自動付け・機構の状態の戻し・だけ表示・表から姿勢を見せる（12/7 プッシュ）・全体の見取り図は docs/作業状況_引継ぎ.md・初回 Calculate 後の L アーム異常は未解決
+- [KMXTool の DXF 画面は枠の中だけ表示](kmxtool-dxf-view-frame.md) — はみ出た線は用紙の外の下書き（10_DRAFT）・枠＝90_FRAME＋91_BLANK・移動と縮小も枠内（12/8 未コミット）
+- [フィーダーの DXF と回り続ける直動](kmx-feeder-loop-dxf.md) — 速度=細線02_SLIM/位置=太線・110+L は図面の L=600・周回 loopLength で開始位置から動く・下書き（10_DRAFT）の波形も段へずらして読む・重なる波形は段ボール基準のベルトとして速度の文字から作る（12/8 プッシュ済み・テストデータのリリースは要削除）
+- [ADS（TwinCAT 3）直接通信](kmx-ads-twincat.md) — 12/9 プッシュ済み（8ddccbb・450b66a）・実機未確認・enum ADS=14・ルート必須・[ADS] ログを見る
+- [計画は自分・コーディングは cb セッション](delegate-coding-to-cb-session.md) — 12/10 から kinetic-machine-explorer-cb に SendMessage で実装を頼む。返事は承認ではない・結果は確かめる
