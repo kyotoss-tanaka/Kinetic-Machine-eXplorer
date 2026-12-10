@@ -19,9 +19,17 @@ public class XRCanvasScript : CanvasBaseScript
         public string name;
         public Button button;
         public TextMeshProUGUI text;
+        /// <summary>プレハブ（PrefabObjects の子）。ALL・UNIT は null</summary>
         public GameObject prefab;
         public bool visible;
         public bool all;
+        public bool unit;
+        /// <summary>このプレハブを隠した時の分</summary>
+        public PrefabHider.HideSet groupHide;
+        /// <summary>このプレハブに入るユニットを隠した時の分</summary>
+        public PrefabHider.HideSet unitHide;
+        /// <summary>UNIT「単独」で、このプレハブのユニット以外の部品を隠した時の分（プレハブの OFF とは別の理由として数える）</summary>
+        public PrefabHider.HideSet onlyHide;
     }
 
     public Transform xrCamera;
@@ -125,6 +133,8 @@ public class XRCanvasScript : CanvasBaseScript
     private Button btnPrefab;
     private List<GameObject> prefabs = new();
     private List<PrefabButtonInfo> btnPrefabs = new();
+    /// <summary>UNIT の段（常時・連動・単独。PC の画面と同じ。VR には右クリックが無いので「この部位だけ」は無い）</summary>
+    private PrefabHider.UnitMode unitMode = PrefabHider.UnitMode.Keep;
 
     /// <summary>
     /// 非表示オブジェクトリスト
@@ -252,11 +262,17 @@ public class XRCanvasScript : CanvasBaseScript
         {
             prefabs.Add(allPrefab.transform.GetChild(i).gameObject);
         }
-        CreateButton(null);
+        // UNIT・ALL・各プレハブの順（PC の画面と同じ）
+        var unitButton = CreateButton(null, true);
+        var allButton = CreateButton(null, false);
         var dctName = new Dictionary<string, List<PrefabButtonInfo>>();
         foreach (var prefab in prefabs)
         {
-            var info = CreateButton(prefab);
+            var info = CreateButton(prefab, false);
+            if (info == null)
+            {
+                continue;
+            }
             info.visible = prefab.activeSelf;
             if (!dctName.ContainsKey(info.name))
             {
@@ -275,13 +291,17 @@ public class XRCanvasScript : CanvasBaseScript
             }
         }
         dctName.Clear();
+        // UNIT は横長で 1 行（PC の画面と同じ）。広げた分だけ後ろのボタンをずらして並べ直す
+        var sample = btnPrefabs.Where(d => d.prefab != null).OrderBy(d => d.name.Length).FirstOrDefault() ?? allButton;
+        PrefabHider.MakeUnitButton(unitButton.button, unitButton.text, sample?.text);
+        LayoutPrefabButtons();
 
         // イベント有効
         foreach (var btn in btnPrefabs)
         {
             btn.button.onClick.AddListener(() => btnPrefab_onClick(btn));
         }
-        RenewPrefabButtonColor();
+        ApplyPrefabs();
     }
 
     /// <summary>
@@ -816,35 +836,92 @@ public class XRCanvasScript : CanvasBaseScript
 
     #region サブメニュー：プレハブ
     /// <summary>
-    /// ボタンクリックイベント
+    /// ボタンクリックイベント（PC の画面の CanvasPrefabInfoScript と同じ動き）
+    /// ・ALL：各プレハブのボタンを一括で切り替える（1 つでも ON なら全部 OFF、全部 OFF なら全部 ON）。ALL 自身は何も隠さない
+    /// ・UNIT：押すたびに 常時 → 連動 → 単独（PrefabHider.UnitMode）
     /// </summary>
     private void btnPrefab_onClick(PrefabButtonInfo info)
     {
-        info.visible = !info.visible;
-        info.prefab.SetActive(info.visible);
+        var groups = btnPrefabs.Where(d => d.prefab != null).ToList();
+        if (info.all)
+        {
+            var on = !groups.Any(d => d.visible);
+            groups.ForEach(d => d.visible = on);
+        }
+        else if (info.unit)
+        {
+            unitMode = PrefabHider.NextUnitMode(unitMode);
+        }
+        else
+        {
+            info.visible = !info.visible;
+        }
+        ApplyPrefabs();
+    }
+
+    /// <summary>
+    /// ボタンの状態のとおりに隠す・出す（Renderer と Collider だけを無効にする。隠した物だけを戻す）
+    /// </summary>
+    private void ApplyPrefabs()
+    {
+        var groups = btnPrefabs.Where(d => d.prefab != null).ToList();
+        Dictionary<GameObject, List<UnitSetting>> unitsOf = null;
+        foreach (var g in groups)
+        {
+            if (g.visible && !g.prefab.activeSelf)
+            {
+                // 初めから無効だったプレハブは、ON にした時に有効にする（前は SetActive で出し入れしていた）
+                g.prefab.SetActive(true);
+            }
+            if (!g.visible && (g.groupHide == null))
+            {
+                g.groupHide = PrefabHider.Hide(g.prefab.transform, null);
+            }
+            else if (g.visible && (g.groupHide != null))
+            {
+                PrefabHider.Show(g.groupHide);
+                g.groupHide = null;
+            }
+            var hideUnits = !g.visible && (unitMode != PrefabHider.UnitMode.Keep);
+            if (hideUnits && (g.unitHide == null))
+            {
+                unitsOf ??= PrefabHider.UnitsByPrefab(allPrefab);
+                g.unitHide = PrefabHider.HideUnits(unitsOf.TryGetValue(g.prefab, out var units) ? units : new List<UnitSetting>());
+            }
+            else if (!hideUnits && (g.unitHide != null))
+            {
+                PrefabHider.Show(g.unitHide);
+                g.unitHide = null;
+            }
+            // 単独：ON のプレハブの、ユニット以外の部品
+            var hideOthers = g.visible && (unitMode == PrefabHider.UnitMode.Only);
+            if (hideOthers && (g.onlyHide == null))
+            {
+                g.onlyHide = PrefabHider.HideExceptUnits(g.prefab.transform);
+            }
+            else if (!hideOthers && (g.onlyHide != null))
+            {
+                PrefabHider.Show(g.onlyHide);
+                g.onlyHide = null;
+            }
+        }
         RenewPrefabButtonColor();
     }
 
     /// <summary>
-    /// ボタン作成
+    /// ボタン作成（prefab が null なら ALL か UNIT）
     /// </summary>
-    /// <param name=""></param>
-    private PrefabButtonInfo CreateButton(GameObject prefab)
+    private PrefabButtonInfo CreateButton(GameObject prefab, bool unit)
     {
-        var name = "ALL";
-        var all = prefab == null;
-        if (all)
-        {
-            prefab = allPrefab;
-        }
-        else
+        var name = unit ? "UNIT" : "ALL";
+        if (prefab != null)
         {
             var names = prefab.name.Split('-');
-            if (name.Length > 1)
+            if (names.Length > 1)
             {
                 name = names[1];
             }
-            else if (name.Length == 1)
+            else if ((names.Length == 1) && (names[0].Length >= 2))
             {
                 name = names[0].Substring(0, 2);
             }
@@ -852,7 +929,6 @@ public class XRCanvasScript : CanvasBaseScript
             {
                 return null;
             }
-            btnPrefabs.Find(d => d.name == name);
         }
         var btn = Instantiate(btnPrefab);
         btn.transform.SetParent(subMenuPrefab.transform, false);
@@ -868,7 +944,8 @@ public class XRCanvasScript : CanvasBaseScript
             button = btn,
             prefab = prefab,
             visible = true,
-            all = all
+            all = (prefab == null) && !unit,
+            unit = unit,
         };
 
         btnPrefabs.Add(info);
@@ -876,13 +953,44 @@ public class XRCanvasScript : CanvasBaseScript
     }
 
     /// <summary>
-    /// プレハブボタンカラー更新
+    /// ボタンを 60 の升目に 1 行 6 つずつ並べる。横長の UNIT は幅の分だけ升目を使う
+    /// </summary>
+    private void LayoutPrefabButtons()
+    {
+        const int cell = 60;
+        const int columns = 6;
+        var slot = 0;
+        foreach (var info in btnPrefabs)
+        {
+            var width = ((RectTransform)info.button.transform).rect.width;
+            // 横長の UNIT は、隣のボタンとの間が空くように升目を取る（間は上下の空きの 2 倍以上。PC の画面と同じ見た目）
+            var span = info.unit ? Mathf.Clamp(Mathf.CeilToInt((width + PrefabHider.UnitInset(cell) * 2f) / cell), 1, columns) : 1;
+            if ((slot % columns) + span > columns)
+            {
+                // 行の残りに入らなければ次の行へ
+                slot += columns - (slot % columns);
+            }
+            info.button.transform.localPosition = new Vector3((slot % columns) * cell, (slot / columns) * (-cell));
+            slot += span;
+        }
+    }
+
+    /// <summary>
+    /// プレハブボタンカラー更新（ALL は全部 ON の時だけ、UNIT は ON の時に ON の色）
     /// </summary>
     private void RenewPrefabButtonColor()
     {
+        var groups = btnPrefabs.Where(d => d.prefab != null).ToList();
         foreach (var info in btnPrefabs)
         {
-            if (info.visible)
+            var on = info.all ? groups.All(d => d.visible) : (info.unit ? (unitMode != PrefabHider.UnitMode.Keep) : info.visible);
+            if (info.unit)
+            {
+                // 段ごとの色（常時＝緑・連動＝黄・単独＝橙）と文字。PC の画面と同じ
+                PrefabHider.SetUnitButtonColor(info.button, info.text, unitMode);
+                continue;
+            }
+            if (on)
             {
                 info.button.GetComponent<Image>().color = new Color(1f, 1f, 1 / 2f, 1 / 2f);
             }
