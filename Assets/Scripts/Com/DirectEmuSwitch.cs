@@ -5,7 +5,7 @@ using static Parameters.PostgresSetting;
 /// 直接通信の接続先を、KMX の画面（Direct Com Info の Emu の欄）で実機とエミュレータに切り替える。
 /// 選んだ値はこの PC に保存し（PlayerPrefs）、次のロード（F5）で接続先に当てる。
 /// KMXTool の出力と同じ値を選んだら保存を消す（KMXTool の設定に戻る）。
-/// 切り替えられるのは MC プロトコル（PLC エミュレータ）と MICKS（MICKS エミュレータ）だけ
+/// 切り替えられるのは MC プロトコル・EtherNet/IP（PLC エミュレータ）と MICKS（MICKS エミュレータ）だけ
 /// </summary>
 public static class DirectEmuSwitch
 {
@@ -39,6 +39,11 @@ public static class DirectEmuSwitch
         if (d.isMicks)
         {
             return 2002;
+        }
+        if (d.isEtherNetIP)
+        {
+            // PLC エミュレータの AB の PLC（EtherNet/IP の標準ポート）
+            return 44818;
         }
         return 0;
     }
