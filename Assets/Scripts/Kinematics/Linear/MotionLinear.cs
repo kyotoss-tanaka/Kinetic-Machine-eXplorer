@@ -1365,6 +1365,8 @@ public class MotionLinear : AxisMotionBase
         if (isShuttleMode)
         {
             UpdateShuttles();
+            // ワークを運ぶ（ムーバーを置いた後）
+            UpdateCarry();
             return;
         }
         // サイクルタグ設定（未解決のときだけ探す）
@@ -1634,6 +1636,8 @@ public class MotionLinear : AxisMotionBase
             }
         }
         prvCycle = cycle;
+        // ワークを運ぶ（ムーバーを動かした後）
+        UpdateCarry();
     }
 
     /// <summary>
@@ -1676,6 +1680,9 @@ public class MotionLinear : AxisMotionBase
     protected override void OnDisable()
     {
         base.OnDisable();
+        // 運んでいるワークを手放す（ムーバーが消えるため）
+        ClearCarried();
+        linearUnits.Remove(this);
         foreach (var mover in movers)
         {
             mover.Dispose();
@@ -1700,6 +1707,19 @@ public class MotionLinear : AxisMotionBase
     protected override void PreModelRestruct()
     {
         base.PreModelRestruct();
+
+        // ワークを運ぶ：読み込み直しで台帳とムーバーの箱を作り直す。運ぶ設定のユニットだけ登録簿に入れる
+        ClearCarried();
+        carryBoxReady = false;
+        carryBoxWarned = false;
+        moverCarriers.Clear();
+        nextCarryCaptureTime = 0f;
+        linearUnits.RemoveAll(d => d == null);
+        linearUnits.Remove(this);
+        if ((linearSetting != null) && linearSetting.carry)
+        {
+            linearUnits.Add(this);
+        }
 
         if ((linearSetting != null) && (linearSetting.pathElements != null) && (linearSetting.pathElements.Count > 0))
         {
@@ -1762,6 +1782,589 @@ public class MotionLinear : AxisMotionBase
                 return new List<string>();
         }
     }
+
+    #region ワークを運ぶ
+    /// <summary>
+    /// ムーバーが運んでいるワーク（台帳の 1 件）
+    /// </summary>
+    private class LinearWork
+    {
+        /// <summary>ワーク</summary>
+        public GameObject obj;
+        /// <summary>載っているムーバー</summary>
+        public MoverInfo mover;
+        /// <summary>載せる物（ヘッドがあればムーバーの複製の中のヘッド、無ければムーバー本体）</summary>
+        public Transform carrier;
+        /// <summary>載せる物からの位置（載せる物の姿勢基準・実寸 m）</summary>
+        public Vector3 offPos;
+        /// <summary>載せる物からの回転</summary>
+        public Quaternion offRot;
+        /// <summary>拾った時の親（変わったら、ほかの物が持っていったとみなして手放す）</summary>
+        public Transform parent;
+        /// <summary>物理（拾う間は止める）</summary>
+        public Rigidbody rigi;
+        /// <summary>拾う前の isKinematic（手放す時に戻す）</summary>
+        public bool wasKinematic;
+        /// <summary>拾う前の useGravity（手放す時に戻す）</summary>
+        public bool wasGravity;
+    }
+
+    /// <summary>
+    /// 拾う・手放すのログを出すか（調べる時だけ true にする）
+    /// </summary>
+    public static bool logCarry = false;
+
+    /// <summary>
+    /// ワークを運ぶ設定のリニアの登録簿（プールへ返すワークを台帳から消すため）
+    /// </summary>
+    private static readonly List<MotionLinear> linearUnits = new();
+
+    /// <summary>
+    /// 運んでいるワークの台帳
+    /// </summary>
+    private readonly List<LinearWork> carriedWorks = new();
+
+    /// <summary>
+    /// 拾う判定の間隔（秒。全ワーク×全ムーバーを見るため毎回はしない。バケットの捕捉と同じ）
+    /// </summary>
+    private const float CarryCaptureInterval = 0.1f;
+
+    /// <summary>
+    /// 次に拾う判定をする時刻
+    /// </summary>
+    private float nextCarryCaptureTime;
+
+    /// <summary>
+    /// 載せる物（ムーバーの元モデルの中での場所と形）。
+    /// ヘッド（子ユニット）があればヘッドごとに 1 件、無ければムーバー本体の 1 件
+    /// </summary>
+    private class CarryTarget
+    {
+        /// <summary>表示名（ログ用）</summary>
+        public string name = "";
+        /// <summary>ムーバー（元モデル）から載せる物までの、子の番号の並び（空＝ムーバー本体）</summary>
+        public int[] path = new int[0];
+        /// <summary>載せる物の箱（載せる物の姿勢基準・実寸 m）</summary>
+        public Vector3 boxMin;
+        public Vector3 boxMax;
+
+        /// <summary>箱の隅（i=0..7）</summary>
+        public Vector3 Corner(int i)
+        {
+            return new Vector3((i & 1) == 0 ? boxMin.x : boxMax.x, (i & 2) == 0 ? boxMin.y : boxMax.y, (i & 4) == 0 ? boxMin.z : boxMax.z);
+        }
+    }
+
+    /// <summary>
+    /// 載せる物の一覧（元モデルから 1 回だけ求める）
+    /// </summary>
+    private readonly List<CarryTarget> carryTargets = new();
+
+    /// <summary>
+    /// ムーバーごとの載せる物の Transform（carryTargets と同じ順。複製の中を一度だけ引く）
+    /// </summary>
+    private readonly Dictionary<MoverInfo, Transform[]> moverCarriers = new();
+
+    private bool carryBoxReady;
+    private bool carryBoxWarned;
+
+    /// <summary>
+    /// ワークを運ぶ（毎フレーム、ムーバーを動かした後）：載っているワークをムーバーと一緒に動かし、間をあけて新しく載ったワークを拾う。
+    /// 運ばない設定では何もしない
+    /// </summary>
+    private void UpdateCarry()
+    {
+        if ((linearSetting == null) || !linearSetting.carry)
+        {
+            return;
+        }
+        MoveCarriedWorks();
+        if (Time.time >= nextCarryCaptureTime)
+        {
+            nextCarryCaptureTime = Time.time + CarryCaptureInterval;
+            CaptureCarryWorks();
+        }
+    }
+
+    /// <summary>
+    /// 運んでいるワークをムーバーの所へ置く。
+    /// ほかの機構が持っていった（所有者が変わった・親が変わった）・消えたワークは台帳から外す
+    /// </summary>
+    private void MoveCarriedWorks()
+    {
+        for (var i = carriedWorks.Count - 1; i >= 0; i--)
+        {
+            var cw = carriedWorks[i];
+            if (cw.obj == null)
+            {
+                carriedWorks.RemoveAt(i);
+                continue;
+            }
+            if (!WorkOwnership.IsOwner(cw.obj, this))
+            {
+                // ほかの機構（ロボットのアタッチ・バケットなど）が持っていった。物理はそちらが決めるので触らない
+                LogCarry($"手放す（ほかの機構が持っていった）: {cw.obj.name} {MoverName(cw.mover)}");
+                carriedWorks.RemoveAt(i);
+                continue;
+            }
+            if (!cw.obj.activeInHierarchy)
+            {
+                LogCarry($"手放す（ワークが消えた）: {cw.obj.name} {MoverName(cw.mover)}");
+                ReleaseCarried(cw);
+                carriedWorks.RemoveAt(i);
+                continue;
+            }
+            if (cw.obj.transform.parent != cw.parent)
+            {
+                // 所有者を名乗らずに親子付けで持っていく物（吸盤など）。物理は持っていった側が決めるので触らず、所有権だけ返す
+                LogCarry($"手放す（親が変わった）: {cw.obj.name} {MoverName(cw.mover)}");
+                WorkOwnership.Release(cw.obj, this);
+                carriedWorks.RemoveAt(i);
+                continue;
+            }
+            if ((cw.mover == null) || (cw.mover.obj == null) || (cw.carrier == null))
+            {
+                LogCarry($"手放す（ムーバーが無い）: {cw.obj.name}");
+                ReleaseCarried(cw);
+                carriedWorks.RemoveAt(i);
+                continue;
+            }
+            // 載せる物の今の姿勢で置く（ヘッドが上下・回転すればワークも一緒に動く）
+            var t = cw.carrier;
+            cw.obj.transform.SetPositionAndRotation(t.position + t.rotation * cw.offPos, t.rotation * cw.offRot);
+        }
+    }
+
+    /// <summary>
+    /// 新しく載ったワークを拾う。
+    /// 拾うのは、誰も持っていない・ほかのユニットの子でないワークで、
+    /// 下面が載せる物（ヘッドがあればヘッド、無ければムーバー本体）の上面から拾う距離以内、
+    /// かつ中心が載せる物の箱の上（流れ方向・横方向の範囲内）にあるもの。
+    /// 当てはまる載せる物が 1 台のムーバーに複数あれば、上面が一番高い物に載せる
+    /// </summary>
+    private void CaptureCarryWorks()
+    {
+        if (movers.Count == 0)
+        {
+            return;
+        }
+        if (!EnsureCarryBox())
+        {
+            return;
+        }
+        var margin = Mathf.Max(0f, linearSetting.carryMargin) / 1000f;
+        var up = Vector3.up;
+        foreach (var w in MultiObjectFactoryScript.EnumerateActiveWorks())
+        {
+            if ((w == null) || !w.activeInHierarchy || WorkOwnership.IsOwned(w))
+            {
+                continue;
+            }
+            if (!IsFreeWorkParent(w.transform.parent))
+            {
+                continue;
+            }
+            if (!TryGetCarryWorkBounds(w, out var wb))
+            {
+                continue;
+            }
+            // ワークの下面（形の範囲の一番低い所）
+            var bottom = wb.min.y;
+            var workReach = wb.extents.magnitude + margin;
+            foreach (var mover in movers)
+            {
+                if ((mover.obj == null) || !mover.obj.activeInHierarchy)
+                {
+                    continue;
+                }
+                // シャトル制御で位置をまだ受け取っていないムーバー（経路の 0mm に仮置き）は拾わない
+                if (mover.isShuttle && !mover.shuttleHasValue)
+                {
+                    continue;
+                }
+                var carriers = GetMoverCarriers(mover);
+                Transform best = null;
+                var bestTop = float.MinValue;
+                var bestGap = 0f;
+                var bestName = "";
+                for (var k = 0; k < carryTargets.Count; k++)
+                {
+                    var t = carriers[k];
+                    if ((t == null) || !t.gameObject.activeInHierarchy)
+                    {
+                        continue;
+                    }
+                    var target = carryTargets[k];
+                    var cp = t.position;
+                    // 粗いふるい：載せる物の原点から箱の対角＋ワークの大きさ＋拾う距離より遠いワークは見ない
+                    var sieve = Mathf.Max(target.boxMin.magnitude, target.boxMax.magnitude) + workReach;
+                    if ((wb.center - cp).sqrMagnitude > sieve * sieve)
+                    {
+                        continue;
+                    }
+                    // 載せる物の上面（今の姿勢での箱の 8 隅の一番高い所）
+                    var cr = t.rotation;
+                    var top = float.MinValue;
+                    for (var ci = 0; ci < 8; ci++)
+                    {
+                        top = Mathf.Max(top, (cp + cr * target.Corner(ci)).y);
+                    }
+                    var gap = bottom - top;
+                    if ((Mathf.Abs(gap) > margin) || (top <= bestTop))
+                    {
+                        continue;
+                    }
+                    // ワークの中心が箱の上にあるか（上向きに一番近い箱の軸を除いた 2 軸＝流れ方向と横方向で見る）
+                    var inv = Quaternion.Inverse(cr);
+                    var lc = inv * (wb.center - cp);
+                    var upL = inv * up;
+                    var upAxis = (Mathf.Abs(upL.x) >= Mathf.Abs(upL.y)) && (Mathf.Abs(upL.x) >= Mathf.Abs(upL.z)) ? 0 : (Mathf.Abs(upL.y) >= Mathf.Abs(upL.z) ? 1 : 2);
+                    var inside = true;
+                    for (var a = 0; a < 3; a++)
+                    {
+                        if ((a != upAxis) && ((lc[a] < target.boxMin[a]) || (lc[a] > target.boxMax[a])))
+                        {
+                            inside = false;
+                            break;
+                        }
+                    }
+                    if (!inside)
+                    {
+                        continue;
+                    }
+                    best = t;
+                    bestTop = top;
+                    bestGap = gap;
+                    bestName = target.name;
+                }
+                if (best != null)
+                {
+                    CaptureCarryWork(w, mover, best, bestName, bestGap * up);
+                    break;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// ムーバーの複製の中の、載せる物の Transform（carryTargets と同じ順。見つからない物は null）
+    /// </summary>
+    private Transform[] GetMoverCarriers(MoverInfo mover)
+    {
+        if (moverCarriers.TryGetValue(mover, out var list) && (list.Length == carryTargets.Count))
+        {
+            return list;
+        }
+        list = new Transform[carryTargets.Count];
+        for (var k = 0; k < carryTargets.Count; k++)
+        {
+            Transform t = mover.obj.transform;
+            foreach (var index in carryTargets[k].path)
+            {
+                if ((t == null) || (index >= t.childCount))
+                {
+                    t = null;
+                    break;
+                }
+                t = t.GetChild(index);
+            }
+            list[k] = t;
+            if (t == null)
+            {
+                Debug.LogWarning($"リニア: {name} {MoverName(mover)} の中に載せる物「{carryTargets[k].name}」が見つかりません");
+            }
+        }
+        moverCarriers[mover] = list;
+        return list;
+    }
+
+    /// <summary>
+    /// ワークを拾う：物理を止め、下面を載せる物の上面に合わせ、載せる物からの位置と回転を覚えて所有者になる
+    /// </summary>
+    /// <param name="carrier">載せる物（ヘッドまたはムーバー本体）</param>
+    /// <param name="carrierName">載せる物の名前（ログ用）</param>
+    /// <param name="snap">下面を載せる物の上面へ合わせるために引く量（ワールド）</param>
+    private void CaptureCarryWork(GameObject w, MoverInfo mover, Transform carrier, string carrierName, Vector3 snap)
+    {
+        // 落下中のワークを拾った時は落下を止める（バケットの捕捉と同じ）
+        var fall = w.GetComponent<ConveyorFallScript>();
+        if (fall != null)
+        {
+            Destroy(fall);
+        }
+        var rigi = w.GetComponentInChildren<Rigidbody>();
+        var cw = new LinearWork
+        {
+            obj = w,
+            mover = mover,
+            carrier = carrier,
+            parent = w.transform.parent,
+            rigi = rigi,
+            wasKinematic = (rigi != null) && rigi.isKinematic,
+            wasGravity = (rigi == null) || rigi.useGravity,
+        };
+        if (rigi != null)
+        {
+            rigi.isKinematic = true;
+            rigi.useGravity = false;
+        }
+        w.transform.position -= snap;
+        var inv = Quaternion.Inverse(carrier.rotation);
+        cw.offPos = inv * (w.transform.position - carrier.position);
+        cw.offRot = inv * w.transform.rotation;
+        carriedWorks.RemoveAll(d => (d.obj == null) || (d.obj == w));
+        carriedWorks.Add(cw);
+        WorkOwnership.Claim(w, this);
+        LogCarry($"拾う: {w.name} {MoverName(mover)} {carrierName}（すき間={Vector3.Dot(snap, Vector3.up) * 1000f:F1}mm）");
+    }
+
+    /// <summary>
+    /// 自分で手放す：物理を拾う前に戻し、所有権を返す（ほかの機構が持っている時は触らない）
+    /// </summary>
+    private void ReleaseCarried(LinearWork cw)
+    {
+        if ((cw.obj == null) || WorkOwnership.IsOwnedByOther(cw.obj, this))
+        {
+            return;
+        }
+        RestoreCarriedPhysics(cw);
+        WorkOwnership.Release(cw.obj, this);
+    }
+
+    /// <summary>
+    /// 物理を拾う前に戻す
+    /// </summary>
+    private static void RestoreCarriedPhysics(LinearWork cw)
+    {
+        if (cw.rigi != null)
+        {
+            cw.rigi.isKinematic = cw.wasKinematic;
+            cw.rigi.useGravity = cw.wasGravity;
+        }
+    }
+
+    /// <summary>
+    /// 運んでいるワークを全部手放して台帳を空にする（読み込み直し・ユニットが無くなる時）
+    /// </summary>
+    private void ClearCarried()
+    {
+        foreach (var cw in carriedWorks)
+        {
+            ReleaseCarried(cw);
+        }
+        carriedWorks.Clear();
+    }
+
+    /// <summary>
+    /// ワークを全リニアの台帳から消す（削除・プールへ返す時。AxisMotionBase.ForgetWorkStatic から呼ぶ）。
+    /// プールで使い回すので、物理は拾う前に戻しておく（所有権は呼ぶ側で消す）
+    /// </summary>
+    public static void ForgetCarriedStatic(GameObject work)
+    {
+        if (work == null)
+        {
+            return;
+        }
+        foreach (var u in linearUnits)
+        {
+            if (u == null)
+            {
+                continue;
+            }
+            for (var i = u.carriedWorks.Count - 1; i >= 0; i--)
+            {
+                var cw = u.carriedWorks[i];
+                if (cw.obj == work)
+                {
+                    u.LogCarry($"手放す（削除）: {work.name} {MoverName(cw.mover)}");
+                    RestoreCarriedPhysics(cw);
+                    u.carriedWorks.RemoveAt(i);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// 拾ってよい置き場所か（親なし・ワークの生成先・固定位置の生成先だけ。
+    /// ほかの物の子＝吸盤などが親子付けで持っているワークは拾わない）
+    /// </summary>
+    private static bool IsFreeWorkParent(Transform parent)
+    {
+        if (parent == null)
+        {
+            return true;
+        }
+        if (parent.GetComponent<MultiObjectFactoryScript>() != null)
+        {
+            return true;
+        }
+        return (parent.name == "ObjectFactory") || parent.name.StartsWith("FixedCreate_");
+    }
+
+    /// <summary>
+    /// ワークの形の範囲（ワールド。レンダラが無ければ false）
+    /// </summary>
+    private bool TryGetCarryWorkBounds(GameObject w, out Bounds bounds)
+    {
+        bounds = default;
+        var has = false;
+        foreach (var rend in CachedRenderers(w))
+        {
+            if (rend == null)
+            {
+                continue;
+            }
+            if (!has)
+            {
+                bounds = rend.bounds;
+                has = true;
+            }
+            else
+            {
+                bounds.Encapsulate(rend.bounds);
+            }
+        }
+        return has;
+    }
+
+    /// <summary>
+    /// 載せる物の一覧と箱を求める（1 回だけ。ムーバーの元モデルから）。
+    /// ムーバーの元モデルの中にヘッド（子ユニット）があれば、ヘッドの動く物（子ユニットのモデル）ごとに 1 件。
+    /// 無ければムーバー本体の 1 件。箱は載せる物の形（ほかの子ユニット・ワーク・生成先は除く）の 8 隅を、
+    /// 載せる物の姿勢基準（実寸 m）にして囲む。複製したムーバーは同じ形・同じ並びなので、どのムーバーにも使える
+    /// </summary>
+    private bool EnsureCarryBox()
+    {
+        if (carryBoxReady)
+        {
+            return true;
+        }
+        if (carryBoxWarned || (moveObject == null))
+        {
+            return false;
+        }
+        carryTargets.Clear();
+        moverCarriers.Clear();
+        var root = moveObject.transform;
+        // ヘッド（子ユニット）を探す：ユニットの子のうち、ユニットで、ムーバーの元モデルの下にある物
+        if (unitSetting?.children != null)
+        {
+            foreach (var child in unitSetting.children)
+            {
+                if (!child.isUnit || (child.childObject == null) || !child.childObject.transform.IsChildOf(root) || (child.childObject.transform == root))
+                {
+                    continue;
+                }
+                // 動く物＝子ユニットのモデル（moveObject）。見つからなければ子ユニットの入れ物そのもの
+                var headUnit = child.childObject.transform;
+                var headMove = child.childObject.GetComponent<KssBaseScript>()?.unitSetting?.moveObject;
+                var carrier = ((headMove != null) && headMove.transform.IsChildOf(headUnit)) ? headMove.transform : headUnit;
+                AddCarryTarget(carrier, root, $"ヘッド「{child.name}」");
+            }
+        }
+        if (carryTargets.Count == 0)
+        {
+            // ヘッドが無い：ムーバー本体
+            AddCarryTarget(root, root, "本体");
+        }
+        if (carryTargets.Count == 0)
+        {
+            carryBoxWarned = true;
+            Debug.LogWarning($"リニア: {name} ムーバーのモデルに形が無いため、ワークを拾えません");
+            return false;
+        }
+        carryBoxReady = true;
+        foreach (var target in carryTargets)
+        {
+            var size = (target.boxMax - target.boxMin) * 1000f;
+            LogCarry($"載せる物 {target.name} の箱 {size.x:F0}×{size.y:F0}×{size.z:F0}mm 拾う距離={linearSetting.carryMargin:F1}mm");
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// 載せる物を 1 件足す（形が無ければ足さない）
+    /// </summary>
+    /// <param name="carrier">載せる物（元モデルの中）</param>
+    /// <param name="root">ムーバーの元モデル</param>
+    private void AddCarryTarget(Transform carrier, Transform root, string label)
+    {
+        var inv = Quaternion.Inverse(carrier.rotation);
+        var min = Vector3.positiveInfinity;
+        var max = Vector3.negativeInfinity;
+        var has = false;
+        var stack = new Stack<Transform>();
+        stack.Push(carrier);
+        while (stack.Count > 0)
+        {
+            var node = stack.Pop();
+            // ほかの子ユニット（ユニットのスクリプトが付いた入れ物）・ワーク・ワークの生成先は載せる物の形に入れない
+            if ((node != carrier) &&
+                ((node.GetComponent<KssBaseScript>() != null) || (node.GetComponent<ObjectScript>() != null) || (node.name == "ObjectFactory")))
+            {
+                continue;
+            }
+            var mf = node.GetComponent<MeshFilter>();
+            if ((mf != null) && (mf.sharedMesh != null))
+            {
+                var b = mf.sharedMesh.bounds;
+                for (var ci = 0; ci < 8; ci++)
+                {
+                    var corner = b.center + Vector3.Scale(b.extents, new Vector3((ci & 1) == 0 ? -1f : 1f, (ci & 2) == 0 ? -1f : 1f, (ci & 4) == 0 ? -1f : 1f));
+                    var local = inv * (mf.transform.TransformPoint(corner) - carrier.position);
+                    min = Vector3.Min(min, local);
+                    max = Vector3.Max(max, local);
+                    has = true;
+                }
+            }
+            for (var i = 0; i < node.childCount; i++)
+            {
+                stack.Push(node.GetChild(i));
+            }
+        }
+        if (!has)
+        {
+            Debug.LogWarning($"リニア: {name} 載せる物 {label} に形が無いため、そこには載せません");
+            return;
+        }
+        // ムーバーの元モデルから載せる物までの子の番号の並び（複製の中で同じ物を引くため）
+        var path = new List<int>();
+        for (var t = carrier; (t != null) && (t != root); t = t.parent)
+        {
+            path.Insert(0, t.GetSiblingIndex());
+        }
+        carryTargets.Add(new CarryTarget
+        {
+            name = label,
+            path = path.ToArray(),
+            boxMin = min,
+            boxMax = max,
+        });
+    }
+
+    /// <summary>
+    /// ログに出すムーバーの名前
+    /// </summary>
+    private static string MoverName(MoverInfo mover)
+    {
+        if (mover == null)
+        {
+            return "";
+        }
+        return mover.isShuttle ? $"シャトル「{mover.shuttleName}」" : $"ムーバー{mover.id + 1}";
+    }
+
+    /// <summary>
+    /// 拾う・手放すのログ（logCarry が true の時だけ）
+    /// </summary>
+    private void LogCarry(string message)
+    {
+        if (logCarry)
+        {
+            Debug.Log($"[Linear] {name} {message}");
+        }
+    }
+    #endregion ワークを運ぶ
 
     #region シャトル制御
     /// <summary>

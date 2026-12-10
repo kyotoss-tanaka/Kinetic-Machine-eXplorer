@@ -2611,7 +2611,7 @@ public class AxisMotionBase : KinematicsBase
     private readonly Dictionary<GameObject, MeshFilter[]> mfCache = new Dictionary<GameObject, MeshFilter[]>();
 
     /// <summary>レンダラ一覧（キャッシュ。確認表示の箱は除外）</summary>
-    private Renderer[] CachedRenderers(GameObject go)
+    protected Renderer[] CachedRenderers(GameObject go)
     {
         if (!rendCache.TryGetValue(go, out var rends))
         {
@@ -3075,6 +3075,8 @@ public class AxisMotionBase : KinematicsBase
             u.backetWorks.RemoveAll(d => d.obj == work);
             u.freeWorks.RemoveAll(d => d.obj == work);
         }
+        // リニアのムーバーが運んでいるワークの台帳からも消す
+        MotionLinear.ForgetCarriedStatic(work);
         WorkOwnership.Forget(work);
     }
 

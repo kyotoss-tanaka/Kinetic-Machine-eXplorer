@@ -970,6 +970,10 @@ namespace Parameters
         public int posDir { get; set; } = 1;
         /// <summary>シャトル（シャトル制御）</summary>
         public List<ShuttleInfo> shuttles { get; set; } = new();
+        /// <summary>ワークを運ぶ（ムーバーの上に載ったワークを拾い、一緒に動かす。省略・false なら今まで通り運ばない）</summary>
+        public bool carry { get; set; } = false;
+        /// <summary>拾う距離(mm)。ワークの下面とムーバーの上面がこの距離以内なら拾う（省略時 5）</summary>
+        public float carryMargin { get; set; } = 5f;
         /// <summary>シャトル制御か（mode が "Tag"）</summary>
         [JsonIgnore]
         public bool isShuttleMode => mode == "Tag";
