@@ -443,7 +443,7 @@ namespace Parameters
         /// </summary>
         public int offset { get; set; }
         /// <summary>
-        /// 加速度設定 0:加速度(G) 1:時間
+        /// 加速度設定 0:加速度(G) 1:時間 2:角加速度(deg/s²。直動は mm/s²)
         /// </summary>
         public int acl { get; set; }
         /// <summary>

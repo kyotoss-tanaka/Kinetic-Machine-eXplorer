@@ -1484,7 +1484,13 @@ public class MotionInternal : AxisMotionBase
             else
             {
                 // 加速度設定
-                if (isRotate)
+                if (unitSetting.actionSetting.acl == 2)
+                {
+                    // 角加速度（deg/s²。直動は mm/s²）で指定（KMXTool のユニットの加減速の指定。図面の「Am=8639deg/s^2」）：そのまま使う
+                    action.aclVal = action.acl;
+                    action.dclVal = action.dcl;
+                }
+                else if (isRotate)
                 {
                     // 回転の軸の加速度（G）は、腕の先の加速度とみなす（田中さん 12/7）。
                     // 角加速度 [°/s²] = G × 9800 mm/s² ÷ 腕の長さ [mm] × 180/π（腕の長さ＝回転の中心から、この軸で回る部品の一番遠い所まで）
