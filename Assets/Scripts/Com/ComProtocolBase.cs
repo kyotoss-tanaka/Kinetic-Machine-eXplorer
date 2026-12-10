@@ -276,6 +276,11 @@ public class ComProtocolBase : ComBaseScript, ITagCom
     protected bool IsConnected;
 
     /// <summary>
+    /// 接続しているか（リニアのシャトル制御が通信断を見るのに使う）
+    /// </summary>
+    public bool Connected => IsConnected;
+
+    /// <summary>
     /// 送信カウンタ
     /// </summary>
     [SerializeField]

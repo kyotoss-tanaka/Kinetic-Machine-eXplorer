@@ -136,9 +136,67 @@ public class MotionLinear : AxisMotionBase
             Collision
         }
         /// <summary>
+        /// シャトルの状態（シャトル制御）
+        /// </summary>
+        public enum ShuttleStatus
+        {
+            /// <summary>まだ値を受け取っていない（経路の 0mm に置いておく）</summary>
+            NotReceived,
+            /// <summary>値を受け取れている（表示して動く）</summary>
+            Receiving,
+            /// <summary>通信が切れた（最後の位置で表示）</summary>
+            Disconnected,
+            /// <summary>タグが見つからない（経路の 0mm に置いておく）</summary>
+            NoTag
+        }
+        /// <summary>
         /// ID
         /// </summary>
         public int id;
+        /// <summary>
+        /// シャトル制御のムーバーか（位置タグの値の所に置く。行き先の判断・干渉計算はしない）
+        /// </summary>
+        public bool isShuttle;
+        /// <summary>
+        /// シャトル名（シャトル制御）
+        /// </summary>
+        public string shuttleName = "";
+        /// <summary>
+        /// 位置タグ（シャトル制御）
+        /// </summary>
+        public string shuttleTag = "";
+        /// <summary>
+        /// 位置タグの情報（シャトル制御。見つかるまでは null）
+        /// </summary>
+        public TagInfo shuttleTagInfo;
+        /// <summary>
+        /// シャトルの状態（シャトル制御）
+        /// </summary>
+        public ShuttleStatus shuttleStatus = ShuttleStatus.NotReceived;
+        /// <summary>
+        /// 最後に受け取ったタグの値（シャトル制御）
+        /// </summary>
+        public double shuttleValue;
+        /// <summary>
+        /// 一度でも値を受け取ったか（シャトル制御。通信断のときに最後の位置で表示する）
+        /// </summary>
+        public bool shuttleHasValue;
+        /// <summary>
+        /// シャトルの状態の表示名
+        /// </summary>
+        public string txtShuttleStatus
+        {
+            get
+            {
+                switch (shuttleStatus)
+                {
+                    case ShuttleStatus.Receiving: return "受信中";
+                    case ShuttleStatus.Disconnected: return "通信断";
+                    case ShuttleStatus.NoTag: return "タグなし";
+                    default: return "未受信";
+                }
+            }
+        }
         /// <summary>
         /// オブジェクト
         /// </summary>
@@ -278,6 +336,10 @@ public class MotionLinear : AxisMotionBase
         {
             get
             {
+                if (isShuttle)
+                {
+                    return txtShuttleStatus;
+                }
                 if (motion.act)
                 {
                     // 動作中
@@ -326,6 +388,11 @@ public class MotionLinear : AxisMotionBase
         {
             get
             {
+                if (isShuttle)
+                {
+                    // 経路上の位置（mm）。値を受け取るまでは出さない
+                    return shuttleHasValue ? $"{pos * 1000f:0.0}mm" : "---";
+                }
                 if (motion.act)
                 {
                     return $"{motion.pos.ToString("0.000")} / {motion.target.ToString("0.000")}";
@@ -344,6 +411,11 @@ public class MotionLinear : AxisMotionBase
             get
             {
                 var ret = "---";
+                if (isShuttle)
+                {
+                    // シャトル制御：処理時間の列にタグの値を出す
+                    return shuttleHasValue ? shuttleValue.ToString("0.###") : ret;
+                }
                 if (motion.processing)
                 {
                     ret = $"{processTime} / {processTimeMax}";
@@ -1246,6 +1318,41 @@ public class MotionLinear : AxisMotionBase
     /// 衝突検知用に決まった時間以上は分割処理
     /// </summary>
     private const long cycleMax = 30;
+
+    /// <summary>
+    /// シャトル制御か（LinearInfo.json の mode が "Tag"）。位置タグの値の所にムーバーを置くだけで、ポイントの処理はしない
+    /// </summary>
+    private bool isShuttleMode;
+
+    /// <summary>
+    /// 最後に受信できてから、この時間（秒）を過ぎたら通信断とする
+    /// </summary>
+    private const double ShuttleRecvTimeoutSec = 1.0;
+
+    /// <summary>
+    /// 見つからない位置タグを探し直す間隔（秒）
+    /// </summary>
+    private const float ShuttleTagRetrySec = 0.5f;
+
+    /// <summary>
+    /// 起動してから、タグが見つからない警告を出すまでの時間（秒。通信がタグを登録し終わるのを待つ）
+    /// </summary>
+    private const float ShuttleTagWarnSec = 5f;
+
+    /// <summary>
+    /// 次に位置タグを探し直す時刻（Time.unscaledTime）
+    /// </summary>
+    private float shuttleTagRetryAt;
+
+    /// <summary>
+    /// シャトル制御を始めた時刻（Time.unscaledTime）
+    /// </summary>
+    private float shuttleStartAt;
+
+    /// <summary>
+    /// タグが見つからない警告を出したシャトル（同じものは 1 回だけ出す）
+    /// </summary>
+    private readonly HashSet<int> shuttleTagWarned = new();
     #endregion メンバー定義
 
     #region 関数定義
@@ -1254,6 +1361,12 @@ public class MotionLinear : AxisMotionBase
     /// </summary>
     protected override void FixedUpdate()
     {
+        // シャトル制御：位置タグの値の所にムーバーを置くだけ（ポイント処理・完了タグの出力・干渉計算はしない）
+        if (isShuttleMode)
+        {
+            UpdateShuttles();
+            return;
+        }
         // サイクルタグ設定（未解決のときだけ探す）
         // ※解決後も毎フレーム Find していたため、ラムダのクロージャ割り当てと線形探索の
         //   コストを無駄に払っていた。結果は cycleTag が null のときしか使われないので挙動は同一
@@ -1593,6 +1706,23 @@ public class MotionLinear : AxisMotionBase
             // リニアパス作成
             CreateLinearPathPoints();
 
+            if (linearSetting.isShuttleMode)
+            {
+                isShuttleMode = true;
+                // 経路の 0mm（原点の球）を合わせるオフセット（ポイント制御と同じ）
+                moverOffsetPos = linearSetting.offset / 1000f;
+                // シャトル制御：シャトル表の順にムーバーを作る（設定がおかしければ警告して作らない）
+                if (CheckShuttleSetting())
+                {
+                    CreateShuttleMovers();
+                }
+                // 経路ライン・ポイントの位置の目安（Ctrl+Shift押下中のみ表示）
+                CreateLinearPathLine();
+                CreateShuttleMarkers();
+                sw.Restart();
+                return;
+            }
+
             // ムーバー作成
             CreateMoverObject();
 
@@ -1632,6 +1762,225 @@ public class MotionLinear : AxisMotionBase
                 return new List<string>();
         }
     }
+
+    #region シャトル制御
+    /// <summary>
+    /// シャトル制御の設定を検査する（ロード時に 1 回）。おかしければ警告して false（ムーバーを作らない）
+    /// </summary>
+    private bool CheckShuttleSetting()
+    {
+        var ok = true;
+        if (linearSetting.posRate <= 0)
+        {
+            Debug.LogWarning($"リニア: {name} シャトル制御の単位系（posRate={linearSetting.posRate}）が正しくないため、ムーバーを作りません");
+            ok = false;
+        }
+        if ((linearSetting.shuttles == null) || (linearSetting.shuttles.Count == 0))
+        {
+            Debug.LogWarning($"リニア: {name} シャトル制御のシャトルが 1 台もないため、ムーバーを作りません");
+            ok = false;
+        }
+        if (totalLength <= 0f)
+        {
+            Debug.LogWarning($"リニア: {name} 経路の周長が 0 のため、シャトルのムーバーを作りません");
+            ok = false;
+        }
+        if ((loopPathPoints == null) || (loopPathPoints.Count <= 4))
+        {
+            Debug.LogWarning($"リニア: {name} 経路が作成できないため、シャトルのムーバーを作りません");
+            ok = false;
+        }
+        if (ok)
+        {
+            Debug.Log($"リニア: {name} シャトル制御 {linearSetting.shuttles.Count} 台 posRate={linearSetting.posRate} posDir={ShuttleDir}");
+        }
+        return ok;
+    }
+
+    /// <summary>
+    /// 方向（1：正／-1：逆。それ以外は 1）
+    /// </summary>
+    private int ShuttleDir => linearSetting.posDir == -1 ? -1 : 1;
+
+    /// <summary>
+    /// シャトルのムーバーを作る（シャトル表の順に、ユニットのモデルを複製する）。
+    /// 値を受け取るまでは経路の 0mm に表示しておく（隠すと、読み込みの後で付くクリック選択用の当たり判定が付かず、Ctrl+クリックできない）。
+    /// 干渉は計算しないので、前後のつながりは持たない
+    /// </summary>
+    private void CreateShuttleMovers()
+    {
+        // ムーバーの元モデルを無効化
+        moveObject.SetActive(false);
+        foreach (var shuttle in linearSetting.shuttles)
+        {
+            var mover = new MoverInfo
+            {
+                id = movers.Count,
+                // 親を指定して複製する（親なし複製だと祖先のスケールが失われる）
+                obj = Instantiate(moveObject, moveObject.transform.parent),
+                pointno = -1,
+                pos = 0f,
+                length = totalLength,
+                isShuttle = true,
+                shuttleName = string.IsNullOrEmpty(shuttle.name) ? $"SH{movers.Count + 1:00}" : shuttle.name,
+                shuttleTag = (shuttle.tag ?? "").Trim(),
+                shuttleStatus = MoverInfo.ShuttleStatus.NotReceived,
+            };
+            mover.obj.name = $"{moveObject.name}_{mover.shuttleName}";
+            RenewMover(mover);
+            mover.obj.SetActive(true);
+            movers.Add(mover);
+        }
+        shuttleStartAt = Time.unscaledTime;
+        shuttleTagRetryAt = 0f;
+        shuttleTagWarned.Clear();
+    }
+
+    /// <summary>
+    /// ポイントの位置の目安（Ctrl+Shift押下中のみ）。
+    /// ポイントは処理に使わず、ポイント設定の位置に球と「ポイント名 位置mm」を出す（色はポイント制御と同じ）
+    /// </summary>
+    private void CreateShuttleMarkers()
+    {
+        var labels = new List<(Transform anchor, Func<string> text, UnityEngine.Color color)>();
+        if ((pathLineObj != null) && (totalLength > 0f) && (linearSetting.points != null))
+        {
+            var orange = new UnityEngine.Color(1f, 0.55f, 0f);
+            var mats = new Dictionary<UnityEngine.Color, Material>();
+            // 直径はワールド実寸で約20mm（親のスケールを打ち消す）
+            var ls = pathLineObj.transform.lossyScale;
+            var size = new Vector3(
+                0.02f / Mathf.Max(Mathf.Abs(ls.x), 1e-6f),
+                0.02f / Mathf.Max(Mathf.Abs(ls.y), 1e-6f),
+                0.02f / Mathf.Max(Mathf.Abs(ls.z), 1e-6f));
+            foreach (var point in linearSetting.points)
+            {
+                if (string.IsNullOrWhiteSpace(point.name))
+                {
+                    continue;
+                }
+                var color = point.type == "PP" ? UnityEngine.Color.cyan
+                          : point.type == "BUFF" ? UnityEngine.Color.green
+                          : orange;
+                if (!mats.TryGetValue(color, out var mat))
+                {
+                    mat = MakePathLineMaterial(color);
+                    mats[color] = mat;
+                }
+                var target = (point.pos / 1000f) % totalLength;
+                if (target < 0f)
+                {
+                    target += totalLength;
+                }
+                GetPositionOnLoop(target + moverOffsetPos, out var p, out _);
+                var marker = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                marker.name = $"PointMarker_{point.name}";
+                Destroy(marker.GetComponent<Collider>());
+                marker.transform.SetParent(pathLineObj.transform, false);
+                marker.transform.localPosition = p;
+                marker.transform.localScale = size;
+                if (mat != null)
+                {
+                    marker.GetComponent<Renderer>().sharedMaterial = mat;
+                }
+                var text = $"{point.name}\n{target * 1000f:0.#}mm";
+                labels.Add((marker.transform, () => text, color));
+            }
+        }
+        // シャトルの名前・位置・状態は 3D に出さない（全台に付くと見にくい）。Ctrl+クリックで開くユニット情報の表で見る
+        BacketPathOverlay.RegisterLabels(name, labels);
+    }
+
+    /// <summary>
+    /// シャトルのムーバーを置く（毎フレーム）：状態を決め、受け取れていれば位置を計算して経路の上に置く。
+    /// 補間はせず、最後に受け取った値で置く。KMX からは書き込まない
+    /// </summary>
+    private void UpdateShuttles()
+    {
+        if ((movers.Count == 0) || (totalLength <= 0f))
+        {
+            return;
+        }
+        // 見つからない位置タグは、間をあけて探し直す（通信が後からタグを登録することがある）
+        var retry = Time.unscaledTime >= shuttleTagRetryAt;
+        if (retry)
+        {
+            shuttleTagRetryAt = Time.unscaledTime + ShuttleTagRetrySec;
+        }
+        var now = System.Diagnostics.Stopwatch.GetTimestamp();
+        foreach (var mover in movers)
+        {
+            // ④ 状態
+            if (mover.shuttleTagInfo == null)
+            {
+                if (retry && (mover.shuttleTag != ""))
+                {
+                    TagInfo info = null;
+                    GetTagValue(mover.shuttleTag, ref info);
+                    mover.shuttleTagInfo = info;
+                }
+                if (mover.shuttleTagInfo == null)
+                {
+                    mover.shuttleStatus = MoverInfo.ShuttleStatus.NoTag;
+                    mover.shuttleHasValue = false;
+                    if ((Time.unscaledTime - shuttleStartAt >= ShuttleTagWarnSec) && shuttleTagWarned.Add(mover.id))
+                    {
+                        Debug.LogWarning($"リニア: {name} シャトル「{mover.shuttleName}」の位置タグ「{mover.shuttleTag}」が見つかりません（機番 {unitSetting.mechId}）");
+                    }
+                    // 置き場所が分からないので 0mm のまま
+                    continue;
+                }
+            }
+            var received = IsShuttleTagReceived(mover.shuttleTagInfo, now);
+            if (received)
+            {
+                mover.shuttleStatus = MoverInfo.ShuttleStatus.Receiving;
+                mover.shuttleHasValue = true;
+                // ⑤ 位置：値 ÷ posRate（m）× 方向。⑥ 周長で折り返す（負なら周長を足す）
+                var info = mover.shuttleTagInfo;
+                mover.shuttleValue = info.isFloat ? info.fValue : info.Value;
+                var m = (float)(mover.shuttleValue / linearSetting.posRate * ShuttleDir) % totalLength;
+                if (m < 0f)
+                {
+                    m += totalLength;
+                }
+                mover.pos = m;
+            }
+            else
+            {
+                // 受け取ったことがあれば通信断（最後の位置で表示）、無ければ未受信（表示しない）
+                mover.shuttleStatus = mover.shuttleHasValue ? MoverInfo.ShuttleStatus.Disconnected : MoverInfo.ShuttleStatus.NotReceived;
+            }
+            if (received)
+            {
+                RenewMover(mover);
+            }
+        }
+    }
+
+    /// <summary>
+    /// 位置タグの値を受け取れているか。
+    /// 直接通信のタグは、接続していて、最後に受信できてから ShuttleRecvTimeoutSec 以内なら受け取れている。
+    /// 内部デバイス・記録の再生・直接通信でないタグは、いつも受け取れている
+    /// </summary>
+    private static bool IsShuttleTagReceived(TagInfo info, long now)
+    {
+        if (GlobalScript.isSystemRecorder)
+        {
+            return true;
+        }
+        if (!(info.Owner is ComProtocolBase com))
+        {
+            return true;
+        }
+        if ((com == null) || !com.Connected || (com.lastRecvStartTs == 0))
+        {
+            return false;
+        }
+        var age = (now - com.lastRecvStartTs) / (double)System.Diagnostics.Stopwatch.Frequency;
+        return age <= ShuttleRecvTimeoutSec;
+    }
+    #endregion シャトル制御
 
     #region リニアパス作成
     /// <summary>

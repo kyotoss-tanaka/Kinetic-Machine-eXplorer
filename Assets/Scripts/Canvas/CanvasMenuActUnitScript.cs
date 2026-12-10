@@ -32,7 +32,34 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
         public TextMeshProUGUI txtStat;
         public TextMeshProUGUI txtProcess;
         public MotionLinear.MoverInfo mover;
+        /// <summary>行の文字の元の色（選んだシャトルの行を目立たせた後に戻す）</summary>
+        public Color normalColor;
     }
+
+    /// <summary>
+    /// Ctrl+クリックで選んだシャトルの行の文字の色（組立の一覧で選んだ物と同じ橙）
+    /// </summary>
+    private static readonly Color SelectedMoverColor = new Color(1f, 0.5f, 0f);
+
+    /// <summary>
+    /// 3D で Ctrl+クリックして選んだ物（クリックした部品そのもの）
+    /// </summary>
+    private GameObject clickedObject;
+
+    /// <summary>
+    /// 前のフレームで選ばれていた物（選択が変わった時だけ、選んだシャトルを探し直す）
+    /// </summary>
+    private GameObject prvSelectedObject;
+
+    /// <summary>
+    /// Ctrl+クリックで選んだシャトルの行（ムーバーの表の添字。無ければ -1）
+    /// </summary>
+    private int selectedMoverIndex = -1;
+
+    /// <summary>
+    /// 選んだシャトルの行まで表を送るのを待っているか（表を作り直した後に送る）
+    /// </summary>
+    private bool isMoverScrollPending;
 
     private class LinearPointInfo
     {
@@ -270,6 +297,9 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
     protected override void Awake()
     {
         base.Awake();
+        // Ctrl+クリックで選んだ物を覚える（この後で組立の一覧がユニットを選び直し、GlobalScript.selectedObject はユニットに変わるため）。
+        // 画面が閉じている時のクリックでも開くので、有効・無効ではなく作った時から受け取る
+        EventManager.Instance.RegisterObjectSelect(OnClickedObject);
 
         // オブジェクト取得
         dropDown = GetComponentsInChildren<TMP_Dropdown>().ToList().Find(d => d.name == "DropUnitName");
@@ -323,6 +353,20 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
     protected override void Start()
     {
         base.Start();
+    }
+
+    protected override void OnDestroy()
+    {
+        EventManager.Instance.UnregisterObjectSelect(OnClickedObject);
+        base.OnDestroy();
+    }
+
+    /// <summary>
+    /// 3D で Ctrl+クリックして選んだ物（選択解除は null）
+    /// </summary>
+    private void OnClickedObject(GameObject clicked)
+    {
+        clickedObject = clicked;
     }
 
     /// <summary>
@@ -445,6 +489,8 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
                     moverInfos[i].txtStat.text = motionLinear.movers[i].txtStatus;
                     moverInfos[i].txtProcess.text = motionLinear.movers[i].txtProcessTime;
                 }
+                // Ctrl+クリックで選んだシャトル（ムーバー）の行を目立たせ、その行まで表を送る
+                UpdateSelectedMover();
                 for (var i = 0; i < pointsInfos.Count; i++)
                 {
                     pointsInfos[i].txtStart.color = GetTagValue(pointsInfos[i].devStart, ref pointsInfos[i].tagStart) == 1 ? Color.blue : Color.red;
@@ -883,6 +929,53 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
     }
 
     /// <summary>
+    /// Ctrl+クリックで選んだ物がリニアのムーバー（またはその部品）なら、ムーバーの表のその行を目立たせ、その行まで表を送る。
+    /// 選んだ物はムーバーの複製の下にあるので、どのムーバーの下かで行を決める
+    /// </summary>
+    private void UpdateSelectedMover()
+    {
+        if (motionLinear == null)
+        {
+            return;
+        }
+        var selected = clickedObject;
+        if (!ReferenceEquals(selected, prvSelectedObject))
+        {
+            prvSelectedObject = selected;
+            selectedMoverIndex = -1;
+            if (selected != null)
+            {
+                selectedMoverIndex = motionLinear.movers.FindIndex(m => (m.obj != null) && selected.transform.IsChildOf(m.obj.transform));
+            }
+            isMoverScrollPending = selectedMoverIndex >= 0;
+        }
+        for (var i = 0; i < moverInfos.Count; i++)
+        {
+            var info = moverInfos[i];
+            var color = i == selectedMoverIndex ? SelectedMoverColor : info.normalColor;
+            if (info.txtId.color != color)
+            {
+                info.txtId.color = color;
+                info.txtPos.color = color;
+                info.txtStat.color = color;
+                info.txtProcess.color = color;
+            }
+        }
+        // 表ができてから（ユニットを選んだ直後は行を作り直すので）、選んだ行が見える所まで送る
+        if (isMoverScrollPending && (selectedMoverIndex >= 0) && (selectedMoverIndex < moverInfos.Count) && (linearScrollRectMover != null))
+        {
+            isMoverScrollPending = false;
+            var content = linearScrollRectMover.content;
+            var viewHeight = ((RectTransform)linearScrollMover.transform).rect.height;
+            var maxY = Mathf.Max(0f, moverInfos.Count * 30f - viewHeight);
+            // 選んだ行の 2 行上から見せる
+            var y = Mathf.Clamp((selectedMoverIndex - 2) * 30f, 0f, maxY);
+            content.anchoredPosition = new Vector2(content.anchoredPosition.x, y);
+            UpdateItemsMover(Mathf.Clamp(Mathf.FloorToInt(y / 30), 0, Mathf.Max(0, moverInfos.Count - 6)));
+        }
+    }
+
+    /// <summary>
     /// ムーバースクロール
     /// </summary>
     /// <param name="scroll"></param>
@@ -1180,7 +1273,8 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
                         m.transform.localEulerAngles = linearContentsMover.transform.localEulerAngles;
                         m.transform.localPosition = new Vector3(0, offset, 0);
                         var txtId = m.GetComponentsInChildren<TextMeshProUGUI>().ToList().Find(d => d.name == "TxtId");
-                        txtId.text = (i + 1).ToString();
+                        // シャトル制御は No の列にシャトル名を出す（位置・状態・値は MoverInfo の表示用の文字が切り替える）
+                        txtId.text = mover.isShuttle ? mover.shuttleName : (i + 1).ToString();
                         moverInfos.Add(new LinearMoverInfo
                         {
                             mover = mover,
@@ -1188,8 +1282,12 @@ public class CanvasMenuActUnitScript : CanvasMenuBaseScript
                             txtId = txtId,
                             txtPos = m.GetComponentsInChildren<TextMeshProUGUI>().ToList().Find(d => d.name == "TxtPos"),
                             txtStat = m.GetComponentsInChildren<TextMeshProUGUI>().ToList().Find(d => d.name == "TxtStat"),
-                            txtProcess = m.GetComponentsInChildren<TextMeshProUGUI>().ToList().Find(d => d.name == "TxtProcess")
+                            txtProcess = m.GetComponentsInChildren<TextMeshProUGUI>().ToList().Find(d => d.name == "TxtProcess"),
+                            normalColor = txtId.color
                         });
+                        // 表を作り直したので（別のリニアのこともある）、次の更新で選んだシャトルを探し直して、その行まで送る
+                        prvSelectedObject = null;
+                        selectedMoverIndex = -1;
                         m.SetActive(true);
                         offset -= 30;
                     }
