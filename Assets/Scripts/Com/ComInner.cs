@@ -241,6 +241,17 @@ public class ComInner : ComBaseScript, ITagCom
     private long prvElapsedMilliseconds = 0;
 
     /// <summary>
+    /// 時計を仮想時間で進めるか（true：物理の 1 ステップごとに Fixed Timestep × 倍率だけ進める。false：以前の実時間）。
+    /// 実時間だと、処理が重い時に 1 フレームで物理のステップが何回も回っても時計は最初の 1 回でまとめて進み、
+    /// 物理（1 フレーム 0.06 秒まで）とも比が変わって、受け渡しの位置などが負荷でばらついた。
+    /// 仮想時間なら、重い時は全体がゆっくり進むだけで結果は変わらない（エミュレータに合わせる時と同じ考え方）
+    /// </summary>
+    public static bool useVirtualTime = true;
+
+    /// <summary>仮想時間の 1 ms に満たない端数（倍率で 1 ステップが整数 ms にならない時の分を持ち越す）</summary>
+    private double virtualCarryMs;
+
+    /// <summary>
     /// 読み込み後の最初の更新を済ませたか
     /// </summary>
     private bool started = false;
@@ -359,6 +370,14 @@ public class ComInner : ComBaseScript, ITagCom
         {
             elapsedMilliseconds += step;
             step = 0;
+        }
+        else if (useVirtualTime)
+        {
+            // 仮想時間：この物理ステップの分だけ進める（Stop で止まり、倍率で速くなる）
+            virtualCarryMs += isStop ? 0.0 : Time.fixedDeltaTime * 1000.0 * timeRate;
+            var whole = (long)Math.Floor(virtualCarryMs + 1e-6);
+            virtualCarryMs -= whole;
+            elapsedMilliseconds += whole;
         }
         else
         {
