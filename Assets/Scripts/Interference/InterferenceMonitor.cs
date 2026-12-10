@@ -99,7 +99,7 @@ namespace KMX.Interference
     ///   ロボット（時間割の軸 X・Y・Z から目標を受ける物）は、その軸の位置から目標を当てて関節を決める。
     /// - 形：ユニットの動作オブジェクト（ロボットは関節で動く部品）の下の、CAD の部品（メッシュ）ごとの凸包（PartShapeBuilder）。
     /// - 距離：凸包どうしの最短距離（GJK）。重なっている時は深さを求めず、少しだけ負の値にする。
-    /// - 組：同じユニットどうし・どちらも動かない組・すぐ上に載っている組（親子）は調べない。
+    /// - 組：同じユニットどうし・どちらも動かない組・すぐ上に載っている組（親子）・同じチャックの元と爪や爪どうしは調べない。
     ///   1 周の間に動く範囲（箱）に余裕代を足しても重ならない組も外す。1 周ずっと重なっている組は、取付の関係と見て外す（ログに出す）。
     /// - 時刻：1 ms ごとが基本。組ごとに「すき間 ÷ 2 つの部品の速さの和」だけ先まで、その組は調べない
     ///   （0 と余裕代のどちらにも届かない間）。境目に近い間は 1 ms ごとに調べる。
@@ -224,6 +224,8 @@ namespace KMX.Interference
         private readonly HashSet<Transform> boundaries = new();
         private readonly List<string> skipped = new();
         private readonly List<string> shared = new();
+        /// <summary>同じチャック（挟むユニット）のまとまり：ユニットのキー → 元のユニットのキー。元と爪・爪どうしは調べない</summary>
+        private readonly Dictionary<string, string> chuckGroup = new();
         private bool wasLoading;
         /// <summary>形から除いたワーク（段ボール・流れる物）の数</summary>
         private int works;
@@ -255,6 +257,9 @@ namespace KMX.Interference
             if (Instance == null)
             {
                 Instance = this;
+                // 読み直しで static の GlobalScript.isCollision が false に戻り、凸包を描かなくなっていた。
+                // 保存してある干渉チェックの ON/OFF を入れ直す（画面のチェックは保存した値を見ているので ON のままに見える）
+                GlobalScript.isCollision = AppSettings.UseCollision;
             }
         }
 
@@ -428,6 +433,7 @@ namespace KMX.Interference
         private void ClearResults()
         {
             links.Clear();
+            chuckGroup.Clear();
             parts.Clear();
             pairs.Clear();
             livePairs.Clear();
@@ -1169,6 +1175,30 @@ namespace KMX.Interference
             || (us.robotSetting != null) || (us.linearSetting != null) || (us.backetSetting != null)
             || ((us.exMechSetting != null) && (us.exMechSetting.type > 0));
 
+        /// <summary>同じチャック（元のユニットと爪、爪どうし）のリンクか。リンクは「+」でつないだ複数のユニットのことがある</summary>
+        private bool SameChuck(Link a, Link b)
+        {
+            if (chuckGroup.Count == 0)
+            {
+                return false;
+            }
+            foreach (var ua in a.Unit.Split('+'))
+            {
+                if (!chuckGroup.TryGetValue(ua, out var ga))
+                {
+                    continue;
+                }
+                foreach (var ub in b.Unit.Split('+'))
+                {
+                    if (chuckGroup.TryGetValue(ub, out var gb) && (ga == gb))
+                    {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
         /// <summary>リンクを足す（同じ動作オブジェクトのリンクがあれば、そこにまとめる）</summary>
         private void AddLink(string unit, string name, Transform body)
         {
@@ -1203,6 +1233,7 @@ namespace KMX.Interference
         private void Discover()
         {
             links.Clear();
+            chuckGroup.Clear();
             parts.Clear();
             linkAxis.Clear();
             linkExtra.Clear();
@@ -1320,6 +1351,8 @@ namespace KMX.Interference
                         boundaries.Add(child.moveObject.transform);
                         AddLink(Key(child), child.name, child.moveObject.transform);
                         SetLinkAxis(child.moveObject.transform, ed);
+                        chuckGroup[Key(us)] = Key(us);
+                        chuckGroup[Key(child)] = Key(us);
                     }
                     continue;
                 }
@@ -1364,6 +1397,8 @@ namespace KMX.Interference
                         boundaries.Add(child.moveObject.transform);
                         AddLink(Key(child), child.name, child.moveObject.transform);
                         SetLinkAxis(child.moveObject.transform, d);
+                        chuckGroup[Key(us)] = Key(us);
+                        chuckGroup[Key(child)] = Key(us);
                     }
                 }
             }
@@ -1868,6 +1903,7 @@ namespace KMX.Interference
             // 2) 組の絞り込み（リンクの箱 → 部品の箱）
             Status = "組を絞っています";
             var mounted = 0;
+            var chuckSkipped = 0;
             for (var i = 0; i < links.Count; i++)
             {
                 for (var j = i + 1; j < links.Count; j++)
@@ -1881,6 +1917,11 @@ namespace KMX.Interference
                     if ((A.Parent == B) || (B.Parent == A))
                     {
                         mounted++;
+                        continue;
+                    }
+                    if (SameChuck(A, B))
+                    {
+                        chuckSkipped++;
                         continue;
                     }
                     var la = A.Box;
@@ -1910,6 +1951,7 @@ namespace KMX.Interference
                 }
             }
             stats.Mounted = mounted;
+            stats.ChuckSkipped = chuckSkipped;
             yield return null;
 
             // 3) 1 ms ごと。前の結果を使えない組だけ計算する（2 つのリンクの動き・部品の形・1 周の長さが同じで、余裕代を出し直せる組は使い回す）。
@@ -2253,18 +2295,14 @@ namespace KMX.Interference
             {
                 return;
             }
-            var cam = Camera.main;
-            if (cam == null)
-            {
-                return;
-            }
-            if (lineMaterials == null)
+            // ロード（F5）などで材質が消されていたら作り直す（消えたまま描かないで終わらないように）
+            if ((lineMaterials == null) || lineMaterials.Any(x => x == null))
             {
                 // 線：部品に隠れても見えるよう、奥行きを見ずに一番手前に描く
                 lineMaterials = new[] { HullBlue, HullOrange, HullRed }
                     .Select(c => HullMaterial(c, UnityEngine.Rendering.CompareFunction.Always, UnityEngine.Rendering.CullMode.Off, 4000)).ToArray();
             }
-            if (fillMaterials == null)
+            if ((fillMaterials == null) || fillMaterials.Any(x => x == null))
             {
                 // 塗り：部品の奥行きに合わせて描く（部品に隠れる所は描かない）
                 fillMaterials = new[] { FillBlue, FillOrange, FillRed }
@@ -2276,7 +2314,8 @@ namespace KMX.Interference
             }
             RenderParams Rp(Material m) => new(m)
             {
-                camera = cam,
+                // 全部のカメラに描く（Camera.main だけにすると、F5 の後などに映っているカメラと違って見えないことがあった）
+                camera = null,
                 layer = 0,
                 shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off,
                 receiveShadows = false,
@@ -2287,8 +2326,6 @@ namespace KMX.Interference
             var drawLine = style != 1;
             var drawFill = style != 0;
             // 太らせる量 [m]（+Margin/2：計算に使った余裕代の半分。2 つの部品の太らせた形が重なる所＝すき間が余裕代未満）
-            var drawnFill = 0;
-            var drawnLine = 0;
             var inflate = (Setting.hullSize == 1) ? Margin * 0.5f : 0f;
             if (!Mathf.Approximately(inflate, meshInflate))
             {
@@ -2317,25 +2354,19 @@ namespace KMX.Interference
                 if (fill != null)
                 {
                     Graphics.RenderMesh(fps[level], fill, 0, m);
-                    drawnFill++;
                 }
                 if (drawLine || (fill == null))
                 {
                     Graphics.RenderMesh(rps[level], LineMesh(p.Shape, d), 0, m);
-                    drawnLine++;
                 }
-            }
-            if (hullLogVersion != ResultVersion)
-            {
-                // 見えない時の手掛かり（結果が変わるたびに 1 回）
-                hullLogVersion = ResultVersion;
-                Debug.Log($"{Tag} 凸包の表示：塗り {drawnFill}・線 {drawnLine}（部品 {parts.Count}・表示 {mode}・描き方 {style}）" +
-                    $"・カメラ {cam.name}（有効 {cam.isActiveAndEnabled}・Default の層を写す {(cam.cullingMask & 1) != 0}）・シェーダ {fillMaterials[0].shader.name}");
             }
             if ((LiveWorst != null) && (LiveWorstClearance < Margin))
             {
                 // 一番近い 2 点を結ぶ線（ワールド座標の線のメッシュ）
-                worstLine ??= new Mesh { hideFlags = HideFlags.HideAndDontSave };
+                if (worstLine == null)
+                {
+                    worstLine = new Mesh { hideFlags = HideFlags.HideAndDontSave };
+                }
                 worstLine.SetVertices(new[] { LiveWorstOnA, LiveWorstOnB });
                 worstLine.SetColors(new[] { Color.white, Color.white });
                 worstLine.SetIndices(new[] { 0, 1 }, MeshTopology.Lines, 0);
@@ -2345,9 +2376,6 @@ namespace KMX.Interference
         }
 
         private Mesh worstLine;
-
-        /// <summary>凸包の表示のログを出した時の結果の番号</summary>
-        private int hullLogVersion = -1;
 
         /// <summary>
         /// 凸包を描く半透明の材質。URP の Unlit を半透明にして使う（Hidden/Internal-Colored を Graphics.RenderMesh で描くと、
@@ -2395,7 +2423,8 @@ namespace KMX.Interference
         /// <summary>凸包の辺の線のメッシュ（リンクの座標。三角形の辺の重なりは除く。平たい部品は点を順に結ぶ）</summary>
         private Mesh LineMesh(PartShape s, float inflate)
         {
-            if (lineMeshes.TryGetValue(s, out var mesh))
+            // 消されたメッシュ（F5 など）は作り直す
+            if (lineMeshes.TryGetValue(s, out var mesh) && (mesh != null))
             {
                 return mesh;
             }
@@ -2441,7 +2470,8 @@ namespace KMX.Interference
         /// </summary>
         private Mesh FillMesh(PartShape s, float inflate)
         {
-            if (fillMeshes.TryGetValue(s, out var mesh))
+            // 平たい物は null を覚えている。消されたメッシュ（F5 など）は作り直す
+            if (fillMeshes.TryGetValue(s, out var mesh) && ((mesh != null) || ReferenceEquals(mesh, null)))
             {
                 return mesh;
             }
@@ -2590,7 +2620,7 @@ namespace KMX.Interference
         private class Stats
         {
             public string Cycles;
-            public int SmallSkipped, Flat, LinkPairs, Mounted, Checked, Split;
+            public int SmallSkipped, Flat, LinkPairs, Mounted, ChuckSkipped, Checked, Split;
             /// <summary>動かない部分の部品の数と、そのうち動く範囲に近くて形にした数</summary>
             public int FrameItems, FrameNear;
             public long PotentialMs;
@@ -2979,7 +3009,7 @@ namespace KMX.Interference
             }
             sb.AppendLine($"  1 周 {FullCycleMs} ms（サイクル {s.Cycles} ms の最小公倍数）" +
                 ((CycleMs < FullCycleMs) ? $"。上限 {CycleMs} ms を超えるので、最初の {CycleMs} ms だけ調べた（maxSweepMs）" : ""));
-            sb.AppendLine($"  組：近いリンクの組 {s.LinkPairs}（親子で除いた {s.Mounted}）・部品の組の候補 {s.Candidates:N0}・調べた {s.Checked:N0}・1 周ずっと重なっていて除いた {s.Checked - pairs.Count:N0}");
+            sb.AppendLine($"  組：近いリンクの組 {s.LinkPairs}（親子で除いた {s.Mounted}・同じチャックで除いた {s.ChuckSkipped}）・部品の組の候補 {s.Candidates:N0}・調べた {s.Checked:N0}・1 周ずっと重なっていて除いた {s.Checked - pairs.Count:N0}");
             sb.AppendLine($"  距離 {s.Evaluations:N0} 回（凸包で計算 {s.Exact:N0} 回）・姿勢の記録 {s.ComputeMs / 1000.0:0.00} 秒（メインスレッド）・距離 {s.ThreadMs / 1000.0:0.00} 秒（別スレッド）・形づくりまで {s.ShapeMs / 1000.0:0.00} 秒・全体 {s.TotalMs / 1000.0:0.0} 秒");
             sb.AppendLine($"  余裕代 {Setting.marginMm} mm：干渉 {linkIntervals.Count(d => d.Kind == Severity.Interference)} 区間・警告 {linkIntervals.Count(d => d.Kind == Severity.Warning)} 区間（リンクの組でまとめた数）");
             foreach (var iv in linkIntervals.OrderBy(d => d.Kind == Severity.Interference ? 0 : 1).ThenBy(d => d.MinClearance).Take(Math.Max(0, Setting.logIntervals)))
