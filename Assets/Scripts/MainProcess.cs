@@ -313,15 +313,21 @@ public class MainProcess : KssBaseScript
         }
         else if (button == InputManager.MouseButton.RightButton)
         {
-            // 右クリック
-            if (isControl)
-            {
-                // 選択中のマテリアルを解除
-                selectedScript = null;
-                EventManager.Instance.ProcessObjectSelect(null);
-            }
+            // 右クリック：Ctrl＋右クリックで選択を解除する。押した所を覚え、離した時に動きが小さければ解除（MouseUpEvent）。
+            // 右ドラッグ（カメラを回す。CameraController）では解除しない。UI の上で押した物は InputManager がここへ渡さない
+            rightDownPos = isControl ? mousePos : (Vector2?)null;
         }
     }
+
+    /// <summary>
+    /// Ctrl＋右ボタンを押した所（押していなければ null）
+    /// </summary>
+    private Vector2? rightDownPos;
+
+    /// <summary>
+    /// Ctrl＋右クリックで選択を解除する時の、押してから離すまでに動いてよい量（px）
+    /// </summary>
+    private const float RightClickSlop = 5f;
 
     /// <summary>
     /// マウスアップイベント
@@ -336,6 +342,17 @@ public class MainProcess : KssBaseScript
                 //　マウスアップ
                 selectedScript.OnMouseUp();
                 selectedScript = null;
+            }
+        }
+        else if (button == InputManager.MouseButton.RightButton)
+        {
+            // Ctrl＋右クリック（ほとんど動かさずに離した）：選択を解除（選んだ色・選択の表示・GlobalScript.selectedObject を戻す）
+            var down = rightDownPos;
+            rightDownPos = null;
+            if ((down != null) && isControl && ((mousePos - down.Value).magnitude <= RightClickSlop))
+            {
+                selectedScript = null;
+                EventManager.Instance.ProcessObjectSelect(null);
             }
         }
     }
