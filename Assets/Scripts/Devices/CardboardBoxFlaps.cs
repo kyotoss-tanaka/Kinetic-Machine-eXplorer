@@ -1,5 +1,7 @@
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using UnityEngine;
 
 /// <summary>
@@ -245,9 +247,14 @@ public partial class CardboardBoxScript
             flapAngles[k] = next;
             flaps[k].localRotation = FlapRotation(k, next);
             // ログ：向きが変わった時・折り終わった時だけ（どこに当たったと見たかも出す。部品の名前はここでだけ作る）
+            // （flapLogged は折り終わったフラップを飛ばすのにも使うので、ログを出さない時も更新する）
             if (state != flapLogged[k])
             {
                 flapLogged[k] = state;
+                if (!isLog)
+                {
+                    continue;
+                }
                 var tl = FlapNow();
                 flapLogs++;
                 if (state == 4)
@@ -1292,8 +1299,13 @@ internal static class FlapPushers
         public bool complete;
         public int lastCount = -1;
         public int lastHidden = -1;
+        public int lastMissing = -1;
+        /// <summary>見つからないユニットがあるが、続けて 2 回作っても中身が同じ（ユニット名の誤りなど。これ以上待っても揃わない）</summary>
+        public bool settled;
         /// <summary>最後に知らせた中身（変わった時だけログを出す）</summary>
         public string logged;
+        /// <summary>フラップを折るユニットの名前</summary>
+        public List<string> names = new();
     }
 
     private static readonly Dictionary<string, PartSet> sets = new();
@@ -1325,18 +1337,7 @@ internal static class FlapPushers
         {
             return;
         }
-        var key = string.Join("\n", units);
-        if (!sets.TryGetValue(key, out var set))
-        {
-            set = new PartSet();
-            sets[key] = set;
-        }
-        // 作り直すのは、まだ揃っていない時（ユニットが見つからない・隠れていて形を作れなかった部品がある）だけ
-        // （部品を全部たどるので数 ms 掛かる。揃った後も数秒おきに作り直すと、その度に重くなった）
-        if (!set.complete && ((Time.realtimeSinceStartup - set.builtAt) > RebuildSeconds))
-        {
-            Build(set, units);
-        }
+        var set = Prepare(units);
         LastScanned = set.groups.Count;
         // 部品（表示）ごとに 1 回だけ見る（曲がった部品は形が何個かあり、形ごとに見ると同じ部品の箱を何度も取っていた）
         foreach (var (r, start, n) in set.groups)
@@ -1353,63 +1354,197 @@ internal static class FlapPushers
     }
 
     /// <summary>
-    /// 押す物の一覧を作る：KMXTool のワークモデル（段ボール）で選んだ「フラップを折るユニット」の下のメッシュの形
+    /// フラップを折るユニットの部品の形が揃ったか（段ボールを生成してよいか）。
+    /// 揃っていなければ作り直しを進め、理由を返す。ユニット名の誤りなどで、待っても揃わないと分かった時は true（理由は入れる）
     /// </summary>
-    private static void Build(PartSet set, List<string> names)
+    public static bool IsReady(List<string> units, out string reason)
     {
-        set.builtAt = Time.realtimeSinceStartup;
-        set.parts.Clear();
-        hiddenSeen = 0;
-        var seen = new HashSet<MeshFilter>();
-        var found = new List<string>();
-        var boxes = new List<string>();
-        foreach (var unit in GlobalScript.unitSettings)
+        reason = "";
+        if ((units == null) || (units.Count == 0))
         {
-            if ((unit == null) || !names.Contains(unit.name))
-            {
-                continue;
-            }
-            var count = set.parts.Count;
-            Collect(set.parts, unit.unitObject, seen, boxes, unit.name);
-            if ((unit.moveObject != null) && (unit.moveObject != unit.unitObject))
-            {
-                Collect(set.parts, unit.moveObject, seen, boxes, unit.name);
-            }
-            found.Add($"{unit.name}（{set.parts.Count - count}）");
+            return true;
         }
-        var missing = names.Where(n => !GlobalScript.unitSettings.Exists(u => (u != null) && (u.name == n))).ToList();
-        // 隠れた部品が残っていても、前に作った時と同じ中身なら揃ったとみなす（ずっと隠れている部品で作り直し続けないように）
-        var same = (set.parts.Count == set.lastCount) && (hiddenSeen == set.lastHidden);
-        set.complete = (missing.Count == 0) && (found.Count > 0) && ((hiddenSeen == 0) || same);
-        set.lastCount = set.parts.Count;
-        set.lastHidden = hiddenSeen;
-        // 続けて並んだ同じ部品（表示）の形をまとめる（Collect は部品ごとに形を続けて足す）
-        set.groups.Clear();
-        for (var i = 0; i < set.parts.Count; i++)
+        var set = Prepare(units);
+        reason = set.logged ?? "";
+        return set.complete || set.settled;
+    }
+
+    /// <summary>ユニットの組の部品の一覧（無ければ作る。部品が消えていれば作り直しを始める）</summary>
+    private static PartSet Prepare(List<string> units)
+    {
+        var key = string.Join("\n", units);
+        if (!sets.TryGetValue(key, out var set))
         {
-            var r = set.parts[i].renderer;
-            var last = set.groups.Count - 1;
-            if ((last >= 0) && (set.groups[last].r == r))
-            {
-                set.groups[last] = (r, set.groups[last].start, set.groups[last].count + 1);
-            }
-            else
-            {
-                set.groups.Add((r, i, 1));
-            }
+            set = new PartSet { names = new List<string>(units) };
+            sets[key] = set;
         }
-        var summary = string.Join("、", found) + ((missing.Count > 0) ? $"　見つからない：{string.Join("、", missing)}" : "")
-            + ((boxes.Count > 0) ? $"　読めないメッシュ（外形の箱で代わり）：{string.Join("、", boxes.Take(10))}{((boxes.Count > 10) ? " …" : "")}" : "");
-        if (summary == set.logged)
+        // 覚えた部品が消えていたら（F5 で読み直して部品が作り直された）、すぐ作り直す。
+        // （一覧は static で F5 をまたいで残り、揃った後は作り直さないため、消えた前の部品を見続けてフラップが折れなくなっていた）
+        if (!jobs.ContainsKey(set) && set.groups.Exists(g => g.r == null))
+        {
+            PurgeDestroyed();
+            set.complete = false;
+            set.settled = false;
+            set.lastCount = -1;
+            set.builtAt = float.NegativeInfinity;
+            if (CardboardBoxScript.isLog) Debug.Log("[CardboardBox] フラップを折るユニットの部品が作り直されたので、一覧を作り直します");
+        }
+        StartIfNeeded(set);
+        return set;
+    }
+
+    /// <summary>
+    /// 作り直しを始める。まだ揃っていない時（ユニットが見つからない・隠れていて形を作れなかった部品がある）だけ、5 秒あけて
+    /// （揃った後も数秒おきに作り直すと、その度に重くなった）
+    /// </summary>
+    private static void StartIfNeeded(PartSet set)
+    {
+        if (GlobalScript.isLoading || jobs.ContainsKey(set) || set.complete || ((Time.realtimeSinceStartup - set.builtAt) <= RebuildSeconds))
         {
             return;
         }
-        set.logged = summary;
-        Debug.Log($"[CardboardBox] フラップを折るユニット：{summary}（括弧は形の数）");
+        StartBuild(set);
     }
 
-    /// <summary>root の下のメッシュの形を押す物に足す</summary>
-    private static void Collect(List<Part> parts, GameObject root, HashSet<MeshFilter> seen, List<string> boxes, string unit)
+    /// <summary>
+    /// 消えた部品の形を捨てる（F5 で部品が作り直された時。消えた部品を鍵にした形が残り続けないように）
+    /// </summary>
+    private static void PurgeDestroyed()
+    {
+        foreach (var mf in shapes.Keys.Where(d => d == null).ToList())
+        {
+            shapes.Remove(mf);
+        }
+        unreadable.RemoveWhere(d => d == null);
+    }
+
+    #region 形づくり（数フレームに分け、重い所は別スレッド）
+    /// <summary>
+    /// 作っている途中の一覧（ユニットの組ごと）。
+    /// 以前は部品の形を 1 フレームの中で全部作っていたため、その間 KMX が固まって見えた
+    /// </summary>
+    private class Job
+    {
+        public PartSet set;
+        /// <summary>集める部品（表示・ユニットの名前つき）</summary>
+        public readonly List<(MeshFilter mf, MeshRenderer mr, Transform node, string unit)> targets = new();
+        /// <summary>targets のどこまで見たか（メインスレッドで数フレームに分けて進める）</summary>
+        public int collected;
+        /// <summary>まだ形の無い部品と、その形の元（別スレッドで形にする）</summary>
+        public readonly List<(MeshFilter mf, Transform node, List<KMX.Interference.PartShapeBuilder.Item> items)> pending = new();
+        public Task<List<List<MeshData>>> task;
+        /// <summary>別スレッドで形にし終えた数（Interlocked）</summary>
+        public int built;
+        /// <summary>隠れていて形を作れなかった部品の数</summary>
+        public int hidden;
+        public readonly List<string> missing = new();
+        public readonly List<string> foundUnits = new();
+    }
+
+    private static readonly Dictionary<PartSet, Job> jobs = new();
+
+    /// <summary>1 フレームに部品を集める時間(ms)</summary>
+    private const double CollectBudgetMs = 6.0;
+
+    /// <summary>作っている途中か（進み具合の窓を出す）</summary>
+    public static bool IsBuilding => jobs.Count > 0;
+
+    /// <summary>進み具合（0〜1）と、何個中何個か</summary>
+    public static float BuildProgress(out int done, out int total)
+    {
+        done = 0;
+        total = 0;
+        var weighted = 0f;
+        foreach (var job in jobs.Values)
+        {
+            // 集めるのを 3 割、形にするのを 7 割と見る（形にする方が重い）
+            var t = job.targets.Count;
+            var c = Mathf.Min(job.collected, t);
+            var p = job.pending.Count;
+            var b = Mathf.Min(Volatile.Read(ref job.built), p);
+            var collectPart = (t > 0) ? (float)c / t : 1f;
+            var buildPart = (job.task == null) ? 0f : ((p > 0) ? (float)b / p : 1f);
+            weighted += 0.3f * collectPart + 0.7f * buildPart;
+            done += c + b;
+            total += t + p;
+        }
+        return (jobs.Count > 0) ? weighted / jobs.Count : 1f;
+    }
+
+    /// <summary>
+    /// 毎フレーム進める（FlapShapeProgress の Update から）。
+    /// 読み込みが始まったら途中の物を捨て、読み込みが終わったら段ボールのテンプレートの組を作り始める
+    /// </summary>
+    public static void Tick()
+    {
+        if (GlobalScript.isLoading || !GlobalScript.isLoaded)
+        {
+            if (jobs.Count > 0)
+            {
+                // 部品が作り直されるので途中の物は捨てる（別スレッドの計算は終われば捨てられる）
+                foreach (var job in jobs.Values)
+                {
+                    job.set.builtAt = float.NegativeInfinity;
+                }
+                jobs.Clear();
+            }
+            wasLoaded = false;
+            return;
+        }
+        if (!wasLoaded)
+        {
+            // 読み込みが終わった：段ボールを生成する前に、フラップを折るユニットの部品の形を作り始める
+            wasLoaded = true;
+            foreach (var box in Object.FindObjectsByType<CardboardBoxScript>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+            {
+                if ((box.flapUnits != null) && (box.flapUnits.Count > 0))
+                {
+                    Prepare(box.flapUnits);
+                }
+            }
+        }
+        foreach (var set in sets.Values)
+        {
+            StartIfNeeded(set);
+        }
+        foreach (var job in jobs.Values.ToList())
+        {
+            Step(job);
+        }
+    }
+
+    private static bool wasLoaded;
+
+    /// <summary>
+    /// 押す物の一覧を作り始める：KMXTool のワークモデル（段ボール）で選んだ「フラップを折るユニット」の下のメッシュ
+    /// </summary>
+    private static void StartBuild(PartSet set)
+    {
+        set.builtAt = Time.realtimeSinceStartup;
+        var job = new Job { set = set };
+        var seen = new HashSet<MeshFilter>();
+        foreach (var unit in GlobalScript.unitSettings)
+        {
+            if ((unit == null) || !set.names.Contains(unit.name))
+            {
+                continue;
+            }
+            Gather(job, unit.unitObject, seen, unit.name);
+            if ((unit.moveObject != null) && (unit.moveObject != unit.unitObject))
+            {
+                Gather(job, unit.moveObject, seen, unit.name);
+            }
+            if (!job.foundUnits.Contains(unit.name))
+            {
+                job.foundUnits.Add(unit.name);
+            }
+        }
+        job.missing.AddRange(set.names.Where(n => !GlobalScript.unitSettings.Exists(u => (u != null) && (u.name == n))));
+        jobs[set] = job;
+    }
+
+    /// <summary>root の下のメッシュを、集める部品に足す</summary>
+    private static void Gather(Job job, GameObject root, HashSet<MeshFilter> seen, string unit)
     {
         if (root == null)
         {
@@ -1431,46 +1566,86 @@ internal static class FlapPushers
             {
                 continue;
             }
-            foreach (var d in ShapesOf(mf))
-            {
-                parts.Add(new Part { renderer = mr, node = mf.transform, data = d, unit = unit });
-            }
-            if (unreadable.Contains(mf))
-            {
-                boxes.Add(mf.name);
-            }
+            job.targets.Add((mf, mr, mf.transform, unit));
         }
     }
 
-    /// <summary>部品 1 つの形（凸包。曲がった部品は何個か）。初めての時に作る</summary>
-    /// <summary>一覧を作った時に、隠れていて形を作れなかった部品の数</summary>
-    private static int hiddenSeen;
-
-    private static List<MeshData> ShapesOf(MeshFilter mf)
+    /// <summary>1 フレーム分進める（集める → 別スレッドで形にする → 一覧にする）</summary>
+    private static void Step(Job job)
     {
-        if (shapes.TryGetValue(mf, out var list))
+        if (job.task == null)
         {
-            return list;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while ((job.collected < job.targets.Count) && (sw.Elapsed.TotalMilliseconds < CollectBudgetMs))
+            {
+                var (mf, mr, node, _) = job.targets[job.collected++];
+                if ((mf == null) || (mr == null) || shapes.ContainsKey(mf))
+                {
+                    continue;
+                }
+                if (!mf.gameObject.activeInHierarchy || !mr.enabled)
+                {
+                    // 隠れている部品は形を作れない（作り直せるように残さない）
+                    job.hidden++;
+                    continue;
+                }
+                if (!mf.sharedMesh.isReadable)
+                {
+                    unreadable.Add(mf);
+                }
+                // この節だけ（子の節は別の部品として集める）
+                var stop = new HashSet<Transform>();
+                foreach (Transform c in node)
+                {
+                    stop.Add(c);
+                }
+                var items = new List<KMX.Interference.PartShapeBuilder.Item>();
+                builder.Collect(node, stop, mf, items);
+                job.pending.Add((mf, node, items));
+            }
+            if (job.collected < job.targets.Count)
+            {
+                return;
+            }
+            // 凹んだ部品を分けて凸包にするのは重いので別スレッドで（PartShapeBuilder.Build は別スレッドで呼んでよい）
+            var pend = job.pending.ToList();
+            job.task = Task.Run(() =>
+            {
+                var result = new List<List<MeshData>>();
+                foreach (var (_, node, items) in pend)
+                {
+                    result.Add(MakeShapes(node, items));
+                    Interlocked.Increment(ref job.built);
+                }
+                return result;
+            });
+            return;
         }
-        list = new List<MeshData>();
-        if (!mf.gameObject.activeInHierarchy || !mf.TryGetComponent<MeshRenderer>(out var mr) || !mr.enabled)
+        if (!job.task.IsCompleted)
         {
-            // 隠れている部品は形を作れない（作り直せるように残さない）
-            hiddenSeen++;
-            return list;
+            return;
         }
-        if (!mf.sharedMesh.isReadable)
+        jobs.Remove(job.set);
+        if (job.task.IsFaulted)
         {
-            unreadable.Add(mf);
+            Debug.LogWarning($"[CardboardBox] フラップを折るユニットの部品の形を作れませんでした（5 秒後にやり直します）：{job.task.Exception?.GetBaseException().Message}");
+            return;
         }
-        // この節だけ（子の節は別の部品として集める）
-        var stop = new HashSet<Transform>();
-        foreach (Transform c in mf.transform)
+        var made = job.task.Result;
+        for (var i = 0; (i < made.Count) && (i < job.pending.Count); i++)
         {
-            stop.Add(c);
+            if (job.pending[i].mf != null)
+            {
+                shapes[job.pending[i].mf] = made[i];
+            }
         }
-        var items = new List<KMX.Interference.PartShapeBuilder.Item>();
-        builder.Collect(mf.transform, stop, mf, items);
+        Finish(job);
+    }
+
+    /// <summary>部品 1 つの形（凸包。曲がった部品は何個か）を作る（別スレッド）</summary>
+    private static List<MeshData> MakeShapes(Transform node, List<KMX.Interference.PartShapeBuilder.Item> items)
+    {
+        var list = new List<MeshData>();
         foreach (var (_, shape) in builder.Build(items))
         {
             if ((shape.Verts == null) || (shape.Verts.Length < 3))
@@ -1488,11 +1663,68 @@ internal static class FlapPushers
             {
                 b.Encapsulate(p);
             }
-            list.Add(new MeshData { v = shape.Verts, t = tris, local = b, node = mf.transform, index = list.Count + 1 });
+            list.Add(new MeshData { v = shape.Verts, t = tris, local = b, node = node, index = list.Count + 1 });
         }
-        shapes[mf] = list;
         return list;
     }
+
+    /// <summary>作った形から押す物の一覧を作り直す（メインスレッド）</summary>
+    private static void Finish(Job job)
+    {
+        var set = job.set;
+        set.parts.Clear();
+        var counts = new Dictionary<string, int>();
+        var boxes = new List<string>();
+        foreach (var (mf, mr, node, unit) in job.targets)
+        {
+            if ((mf == null) || (mr == null) || !shapes.TryGetValue(mf, out var list))
+            {
+                continue;
+            }
+            foreach (var d in list)
+            {
+                set.parts.Add(new Part { renderer = mr, node = node, data = d, unit = unit });
+            }
+            counts[unit] = (counts.TryGetValue(unit, out var n) ? n : 0) + list.Count;
+            if (unreadable.Contains(mf))
+            {
+                boxes.Add(mf.name);
+            }
+        }
+        var found = job.foundUnits.Select(u => $"{u}（{(counts.TryGetValue(u, out var n) ? n : 0)}）").ToList();
+        var missing = job.missing;
+        // 隠れた部品が残っていても、前に作った時と同じ中身なら揃ったとみなす（ずっと隠れている部品で作り直し続けないように）
+        var same = (set.parts.Count == set.lastCount) && (job.hidden == set.lastHidden);
+        set.complete = (missing.Count == 0) && (found.Count > 0) && ((job.hidden == 0) || same);
+        set.settled = !set.complete && same && (missing.Count == set.lastMissing);
+        set.lastCount = set.parts.Count;
+        set.lastHidden = job.hidden;
+        set.lastMissing = missing.Count;
+        // 続けて並んだ同じ部品（表示）の形をまとめる（部品ごとに形を続けて足している）
+        set.groups.Clear();
+        for (var i = 0; i < set.parts.Count; i++)
+        {
+            var r = set.parts[i].renderer;
+            var last = set.groups.Count - 1;
+            if ((last >= 0) && (set.groups[last].r == r))
+            {
+                set.groups[last] = (r, set.groups[last].start, set.groups[last].count + 1);
+            }
+            else
+            {
+                set.groups.Add((r, i, 1));
+            }
+        }
+        var summary = string.Join("、", found) + ((missing.Count > 0) ? $"　見つからない：{string.Join("、", missing)}" : "")
+            + ((boxes.Count > 0) ? $"　読めないメッシュ（外形の箱で代わり）：{string.Join("、", boxes.Take(10))}{((boxes.Count > 10) ? " …" : "")}" : "");
+        if (summary == set.logged)
+        {
+            return;
+        }
+        set.logged = summary;
+        if (CardboardBoxScript.isLog) Debug.Log($"[CardboardBox] フラップを折るユニット：{summary}（括弧は形の数）");
+    }
+    #endregion 形づくり
 
     /// <summary>平たい点の並びを、中心のまわりの角度の順に扇の三角形にする</summary>
     private static int[] Fan(Vector3[] pts)

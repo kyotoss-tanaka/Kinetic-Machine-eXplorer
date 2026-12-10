@@ -533,8 +533,11 @@ public class MultiObjectFactoryScript : UseTagBaseScript
                             new Vector2(createPoint.x, createPoint.z)
                         ) < 0.001f);
                 }
+                // 段ボールは、フラップを折るユニットの部品の形が揃うまで作らない
+                // （揃う前に作ると、押す物が無くてフラップが折れないまま流れる。ユニットは読み込みの後から出てくる）
+                var flapWait = !FlapReady(setting.WorkName, work);
                 // 近傍に既にワークがあれば作らない（多重生成の防止）
-                if (!bucketBlocked && (near == null))
+                if (!bucketBlocked && (near == null) && !flapWait)
                 {
                     var obj = work.pool.Get();
                     if (isBucket)
@@ -929,6 +932,44 @@ public class MultiObjectFactoryScript : UseTagBaseScript
             // プール名に該当しない（管理外の）ワークのみ破棄する
             Destroy(root);
         }
+    }
+
+    /// <summary>
+    /// 段ボールの生成を待っているワーク名（待ち始めと待ち終わりを 1 回ずつログに出すため）
+    /// </summary>
+    private readonly HashSet<string> flapWaiting = new();
+
+    /// <summary>
+    /// 段ボールのフラップを折るユニットの部品の形が揃ったか（段ボールでなければ true）
+    /// </summary>
+    private bool FlapReady(string workName, WorkPool pool)
+    {
+        if ((pool?.work == null) || !pool.work.TryGetComponent<CardboardBoxScript>(out var box))
+        {
+            return true;
+        }
+        var ready = FlapPushers.IsReady(box.flapUnits, out var reason);
+        if (!ready)
+        {
+            if (flapWaiting.Add(workName))
+            {
+                if (CardboardBoxScript.isLog) Debug.Log($"[CardboardBox] フラップを折るユニットの部品の形が揃うまで「{workName}」を生成しません（{reason}）");
+            }
+        }
+        else if (flapWaiting.Remove(workName))
+        {
+            var warn = reason.Contains("見つからない");
+            var msg = $"[CardboardBox] 「{workName}」の生成を始めます" + (warn ? $"（見つからないユニットは待っても揃わないので、そのまま始めます：{reason}）" : "（フラップを折るユニットの部品の形が揃いました）");
+            if (warn)
+            {
+                Debug.LogWarning(msg);
+            }
+            else if (CardboardBoxScript.isLog)
+            {
+                Debug.Log(msg);
+            }
+        }
+        return ready;
     }
 
     /// <summary>

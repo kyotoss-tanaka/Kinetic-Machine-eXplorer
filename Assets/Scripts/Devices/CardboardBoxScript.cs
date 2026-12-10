@@ -19,6 +19,13 @@ using UnityEngine;
 /// </summary>
 public partial class CardboardBoxScript : MonoBehaviour
 {
+    /// <summary>
+    /// 段ボールのログ（作った・掴んだ・離した・受け取った・フラップを折った・判定が重い など）を出すか。
+    /// 段ボール 1 個ごとに何行も出て Editor.log が数万行になるため、普段は出さない。問題が起きて調べる時に true にする
+    /// （警告は出す）
+    /// </summary>
+    public static bool isLog = false;
+
     /// <summary>面の数（胴）</summary>
     public const int PanelCount = 4;
     /// <summary>開き角の上限（度）。開き過ぎてから戻す動きもあるので、反対側に畳まれる 180° まで</summary>
@@ -155,7 +162,7 @@ public partial class CardboardBoxScript : MonoBehaviour
         }
         // 面の名前の印字（外形の合わせ込みの後。文字の形を外形に入れない）
         box.AddLabels();
-        Debug.Log($"[CardboardBox] {name} を寸法から作りました（{spec.type} L={spec.length} W={spec.width} H={spec.height} 厚み={t:0.#} フラップ={box.flapLength * unit * 1000f:0.#} mm・{(spec.fold == 1 ? "W1L1 | W2L2" : "W2L1 | W1L2")}）{fit}");
+        if (isLog) Debug.Log($"[CardboardBox] {name} を寸法から作りました（{spec.type} L={spec.length} W={spec.width} H={spec.height} 厚み={t:0.#} フラップ={box.flapLength * unit * 1000f:0.#} mm・{(spec.fold == 1 ? "W1L1 | W2L2" : "W2L1 | W1L2")}）{fit}");
         return root;
     }
 
@@ -558,7 +565,7 @@ public partial class CardboardBoxScript : MonoBehaviour
                 rigi.useGravity = false;
             }
         }
-        Debug.Log($"[CardboardBox] {name} の {PanelNames[bestPanel]} を {cup.name} が掴みました（{(holds.Count == 1 ? "運ぶ" : "開く")}・触れた点 {bestCount}/{cupPoints.Count}・吸盤の先から面まで {gap * 1000f:0.#} mm（−はめり込み）・蛇腹 {cup.Bellows * 1000f:0.#} mm・開き角 {open:0}°）");
+        if (isLog) Debug.Log($"[CardboardBox] {name} の {PanelNames[bestPanel]} を {cup.name} が掴みました（{(holds.Count == 1 ? "運ぶ" : "開く")}・触れた点 {bestCount}/{cupPoints.Count}・吸盤の先から面まで {gap * 1000f:0.#} mm（−はめり込み）・蛇腹 {cup.Bellows * 1000f:0.#} mm・開き角 {open:0}°）");
         return true;
     }
 
@@ -595,7 +602,7 @@ public partial class CardboardBoxScript : MonoBehaviour
         WorkOwnership.Release(gameObject, this);
         dropWait = DropWaitSteps;
         releasedAt = Time.fixedTimeAsDouble;
-        Debug.Log($"[CardboardBox] {name} を離しました（開き角 {open:0}°・位置 {transform.position * 1000f:F1} mm）");
+        if (isLog) Debug.Log($"[CardboardBox] {name} を離しました（開き角 {open:0}°・位置 {transform.position * 1000f:F1} mm）");
     }
 
     /// <summary>プールへ戻す時：形と掴みを生成時に戻す</summary>
@@ -627,7 +634,7 @@ public partial class CardboardBoxScript : MonoBehaviour
         {
             // 重い時だけ（2 秒に 1 回まで）。どれだけ掛かったか・近くの部品の数
             slowFlapLogAt = Time.realtimeSinceStartup;
-            Debug.Log($"[CardboardBox] {name} のフラップの判定に {ms:0.0} ms 掛かりました（{FlapCostDetail()}。近くの形 {flapCandidates.Count} 個：{FlapCandidateNames()}）");
+            if (isLog) Debug.Log($"[CardboardBox] {name} のフラップの判定に {ms:0.0} ms 掛かりました（{FlapCostDetail()}。近くの形 {flapCandidates.Count} 個：{FlapCandidateNames()}）");
         }
     }
 
@@ -653,7 +660,7 @@ public partial class CardboardBoxScript : MonoBehaviour
         if (WorkOwnership.IsOwned(gameObject))
         {
             dropWait = 0;
-            Debug.Log($"[CardboardBox] {name} をコンベア等が受け取りました（位置 {transform.position * 1000f:F1} mm）");
+            if (isLog) Debug.Log($"[CardboardBox] {name} をコンベア等が受け取りました（位置 {transform.position * 1000f:F1} mm）");
             return;
         }
         dropWait--;
@@ -661,7 +668,7 @@ public partial class CardboardBoxScript : MonoBehaviour
         {
             rigi.isKinematic = false;
             rigi.useGravity = true;
-            Debug.Log($"[CardboardBox] {name} をだれも受け取らないので落とします");
+            if (isLog) Debug.Log($"[CardboardBox] {name} をだれも受け取らないので落とします");
         }
     }
 
