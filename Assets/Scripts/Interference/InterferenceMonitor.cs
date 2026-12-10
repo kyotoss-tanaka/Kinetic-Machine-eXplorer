@@ -248,7 +248,13 @@ namespace KMX.Interference
                 ClearResults();
                 Status = "未計算";
             }
+            if (loading)
+            {
+                // ロードが始まったら、揃ったかを初めから見直す
+                ResetReadiness();
+            }
             wasLoading = loading;
+            UpdateReadiness();
             UpdatePreview();
             if (IsReady && GlobalScript.isCollision)
             {
@@ -272,8 +278,122 @@ namespace KMX.Interference
             {
                 return;
             }
+            // ユニットと部品が揃う前に計算すると、リンク・凸包が空の結果になるので待つ
+            if (!IsSceneReady(out var reason))
+            {
+                if (!waitLogged)
+                {
+                    waitLogged = true;
+                    Debug.Log($"{Tag} 部品が揃うまで Calculate を待ちました（{reason}）");
+                }
+                return;
+            }
             Restart();
         }
+
+        #region 揃ったか
+        /// <summary>揃ったかを数え直す間隔 [s]（毎フレームは重いので）</summary>
+        private const float ReadyCheckInterval = 0.25f;
+        /// <summary>数が変わらずに続いたら揃ったとみなす時間 [s]（ユニットや Prefab の部品は読み込みの後から出てくる）</summary>
+        private const float ReadyStableSeconds = 1f;
+        private float nextReadyCheck;
+        private int readyUnits = -1;
+        private int readyMeshes = -1;
+        private float readyStableSince;
+        /// <summary>揃っていない理由（揃ったら空）</summary>
+        private string readyReason = "読み込み中です";
+        /// <summary>揃ったか（揃ったら次のロードまで数え直さない）</summary>
+        private bool sceneReady;
+        /// <summary>待った時のログを 1 回だけ出す</summary>
+        private bool waitLogged;
+
+        /// <summary>
+        /// ユニットと部品が揃って、Calculate を押してよいか。揃っていなければ reason に理由。
+        /// 揃った＝読み込みが終わり、動作部（moveObject）のあるユニットが 1 つ以上、PrefabObjects の下に有効な MeshRenderer が 1 つ以上あり、
+        /// その 2 つの数が 1 秒続けて変わっていない
+        /// </summary>
+        public bool IsSceneReady(out string reason)
+        {
+            UpdateReadiness();
+            reason = sceneReady ? "" : readyReason;
+            return sceneReady;
+        }
+
+        /// <summary>ロードが始まった時：揃ったかを初めから見直す</summary>
+        private void ResetReadiness()
+        {
+            sceneReady = false;
+            readyUnits = -1;
+            readyMeshes = -1;
+            readyReason = "読み込み中です";
+            waitLogged = false;
+        }
+
+        /// <summary>揃ったかを数え直す（ReadyCheckInterval おき。揃ったら次のロードまでは数えない）</summary>
+        private void UpdateReadiness()
+        {
+            if (sceneReady)
+            {
+                return;
+            }
+            var now = Time.unscaledTime;
+            if (now < nextReadyCheck)
+            {
+                return;
+            }
+            nextReadyCheck = now + ReadyCheckInterval;
+            if (GlobalScript.isLoading || !GlobalScript.isLoaded)
+            {
+                readyUnits = -1;
+                readyMeshes = -1;
+                readyReason = "読み込み中です";
+                return;
+            }
+            var units = 0;
+            foreach (var u in GlobalScript.unitSettings)
+            {
+                if ((u != null) && (u.moveObject != null))
+                {
+                    units++;
+                }
+            }
+            var root = GameObject.Find("PrefabObjects");
+            var meshes = 0;
+            if (root != null)
+            {
+                foreach (var r in root.GetComponentsInChildren<MeshRenderer>(false))
+                {
+                    if (r.enabled)
+                    {
+                        meshes++;
+                    }
+                }
+            }
+            if ((units != readyUnits) || (meshes != readyMeshes))
+            {
+                readyUnits = units;
+                readyMeshes = meshes;
+                readyStableSince = now;
+            }
+            if (units == 0)
+            {
+                readyReason = "ユニットを読み込んでいます";
+            }
+            else if (meshes == 0)
+            {
+                readyReason = "部品（Prefab）を読み込んでいます";
+            }
+            else if (now - readyStableSince < ReadyStableSeconds)
+            {
+                readyReason = "部品が揃うのを待っています";
+            }
+            else
+            {
+                readyReason = "";
+                sceneReady = true;
+            }
+        }
+        #endregion
 
         /// <summary>結果を捨てる（部品が作り直された時）</summary>
         private void ClearResults()

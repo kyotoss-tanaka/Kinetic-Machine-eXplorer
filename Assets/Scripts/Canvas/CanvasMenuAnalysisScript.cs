@@ -208,6 +208,9 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
     private Button hullStyleButton;
     private Button recalcButton;
     private TMP_Text recalcText;
+    /// <summary>Calculate を押せない理由（ユニット・部品を読み込んでいる間。押せる時は空）</summary>
+    private string recalcWaitReason = "";
+    private const string RecalcTip = "1 周分の動きで、部品どうしの干渉とすき間を計算します。\n前と変わっていない所は前の結果を使います。";
     private Button reportButton;
     private Button cacheButton;
     private int summaryVersion = -1;
@@ -273,12 +276,14 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
         }
 
         // 計算は押した時だけ（チェックを入れても計算しない。結果は F5 まで残り、ON/OFF で表示だけ切り替える）
-        tip = "1 周分の動きで、部品どうしの干渉とすき間を計算します。\n前と変わっていない所は前の結果を使います。";
+        tip = RecalcTip;
         recalcButton = Btn("Interference", "Result", "Calculate", () =>
         {
             InterferenceMonitor.Instance?.Recalculate();
             RenewRecalcButton();
         });
+        // 揃っていない間は、待っている理由も出す（RenewRecalcButton が 0.25 秒おきに入れ直す）
+        KmxTooltip.Attach(recalcButton.gameObject, () => string.IsNullOrEmpty(recalcWaitReason) ? RecalcTip : $"{RecalcTip}\n\nユニットと部品が揃うまで押せません（{recalcWaitReason}）。");
         recalcText = recalcButton.GetComponentInChildren<TMP_Text>(true);
         tip = "結果の表（1 周の干渉・動作範囲で当たる可能性）を出します。";
         reportButton = Btn("InterferenceReport", "Report", "Show", () =>
@@ -379,9 +384,17 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
         var mon = InterferenceMonitor.Instance;
         string text;
         var active = false;
+        // ユニットと部品が揃うまでは押せない（読み込みの直後に押すと空の結果になる）
+        var waitReason = "";
+        var ready = (mon != null) && mon.IsSceneReady(out waitReason);
         if (mon == null)
         {
             text = "-";
+        }
+        else if (!ready && !mon.IsRunning)
+        {
+            // 「…」は TMP の静的なフォントに無いかもしれないので使わない
+            text = "Waiting...";
         }
         else if (mon.IsRunning)
         {
@@ -421,7 +434,8 @@ public class CanvasMenuAnalysisScript : CanvasMenuBaseScript
         {
             recalcText.text = text;
         }
-        recalcButton.interactable = (mon != null) && GlobalScript.isLoaded && !GlobalScript.isLoading;
+        recalcButton.interactable = (mon != null) && GlobalScript.isLoaded && !GlobalScript.isLoading && ready;
+        recalcWaitReason = ready ? "" : waitReason;
         if (cacheButton != null)
         {
             cacheButton.interactable = (mon != null) && !mon.IsRunning;
