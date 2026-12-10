@@ -949,6 +949,30 @@ namespace Parameters
         public List<float> statPos { get; set; }
         public List<PointInfo> points { get; set; }
         public List<SpdInfo> spds { get; set; }
+        /// <summary>
+        /// シャトル（シャトル制御。表の順にムーバーを作る）
+        /// </summary>
+        [Serializable]
+        public class ShuttleInfo
+        {
+            /// <summary>行番号（0 始まり。ログ・表示の補助だけ）</summary>
+            public int id { get; set; }
+            /// <summary>ムーバーの表示名</summary>
+            public string name { get; set; } = "";
+            /// <summary>位置タグ（タグ名）</summary>
+            public string tag { get; set; } = "";
+        }
+        /// <summary>動作モード（"Point"：ポイント制御／"Tag"：シャトル制御。省略・不明は Point）</summary>
+        public string mode { get; set; } = "Point";
+        /// <summary>単位系（タグ値 ÷ posRate が m。シャトル制御で 0 以下ならムーバーを作らない）</summary>
+        public int posRate { get; set; }
+        /// <summary>方向（1：正／-1：逆。省略時 1）</summary>
+        public int posDir { get; set; } = 1;
+        /// <summary>シャトル（シャトル制御）</summary>
+        public List<ShuttleInfo> shuttles { get; set; } = new();
+        /// <summary>シャトル制御か（mode が "Tag"）</summary>
+        [JsonIgnore]
+        public bool isShuttleMode => mode == "Tag";
         /// <summary>旧形式のムーバーモデル実体（ロード時にpathから解決。新形式では未使用）</summary>
         [JsonIgnore]
         public GameObject gameObject { get; set; }
