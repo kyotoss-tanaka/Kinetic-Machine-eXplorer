@@ -221,6 +221,187 @@ public class ExMechParallelLinkInfo : ExMechInfo
             BuildTable();
         }
         Debug.Log($"[ExMech] 並行リンク{(isDouble ? "（ダブル）" : "")}: {(legacyMotion ? "リンク1がアーム1の回転中心の真上・真下にあるため、従来の動かし方（アーム1・3は平行移動、アーム2・プレートは主軸と同じ角度）" : "四節リンクの機構解")}");
+
+        // 診断だけ（動きは変えない）：可動範囲の試しと、回る軸の候補
+        try
+        {
+            DiagnoseRange();
+            DiagnoseAxes();
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning($"並行リンク: [{DiagUnitName}] 診断で例外（動きには関係なし）：{e.Message}");
+        }
+    }
+
+    // ───────── 診断（2026-12-11。揺動と同じ作り方にするかを決めるため。動きは変えない） ─────────
+
+    /// <summary>診断の刻み（度）</summary>
+    private const float DiagStep = 1f;
+
+    /// <summary>診断で範囲が取れない時の範囲（±度）</summary>
+    private const float DiagFallbackRange = 90f;
+
+    /// <summary>診断の跳び：1 刻みあたりの角度の変化がこれ（と刻みの 5 倍）を超えたら跳び（度）</summary>
+    private const float DiagJumpAngle = 10f;
+
+    /// <summary>
+    /// 可動範囲の全体で主軸を 0 から両端へ DiagStep ずつ回し、今の RenewPos と同じ計算で各部を置いて、
+    /// 連結点のずれ（リンク1：pntObj2_0⇔pntObj2_1、リンク2：pntObj5_3⇔pntObj5_4）・アーム2/プレートの跳び・解けない刻みを測る。
+    /// Transform と計算の状態は、終わったら必ず初めに戻す
+    /// </summary>
+    private void DiagnoseRange()
+    {
+        if (mainDir == Vector3.zero)
+        {
+            return;
+        }
+        // 範囲（初めの姿勢からの角度）。MotionInternal は主軸に localEulerAngles＝軸×値 を書くので、初めの値はその軸まわりの角度
+        var initValue = SignedAngleAbout(mainAxis.root.localRotation, mainDir);
+        var lo = 0f;
+        var hi = 0f;
+        foreach (var v in diagRangeValues)
+        {
+            var a = Mathf.DeltaAngle(initValue, v);
+            lo = Mathf.Min(lo, a);
+            hi = Mathf.Max(hi, a);
+        }
+        string note;
+        if (hi - lo > 1e-3f)
+        {
+            note = $"{diagRangeSource}・初めの主軸 {initValue:0.#}°";
+        }
+        else
+        {
+            lo = -DiagFallbackRange;
+            hi = DiagFallbackRange;
+            note = $"動作表・可動範囲から取れないので ±{DiagFallbackRange:0}°" + (string.IsNullOrEmpty(diagRangeSource) ? "" : $"［{diagRangeSource}］");
+        }
+
+        var main = mainAxis.model.transform;
+        var saved = ExMechDiag.Save(this, main);
+        float max1 = 0f, at1 = 0f, max2 = 0f, at2 = 0f;
+        var jumps = new List<string>();
+        var unsolved = new List<float>();
+        var steps = 0;
+        try
+        {
+            foreach (var end in new[] { hi, lo })
+            {
+                if (Mathf.Abs(end) < 1e-4f)
+                {
+                    continue;
+                }
+                // 0 から片側ずつ（RenewPos と同じく、前回の解に近い組み方で進む）
+                lastJ2 = initJ2;
+                lastPlateAngle = 0f;
+                main.localRotation = initMainRot;
+                PlaceForDiag();
+                var prevA1 = axisInfos[1].root.rotation;
+                var prevA4 = isDouble ? axisInfos[4].root.rotation : Quaternion.identity;
+                var n = Mathf.Max(1, Mathf.CeilToInt(Mathf.Abs(end) / DiagStep));
+                var jumpLimit = Mathf.Max(DiagJumpAngle, (Mathf.Abs(end) / n) * 5f);
+                for (var i = 1; i <= n; i++)
+                {
+                    var a = end * i / n;
+                    steps++;
+                    main.localRotation = initMainRot * Quaternion.AngleAxis(a, mainDir.normalized);
+                    solveOk = true;
+                    PlaceForDiag();
+                    if (!solveOk)
+                    {
+                        unsolved.Add(a);
+                    }
+                    var d1 = Vector3.Distance(pntObj2_0.transform.position, pntObj2_1.transform.position);
+                    if (d1 > max1)
+                    {
+                        max1 = d1;
+                        at1 = a;
+                    }
+                    if (isDouble)
+                    {
+                        var d2 = Vector3.Distance(pntObj5_3.transform.position, pntObj5_4.transform.position);
+                        if (d2 > max2)
+                        {
+                            max2 = d2;
+                            at2 = a;
+                        }
+                    }
+                    var j1 = Quaternion.Angle(prevA1, axisInfos[1].root.rotation);
+                    if (j1 > jumpLimit)
+                    {
+                        jumps.Add($"アーム2 {j1:0.#}°（{a:0.#}°）");
+                    }
+                    prevA1 = axisInfos[1].root.rotation;
+                    if (isDouble)
+                    {
+                        var j4 = Quaternion.Angle(prevA4, axisInfos[4].root.rotation);
+                        if (j4 > jumpLimit)
+                        {
+                            jumps.Add($"プレート {j4:0.#}°（{a:0.#}°）");
+                        }
+                        prevA4 = axisInfos[4].root.rotation;
+                    }
+                }
+            }
+        }
+        finally
+        {
+            // 初めに戻す（Transform の姿勢と、lastJ2 などの計算の値）
+            saved.Restore();
+            solveOk = true;
+        }
+
+        var method = legacyMotion ? "従来" : (linkSolverReady ? "四節リンク" : "主軸と同じ角度（リンク1なし）");
+        var text = $"並行リンク: [{DiagUnitName}] 可動範囲 {lo:0.#}〜{hi:0.#}° の試し（{note}・刻み {DiagStep:0.#}°・{steps} 刻み）：" +
+            $"リンク1 のずれ最大 {max1 * 1000f:0.00}mm（{at1:0.#}°）" +
+            (isDouble ? $"、リンク2 最大 {max2 * 1000f:0.00}mm（{at2:0.#}°）" : "") +
+            $"、跳び {(jumps.Count == 0 ? "なし" : string.Join("・", jumps.Take(5)) + (jumps.Count > 5 ? $" ほか {jumps.Count - 5}" : ""))}" +
+            $"、解けない刻み {(unsolved.Count == 0 ? "なし" : $"{unsolved.Count}（{unsolved.Min():0.#}〜{unsolved.Max():0.#}°）")}" +
+            $"、方式＝{method}";
+        if ((max1 > 0.001f) || (max2 > 0.001f) || (jumps.Count > 0) || (unsolved.Count > 0))
+        {
+            Debug.LogWarning(text);
+        }
+        else
+        {
+            Debug.Log(text);
+        }
+    }
+
+    /// <summary>診断で、今の主軸の姿勢に各部を置く（RenewPos と同じ計算。刻みは呼ぶ側で進める）</summary>
+    private void PlaceForDiag()
+    {
+        if (legacyMotion)
+        {
+            // 従来の動かし方は主軸の root の localEulerAngles を読むので、root も同じだけ回す
+            mainAxis.root.localRotation = mainAxis.model.transform.localRotation;
+            RenewPosLegacy();
+            return;
+        }
+        SolveCurrent();
+    }
+
+    /// <summary>
+    /// 回る軸の候補の診断（揺動と同じ考え方。使う軸は変えない）：
+    /// 主軸・アーム1〜3・プレート・リンクのモデルと回転中心の部品のローカルの X/Y/Z を集め（2° 以内は 1 つ）、
+    /// 各候補がローカルの純軸（2° 以内）になっている部位を数える。今使っている軸（mainDir をワールドに直した物）が何部位の純軸かも出す
+    /// </summary>
+    private void DiagnoseAxes()
+    {
+        var partNames = new[] { "アーム1", "アーム2", "リンク1", "アーム3", "プレート", "リンク2" };
+        var frames = new List<(string part, Quaternion rot, bool pivot)>();
+        ExMechDiag.AddFrames(frames, "主軸", mainAxis);
+        for (var i = 0; (i < axisInfos.Count) && (i < (isDouble ? 6 : 3)); i++)
+        {
+            ExMechDiag.AddFrames(frames, partNames[i], axisInfos[i]);
+        }
+        var total = frames.Select(f => f.part).Distinct().Count();
+        var nowAxis = mainAxis.model.transform.TransformDirection(mainDir).normalized;
+        var nowLabel = ExMechDiag.Label(frames, nowAxis, out var nowCount);
+        var lines = ExMechDiag.CandidateLines(frames, nowAxis, 4);
+        Debug.Log($"並行リンク: [{DiagUnitName}] 回る軸＝{nowLabel}（{nowCount}/{total} 部位・ワールド {nowAxis:F2}・今使っている軸＝主軸の mainDir）／候補：" +
+            string.Join("、", lines));
     }
 
     /// <summary>

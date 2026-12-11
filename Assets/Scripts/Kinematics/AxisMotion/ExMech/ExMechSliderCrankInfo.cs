@@ -191,6 +191,167 @@ public class SliderCrankInfo : ExMechInfo
         nowPos.z = 0;
         nowAngle.x = 0;
         nowAngle.y = 0;
+
+        // 診断だけ（動きは変えない）
+        try
+        {
+            Diagnose();
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning($"スライダークランク: [{DiagUnitName}] 診断で例外（動きには関係なし）：{e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 診断（2026-12-11。揺動と同じ作り方にするかを決めるため。動きは変えない）：
+    /// 入力（クランクの角度、exModeChange の時はスライダーの位置）を 0 から両端へ刻み、今の RenewPos で各部を置いて、
+    /// クランク側・スライダー側の連結点のずれ、スライダーがガイドの線から外れる量、跳び、解けない刻みを測る。終わったら初めに戻す。
+    /// あわせて回る軸の候補（クランク・コンロッド）と、スライダーの動く向きとの角度を出す
+    /// </summary>
+    private void Diagnose()
+    {
+        var name = DiagUnitName;
+        var mm = exModeChange;
+        // 入力の範囲（初めからの量。度 または m）
+        var initValue = mm ? (initExPos.x + initExPos.y + initExPos.z) : SignedAngleAbout(mainAxis.root.localRotation, mainDir);
+        var lo = 0f;
+        var hi = 0f;
+        foreach (var v in diagRangeValues)
+        {
+            var a = mm ? v - initValue : Mathf.DeltaAngle(initValue, v);
+            lo = Mathf.Min(lo, a);
+            hi = Mathf.Max(hi, a);
+        }
+        string note;
+        if (hi - lo > (mm ? 1e-5f : 1e-3f))
+        {
+            note = diagRangeSource;
+        }
+        else
+        {
+            var r = mm ? armL : 180f;
+            lo = -r;
+            hi = r;
+            note = (mm ? $"取れないのでクランク半径の ±{r * 1000f:0.#}mm" : "取れないので ±180°") + (string.IsNullOrEmpty(diagRangeSource) ? "" : $"［{diagRangeSource}］");
+        }
+        var step = mm ? 0.001f : 1f;
+        var unit = mm ? "mm" : "°";
+        float Show(float x) => mm ? x * 1000f : x;
+
+        var guideW = (guideSpace != null) ? guideSpace.transform.TransformDirection(guideDir).normalized : Vector3.zero;
+        var saved = ExMechDiag.Save(this, mainAxis.model.transform);
+        var mainRoot0 = mainAxis.root.localRotation;
+        var slider0 = sliderAxis.root.position;
+        Transform EndA() => modeB ? pntFarObject.transform : pntAAxis.root;
+        Transform EndB() => modeB ? pntAAxis.root : pntFarObject.transform;
+        float maxA = 0f, atA = 0f, maxB = 0f, atB = 0f, maxG = 0f, atG = 0f;
+        var jumps = new List<string>();
+        var unsolved = new List<float>();
+        var steps = 0;
+        try
+        {
+            foreach (var end in new[] { hi, lo })
+            {
+                if (Mathf.Abs(end) < 1e-6f)
+                {
+                    continue;
+                }
+                var n = Mathf.Min(Mathf.Max(1, Mathf.CeilToInt(Mathf.Abs(end) / step)), 2000);
+                Quaternion? prevRod = null;
+                Quaternion? prevCrank = null;
+                Vector3? prevSlider = null;
+                for (var i = 0; i <= n; i++)
+                {
+                    var a = end * i / n;
+                    if (mm)
+                    {
+                        moveExPos = new Vector3(a, 0, 0);
+                    }
+                    else
+                    {
+                        mainAxis.root.localRotation = mainRoot0 * Quaternion.AngleAxis(a, mainDir.normalized);
+                    }
+                    solveOk = true;
+                    RenewPos();
+                    if (i == 0)
+                    {
+                        prevRod = pntAAxis.root.rotation;
+                        prevCrank = mainAxis.root.rotation;
+                        prevSlider = sliderAxis.root.position;
+                        continue;
+                    }
+                    steps++;
+                    if (!solveOk)
+                    {
+                        unsolved.Add(Show(a));
+                    }
+                    var dA = Vector3.Distance(pntAObject.transform.position, EndA().position);
+                    if (dA > maxA) { maxA = dA; atA = a; }
+                    var dB = Vector3.Distance(pntBObject.transform.position, EndB().position);
+                    if (dB > maxB) { maxB = dB; atB = a; }
+                    if (guideW != Vector3.zero)
+                    {
+                        var dG = Vector3.ProjectOnPlane(sliderAxis.root.position - slider0, guideW).magnitude;
+                        if (dG > maxG) { maxG = dG; atG = a; }
+                    }
+                    var jRod = Quaternion.Angle(prevRod.Value, pntAAxis.root.rotation);
+                    if (jRod > 10f)
+                    {
+                        jumps.Add($"コンロッド {jRod:0.#}°（{Show(a):0.#}{unit}）");
+                    }
+                    if (mm)
+                    {
+                        var jCrank = Quaternion.Angle(prevCrank.Value, mainAxis.root.rotation);
+                        if (jCrank > 10f)
+                        {
+                            jumps.Add($"クランク {jCrank:0.#}°（{Show(a):0.#}{unit}）");
+                        }
+                    }
+                    else
+                    {
+                        // 1° でスライダーが動くのは、多くてもクランク半径×(1° を rad) の 3 倍
+                        var jS = Vector3.Distance(prevSlider.Value, sliderAxis.root.position);
+                        if (jS > 3f * armL * step * Mathf.Deg2Rad + 0.001f)
+                        {
+                            jumps.Add($"スライダー {jS * 1000f:0.#}mm（{a:0.#}°）");
+                        }
+                    }
+                    prevRod = pntAAxis.root.rotation;
+                    prevCrank = mainAxis.root.rotation;
+                    prevSlider = sliderAxis.root.position;
+                }
+            }
+        }
+        finally
+        {
+            saved.Restore();
+            solveOk = true;
+        }
+        var text = $"スライダークランク: [{name}] 可動範囲 {Show(lo):0.#}〜{Show(hi):0.#}{unit} の試し（{note}・{steps} 刻み）：" +
+            $"クランク側のずれ最大 {maxA * 1000f:0.00}mm（{Show(atA):0.#}{unit}）、スライダー側 {maxB * 1000f:0.00}mm（{Show(atB):0.#}{unit}）、" +
+            (guideW != Vector3.zero ? $"ガイドから {maxG * 1000f:0.00}mm（{Show(atG):0.#}{unit}）" : "ガイドなし") +
+            $"、跳び {(jumps.Count == 0 ? "なし" : string.Join("・", jumps.Take(5)) + (jumps.Count > 5 ? $" ほか {jumps.Count - 5}" : ""))}" +
+            $"、解けない刻み {(unsolved.Count == 0 ? "なし" : $"{unsolved.Count}（{unsolved.Min():0.#}〜{unsolved.Max():0.#}{unit}）")}";
+        if ((maxA > 0.001f) || (maxB > 0.001f) || (maxG > 0.001f) || (jumps.Count > 0) || (unsolved.Count > 0))
+        {
+            Debug.LogWarning(text);
+        }
+        else
+        {
+            Debug.Log(text);
+        }
+
+        // 回る軸
+        var frames = new List<(string part, Quaternion rot, bool pivot)>();
+        ExMechDiag.AddFrames(frames, "クランク", mainAxis);
+        ExMechDiag.AddFrames(frames, "コンロッド", pntAAxis);
+        var total = frames.Select(f => f.part).Distinct().Count();
+        var nowAxis = mainAxis.model.transform.TransformDirection(mainDir).normalized;
+        var label = ExMechDiag.Label(frames, nowAxis, out var count);
+        var toGuide = guideW != Vector3.zero ? $"・スライダーの向きと {Vector3.Angle(nowAxis, guideW):0.0}°" : "";
+        Debug.Log($"スライダークランク: [{name}] 回る軸＝{label}（{count}/{total} 部位・ワールド {nowAxis:F2}{toGuide}）／候補：" +
+            string.Join("、", ExMechDiag.CandidateLines(frames, nowAxis, 4)));
     }
 
     /// <summary>

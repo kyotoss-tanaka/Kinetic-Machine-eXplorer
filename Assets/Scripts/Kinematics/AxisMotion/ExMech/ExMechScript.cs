@@ -434,6 +434,11 @@ public class ExMechScript : UseTagBaseScript
             // アームに載る子ユニットはアームへ追従
             parentModel = mechInfo.axisInfos.Count > 1 ? mechInfo.axisInfos[1].model : null;
         }
+        // 診断（可動範囲の試し）の範囲。揺動は SetSwingRange を使う
+        if ((mechInfo != null) && (mechType != 4))
+        {
+            SetDiagRange(mechInfo);
+        }
     }
 
     /// <summary>
@@ -478,6 +483,49 @@ public class ExMechScript : UseTagBaseScript
             notes.Add($"KMXTool の可動範囲 {s.strokeMin:0.#}〜{s.strokeMax:0.#}mm");
         }
         swing.rangeSource = notes.Count > 0 ? string.Join("・", notes) : "動作表・可動範囲なし";
+    }
+
+    /// <summary>
+    /// 診断（可動範囲の試し）の範囲を入れる：動作表の目標・開始と、KMXTool の可動範囲（useStroke）を、MotionInternal が主軸に書く値にする。
+    /// 回転：度（値×向き＋オフセット）。直動：m（同じ ÷1000）。exModeChange：m（値 ÷1000。向き・オフセットは機構が持つ）。動きには使わない
+    /// </summary>
+    private void SetDiagRange(ExMechInfo info)
+    {
+        var s = unitSetting?.actionSetting;
+        if ((info == null) || (s == null))
+        {
+            return;
+        }
+        var exMode = s.exModeChange;
+        var rotate = IsMainRotate && !exMode;
+        float Conv(float v, int dir, float offset)
+        {
+            if (exMode)
+            {
+                return v / 1000f;
+            }
+            var x = v * (dir == 0 ? 1 : dir) + offset;
+            return rotate ? x : x / 1000f;
+        }
+        var notes = new List<string>();
+        var actions = s.actions;
+        if ((actions != null) && (actions.Count > 0))
+        {
+            foreach (var a in actions)
+            {
+                info.diagRangeValues.Add(Conv(a.target, a.dir, a.offset));
+                info.diagRangeValues.Add(Conv(a.target - a.stroke, a.dir, a.offset));
+            }
+            notes.Add($"動作表 {actions.Count} 行");
+        }
+        if (s.useStroke && (s.strokeMax > s.strokeMin))
+        {
+            var first = (actions != null) && (actions.Count > 0) ? actions[0] : null;
+            info.diagRangeValues.Add(Conv(s.strokeMin, first?.dir ?? 1, first?.offset ?? 0f));
+            info.diagRangeValues.Add(Conv(s.strokeMax, first?.dir ?? 1, first?.offset ?? 0f));
+            notes.Add($"KMXTool の可動範囲 {s.strokeMin:0.#}〜{s.strokeMax:0.#}{(rotate ? "°" : "mm")}");
+        }
+        info.diagRangeSource = (notes.Count > 0 ? string.Join("・", notes) : "動作表・可動範囲なし") + (exMode ? "（exModeChange）" : "");
     }
 
     /// <summary>

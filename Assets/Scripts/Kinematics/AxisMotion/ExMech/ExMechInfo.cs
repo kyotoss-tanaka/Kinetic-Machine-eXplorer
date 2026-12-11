@@ -363,6 +363,33 @@ public class ExMechInfo
         d["armL"] = armL;
     }
 
+    /// <summary>
+    /// 診断（可動範囲の試し）に使う主軸の値（回転は度、exModeChange の直動は m。MotionInternal が書く値＝値×向き＋オフセット）。ExMechScript が入れる。
+    /// 動きには使わない（2026-12-11。並行リンク・スライダークランクを揺動と同じ作り方にするかを決めるため）
+    /// </summary>
+    public List<float> diagRangeValues = new();
+
+    /// <summary>diagRangeValues をどこから取ったか（ログ用）</summary>
+    public string diagRangeSource = "";
+
+    /// <summary>診断のログに出すユニットの名前</summary>
+    protected string DiagUnitName => (workSpace != null) && (workSpace.transform.parent != null) ? workSpace.transform.parent.name : (workSpace != null ? workSpace.name : "?");
+
+    /// <summary>q を軸 axis（ローカル）まわりの符号付きの角度にする（度。±180）</summary>
+    protected static float SignedAngleAbout(Quaternion q, Vector3 axis)
+    {
+        q.ToAngleAxis(out var ang, out var ax);
+        if (ang > 180f)
+        {
+            ang -= 360f;
+        }
+        if (Mathf.Abs(ang) < 1e-4f)
+        {
+            return 0f;
+        }
+        return ang * Mathf.Sign(Vector3.Dot(ax, axis));
+    }
+
     /// <summary>SetMovePosが一度でも呼ばれたか（呼ばれる前は初期姿勢を維持する用）</summary>
     public bool hasMovePos;
 
@@ -386,6 +413,14 @@ public class ExMechInfo
 public sealed class ExMechState
 {
     private readonly List<(object target, System.Reflection.FieldInfo field, object value)> items = new();
+
+    /// <summary>機構の計算の値だけを取っておく（ExMechScript は入れない。診断用）</summary>
+    public static ExMechState CaptureInfo(ExMechInfo info)
+    {
+        var s = new ExMechState();
+        s.Add(info, typeof(object));
+        return s;
+    }
 
     public static ExMechState Capture(ExMechScript ex)
     {
@@ -470,3 +505,107 @@ public sealed class ExMechState
     }
 }
 
+/// <summary>
+/// 機構の診断の共通の道具（2026-12-11。動きには使わない）：試しに動かす前後の取っておき・戻し、回る軸の候補と純軸の部位の数
+/// </summary>
+public static class ExMechDiag
+{
+    /// <summary>同じ向き・純軸とみなす角度（度）。揺動と同じ</summary>
+    public const float SameAngle = 2f;
+
+    /// <summary>試しに動かす前の状態（機構の計算の値と、動かす Transform の姿勢）</summary>
+    public sealed class Saved
+    {
+        public ExMechState state;
+        public List<(Transform t, Vector3 p, Quaternion r)> poses = new();
+
+        public void Restore()
+        {
+            foreach (var (t, p, r) in poses)
+            {
+                if (t != null)
+                {
+                    t.localPosition = p;
+                    t.localRotation = r;
+                }
+            }
+            state.Restore();
+        }
+    }
+
+    /// <summary>機構の値と、機構が動かす軸（と extra）の姿勢を取っておく</summary>
+    public static Saved Save(ExMechInfo info, params Transform[] extra)
+    {
+        var s = new Saved { state = ExMechState.CaptureInfo(info) };
+        foreach (var t in ExMechState.MovedRoots(info).Concat(extra.Where(t => t != null)).Distinct())
+        {
+            s.poses.Add((t, t.localPosition, t.localRotation));
+        }
+        return s;
+    }
+
+    /// <summary>部位のモデルと回転中心の部品の座標を集める</summary>
+    public static void AddFrames(List<(string part, Quaternion rot, bool pivot)> frames, string name, ExMechAxisInfo ax)
+    {
+        if (ax == null)
+        {
+            return;
+        }
+        if (ax.model != null)
+        {
+            frames.Add((name, ax.model.transform.rotation, false));
+        }
+        if (ax.pivotSource != null)
+        {
+            frames.Add((name, ax.pivotSource.transform.rotation, true));
+        }
+    }
+
+    private static Vector3 Pure(int i) => i == 0 ? Vector3.right : (i == 1 ? Vector3.up : Vector3.forward);
+
+    /// <summary>向き dir がローカルの純軸（SameAngle 以内）になっている部位（「クランク Z・コンロッド Z」）と、その数</summary>
+    public static string Label(List<(string part, Quaternion rot, bool pivot)> frames, Vector3 dir, out int count)
+    {
+        var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
+        var hits = new List<string>();
+        foreach (var p in frames.Select(f => f.part).Distinct())
+        {
+            foreach (var f in frames.Where(f => f.part == p).OrderBy(f => f.pivot ? 1 : 0))
+            {
+                var k = Enumerable.Range(0, 3).Where(i => Mathf.Abs(Vector3.Dot(f.rot * Pure(i), dir)) >= cosSame).DefaultIfEmpty(-1).First();
+                if (k >= 0)
+                {
+                    hits.Add($"{p}{(f.pivot ? "の回転中心" : "")} {"XYZ"[k]}");
+                    break;
+                }
+            }
+        }
+        count = hits.Count;
+        return hits.Count > 0 ? string.Join("・", hits) : "（部品の軸ではない）";
+    }
+
+    /// <summary>候補（各部位のローカルの X/Y/Z。ワールドで SameAngle 以内は 1 つ）を、純軸の部位の数の多い順に、最大 max 行の文字列にする</summary>
+    public static List<string> CandidateLines(List<(string part, Quaternion rot, bool pivot)> frames, Vector3 nowAxis, int max)
+    {
+        var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
+        var cands = new List<Vector3>();
+        foreach (var f in frames)
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                var e = f.rot * Pure(i);
+                if (!cands.Any(c => Mathf.Abs(Vector3.Dot(c, e)) >= cosSame))
+                {
+                    cands.Add(e);
+                }
+            }
+        }
+        var total = frames.Select(f => f.part).Distinct().Count();
+        return cands
+            .Select(c => (dir: c, label: Label(frames, c, out var cnt), count: cnt, now: Mathf.Abs(Vector3.Dot(c, nowAxis)) >= cosSame))
+            .OrderByDescending(x => x.count)
+            .Take(max)
+            .Select(x => $"{x.label}（{x.count}/{total}・{x.dir:F2}{(x.now ? "・今の軸" : "")}）")
+            .ToList();
+    }
+}

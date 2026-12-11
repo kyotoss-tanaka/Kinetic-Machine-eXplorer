@@ -48,6 +48,72 @@ public class ExMechGenevaInfo : ExMechInfo
 
         // 初期位置
         initPosition = calcSpace.transform.InverseTransformPoint(pntAObject.transform.position);
+
+        // 診断だけ（動きは変えない）
+        try
+        {
+            Diagnose();
+        }
+        catch (Exception e)
+        {
+            Debug.LogWarning($"ゼネバ: [{DiagUnitName}] 診断で例外（動きには関係なし）：{e.Message}");
+        }
+    }
+
+    /// <summary>
+    /// 診断（2026-12-11。動きは変えない）：
+    /// 回る軸：駆動側（主軸）と送られる側（従動軸）の今の軸が同じ向き（2° 以内）か、それぞれ何部位の純軸か。
+    /// 試し：駆動側を 0→360° を 1° ずつ回し、今の RenewPos で、1 回転あたりの送りの角度・止まっている刻みの数を測る。終わったら初めに戻す
+    /// </summary>
+    private void Diagnose()
+    {
+        var name = DiagUnitName;
+        var saved = ExMechDiag.Save(this, mainAxis.model.transform);
+        var root0 = mainAxis.root.localRotation;
+        var total = 0f;
+        var still = 0;
+        var maxStep = 0f;
+        try
+        {
+            mainAxis.root.localRotation = root0;
+            var prev = GetDriveAngle();
+            for (var i = 1; i <= 360; i++)
+            {
+                mainAxis.root.localRotation = root0 * Quaternion.AngleAxis(i, mainDir.normalized);
+                RenewPos();
+                var now = GetDriveAngle();
+                var d = Mathf.DeltaAngle(prev, now);
+                total += d;
+                maxStep = Mathf.Max(maxStep, Mathf.Abs(d));
+                if (Mathf.Abs(d) < 0.05f)
+                {
+                    still++;
+                }
+                prev = now;
+            }
+        }
+        finally
+        {
+            saved.Restore();
+            solveOk = true;
+        }
+        Debug.Log($"ゼネバ: [{name}] 駆動 1 回転（1° ずつ 360 刻み）の試し：送りの角度 {total:0.0}°（溝の数はデータに無いので 360°÷溝の数 とは比べられない）、" +
+            $"1° あたりの送り最大 {maxStep:0.0}°、止まっている刻み {still}/360（0 なら止まらずに回り続ける作り）、ピンが溝の中にあるか：溝の形のデータが無いので測れない");
+
+        // 回る軸
+        var frames = new List<(string part, Quaternion rot, bool pivot)>();
+        ExMechDiag.AddFrames(frames, "駆動", mainAxis);
+        ExMechDiag.AddFrames(frames, "従動", guideAxis);
+        ExMechDiag.AddFrames(frames, "ピン", sliderAxis);
+        var parts = frames.Select(f => f.part).Distinct().Count();
+        var drive = mainAxis.model.transform.TransformDirection(mainDir).normalized;
+        var driven = guideAxis.root.TransformDirection(guideDir).normalized;
+        var lDrive = ExMechDiag.Label(frames, drive, out var cDrive);
+        var lDriven = ExMechDiag.Label(frames, driven, out var cDriven);
+        var ang = Vector3.Angle(drive, driven);
+        ang = Mathf.Min(ang, 180f - ang);
+        Debug.Log($"ゼネバ: [{name}] 駆動の軸＝{lDrive}（{cDrive}/{parts} 部位・ワールド {drive:F2}）、送られる側の軸＝{lDriven}（{cDriven}/{parts} 部位・ワールド {driven:F2}）、" +
+            $"2 つの軸の角度 {ang:0.0}°（{(ang <= ExMechDiag.SameAngle ? "同じ向き" : "同じ向きでない")}）");
     }
 
     /// <summary>
