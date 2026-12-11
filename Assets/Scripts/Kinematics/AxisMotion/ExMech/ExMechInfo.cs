@@ -584,8 +584,8 @@ public static class ExMechDiag
         return hits.Count > 0 ? string.Join("・", hits) : "（部品の軸ではない）";
     }
 
-    /// <summary>候補（各部位のローカルの X/Y/Z。ワールドで SameAngle 以内は 1 つ）を、純軸の部位の数の多い順に、最大 max 行の文字列にする</summary>
-    public static List<string> CandidateLines(List<(string part, Quaternion rot, bool pivot)> frames, Vector3 nowAxis, int max)
+    /// <summary>候補：各部位のローカルの X/Y/Z（ワールド）。SameAngle 以内（±）は 1 つ。向きは最初に見た物（frames の順）</summary>
+    public static List<Vector3> Candidates(List<(string part, Quaternion rot, bool pivot)> frames)
     {
         var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
         var cands = new List<Vector3>();
@@ -600,6 +600,14 @@ public static class ExMechDiag
                 }
             }
         }
+        return cands;
+    }
+
+    /// <summary>候補（各部位のローカルの X/Y/Z。ワールドで SameAngle 以内は 1 つ）を、純軸の部位の数の多い順に、最大 max 行の文字列にする</summary>
+    public static List<string> CandidateLines(List<(string part, Quaternion rot, bool pivot)> frames, Vector3 nowAxis, int max)
+    {
+        var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
+        var cands = Candidates(frames);
         var total = frames.Select(f => f.part).Distinct().Count();
         return cands
             .Select(c => (dir: c, label: Label(frames, c, out var cnt), count: cnt, now: Mathf.Abs(Vector3.Dot(c, nowAxis)) >= cosSame))

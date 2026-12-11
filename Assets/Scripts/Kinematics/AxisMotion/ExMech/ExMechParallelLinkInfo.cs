@@ -256,29 +256,16 @@ public class ExMechParallelLinkInfo : ExMechInfo
         {
             return;
         }
-        // 範囲（初めの姿勢からの角度）。MotionInternal は主軸に localEulerAngles＝軸×値 を書くので、初めの値はその軸まわりの角度
-        var initValue = SignedAngleAbout(mainAxis.root.localRotation, mainDir);
-        var lo = 0f;
-        var hi = 0f;
-        foreach (var v in diagRangeValues)
-        {
-            var a = Mathf.DeltaAngle(initValue, v);
-            lo = Mathf.Min(lo, a);
-            hi = Mathf.Max(hi, a);
-        }
-        string note;
-        if (hi - lo > 1e-3f)
-        {
-            note = $"{diagRangeSource}・初めの主軸 {initValue:0.#}°";
-        }
-        else
-        {
-            lo = -DiagFallbackRange;
-            hi = DiagFallbackRange;
-            note = $"動作表・可動範囲から取れないので ±{DiagFallbackRange:0}°" + (string.IsNullOrEmpty(diagRangeSource) ? "" : $"［{diagRangeSource}］");
-        }
+        var (lo, hi, note) = DiagRange();
 
         var main = mainAxis.model.transform;
+        // 揺動の解き方（今の軸 mainDir を n として面の中で解く）を、同じ刻みで並べて解き、今の RenewPos の角度と比べる
+        var nowAxis = main.TransformDirection(mainDir).normalized;
+        var sim = new LinkSim(this, nowAxis);
+        var arm2Rot0 = axisInfos[1].root.rotation;
+        var plateRot0 = isDouble ? axisInfos[4].root.rotation : Quaternion.identity;
+        float maxDiffArm2 = 0f, atDiffArm2 = 0f, maxDiffPlate = 0f, atDiffPlate = 0f;
+        var simFail = "";
         var saved = ExMechDiag.Save(this, main);
         float max1 = 0f, at1 = 0f, max2 = 0f, at2 = 0f;
         var jumps = new List<string>();
@@ -301,6 +288,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
                 var prevA4 = isDouble ? axisInfos[4].root.rotation : Quaternion.identity;
                 var n = Mathf.Max(1, Mathf.CeilToInt(Mathf.Abs(end) / DiagStep));
                 var jumpLimit = Mathf.Max(DiagJumpAngle, (Mathf.Abs(end) / n) * 5f);
+                sim.Reset();
                 for (var i = 1; i <= n; i++)
                 {
                     var a = end * i / n;
@@ -311,6 +299,23 @@ public class ExMechParallelLinkInfo : ExMechInfo
                     if (!solveOk)
                     {
                         unsolved.Add(a);
+                    }
+                    // 揺動の解き方との差（アーム2・プレートの、今の軸まわりの角度）
+                    if (sim.Valid && sim.Step(a) && (simFail == ""))
+                    {
+                        var cur2 = SignedAngleAbout(axisInfos[1].root.rotation * Quaternion.Inverse(arm2Rot0), nowAxis);
+                        var d2a = Mathf.Abs(Mathf.DeltaAngle(cur2, sim.th));
+                        if (d2a > maxDiffArm2) { maxDiffArm2 = d2a; atDiffArm2 = a; }
+                        if (isDouble)
+                        {
+                            var curP = SignedAngleAbout(axisInfos[4].root.rotation * Quaternion.Inverse(plateRot0), nowAxis);
+                            var dP = Mathf.Abs(Mathf.DeltaAngle(curP, sim.chi));
+                            if (dP > maxDiffPlate) { maxDiffPlate = dP; atDiffPlate = a; }
+                        }
+                    }
+                    else if (simFail == "")
+                    {
+                        simFail = sim.Valid ? $"{a:0.#}° で解けない" : "解けない形";
                     }
                     var d1 = Vector3.Distance(pntObj2_0.transform.position, pntObj2_1.transform.position);
                     if (d1 > max1)
@@ -367,6 +372,211 @@ public class ExMechParallelLinkInfo : ExMechInfo
         {
             Debug.Log(text);
         }
+        Debug.Log($"並行リンク: [{DiagUnitName}] 揺動の解き方との差（今の軸 {nowAxis:F2} で面の中で解いた角度 − 今の RenewPos の角度）：" +
+            (simFail != "" ? $"揺動の解き方が {simFail}・" : "") +
+            $"アーム2 最大 {maxDiffArm2:0.00}°（{atDiffArm2:0.#}°）" +
+            (isDouble ? $"、プレート 最大 {maxDiffPlate:0.00}°（{atDiffPlate:0.#}°）" : ""));
+    }
+
+    /// <summary>診断の可動範囲（初めの姿勢からの主軸の角度）。MotionInternal は主軸に localEulerAngles＝軸×値 を書くので、初めの値はその軸まわりの角度</summary>
+    private (float lo, float hi, string note) DiagRange()
+    {
+        var initValue = SignedAngleAbout(mainAxis.root.localRotation, mainDir);
+        var lo = 0f;
+        var hi = 0f;
+        foreach (var v in diagRangeValues)
+        {
+            var a = Mathf.DeltaAngle(initValue, v);
+            lo = Mathf.Min(lo, a);
+            hi = Mathf.Max(hi, a);
+        }
+        if (hi - lo > 1e-3f)
+        {
+            return (lo, hi, $"{diagRangeSource}・初めの主軸 {initValue:0.#}°");
+        }
+        return (-DiagFallbackRange, DiagFallbackRange,
+            $"動作表・可動範囲から取れないので ±{DiagFallbackRange:0}°" + (string.IsNullOrEmpty(diagRangeSource) ? "" : $"［{diagRangeSource}］"));
+    }
+
+    /// <summary>
+    /// 揺動の形の解き方（診断用。Transform は使わず、初めの点だけで計算する）：
+    /// 全部の部品が軸 n のまわりに回るとして、n に直交する面に写して解く。
+    /// 主軸（中心 M）が φ 回ると、アーム1の回転中心 P0 は M のまわりに回る。アーム2（中心 C2）の角度 θ は、
+    /// リンク1 の点 J1(θ) と P0(φ) の面の中の距離が、初めの面の中の長さ（ロッド長）になる角度（円と円の交点で、前回に近い方）。
+    /// アーム1は P0 のまわりに、面の中で P0→J1 の向きに合わせて回る（ψ1）。
+    /// ダブルの時、プレートの中心 Pp はアーム1に付いて動き、アーム3の回転中心 A3 はアーム2に付いて動く。
+    /// プレートの角度 χ は、リンク2 の点 J2(χ) と A3(θ) の面の中の距離が、初めの面の中の長さになる角度。
+    /// 連結点のずれ：アーム1（アーム3）に付いたリンクの点と、アーム2（プレート）に付いたリンクの点の差（立体。軸の向きの変化も入る）
+    /// </summary>
+    private sealed class LinkSim
+    {
+        private readonly Vector3 n, M, P0, C2, J1, Pp, A3, J2;
+        private readonly bool dbl;
+        private readonly float rodIn, rod3In;
+        public float th, chi, dev1, dev2;
+        private float lastTh, lastChi;
+        public bool Valid;
+
+        private Vector3 P(Vector3 v) => Vector3.ProjectOnPlane(v, n);
+        private Vector3 R(float deg, Vector3 v) => Quaternion.AngleAxis(deg, n) * v;
+
+        public LinkSim(ExMechParallelLinkInfo m, Vector3 axis)
+        {
+            n = axis.normalized;
+            M = m.mainAxis.model.transform.position;
+            P0 = m.axisInfos[0].root.position;
+            C2 = m.axisInfos[1].root.position;
+            J1 = m.axisInfos[2].root.position;
+            rodIn = P(J1 - P0).magnitude;
+            dbl = m.isDouble;
+            Valid = (n != Vector3.zero) && (rodIn > 1e-6f) && (P(J1 - C2).sqrMagnitude > 1e-10f);
+            if (dbl)
+            {
+                Pp = m.axisInfos[4].root.position;
+                A3 = m.axisInfos[3].root.position;
+                J2 = m.axisInfos[5].root.position;
+                rod3In = P(J2 - A3).magnitude;
+                Valid &= (rod3In > 1e-6f) && (P(J2 - Pp).sqrMagnitude > 1e-10f);
+            }
+        }
+
+        public void Reset()
+        {
+            lastTh = 0f;
+            lastChi = 0f;
+        }
+
+        /// <summary>点 center＋R(θ)v と fixedPnt の面の中の距離が L になる θ（前回に近い方）。届かない時 false</summary>
+        private bool SolveRot(Vector3 center, Vector3 v, Vector3 fixedPnt, float L, ref float last, out float result)
+        {
+            var w = P(center - fixedPnt);
+            var vp = P(v);
+            var alpha = Vector3.Dot(w, vp);
+            var beta = Vector3.Dot(w, Vector3.Cross(n, vp));
+            var k = (L * L - w.sqrMagnitude - vp.sqrMagnitude) / 2f;
+            var mag = Mathf.Sqrt(alpha * alpha + beta * beta);
+            result = last;
+            if ((mag < 1e-9f) || (Mathf.Abs(k / mag) > 1f + 1e-5f))
+            {
+                return false;
+            }
+            var phi = Mathf.Atan2(beta, alpha) * Mathf.Rad2Deg;
+            var delta = Mathf.Acos(Mathf.Clamp(k / mag, -1f, 1f)) * Mathf.Rad2Deg;
+            var t1 = phi + delta;
+            var t2 = phi - delta;
+            var t = Mathf.Abs(Mathf.DeltaAngle(last, t1)) <= Mathf.Abs(Mathf.DeltaAngle(last, t2)) ? t1 : t2;
+            result = last + Mathf.DeltaAngle(last, t);
+            last = result;
+            return true;
+        }
+
+        /// <summary>主軸の角度 φ（度）で解く。届かない時 false</summary>
+        public bool Step(float phiDeg)
+        {
+            var p0 = M + R(phiDeg, P0 - M);
+            if (!SolveRot(C2, J1 - C2, p0, rodIn, ref lastTh, out th))
+            {
+                return false;
+            }
+            var j1 = C2 + R(th, J1 - C2);
+            var psi1 = Vector3.SignedAngle(P(J1 - P0), P(j1 - p0), n);
+            dev1 = ((j1 - p0) - R(psi1, J1 - P0)).magnitude;
+            if (!dbl)
+            {
+                return true;
+            }
+            var pp = p0 + R(psi1, Pp - P0);
+            var a3 = C2 + R(th, A3 - C2);
+            if (!SolveRot(pp, J2 - Pp, a3, rod3In, ref lastChi, out chi))
+            {
+                return false;
+            }
+            var j2 = pp + R(chi, J2 - Pp);
+            var psi3 = Vector3.SignedAngle(P(J2 - A3), P(j2 - a3), n);
+            dev2 = ((j2 - a3) - R(psi3, J2 - A3)).magnitude;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// 軸の候補ごとの試し（揺動の形にした時に、どの軸が選ばれるか）：候補を回る軸 n として、可動範囲を DiagStep ずつ LinkSim で解く。
+    /// 合格は揺動と同じ（全部の刻みで解ける・跳ばない・連結点のずれ 1mm 以内）。
+    /// 選ぶ順は揺動から直交を除いた物：部位の数 → 主軸の回転中心の軸 → 主軸の軸 → 3 点（P0・C2・J1）の面の向き
+    /// </summary>
+    private void DiagnoseAxisTrial(List<(string part, Quaternion rot, bool pivot)> frames)
+    {
+        var (lo, hi, _) = DiagRange();
+        var total = frames.Select(f => f.part).Distinct().Count();
+        var cosSame = Mathf.Cos(ExMechDiag.SameAngle * Mathf.Deg2Rad);
+        var cands = ExMechDiag.Candidates(frames);
+        bool IsPure(Transform t, Vector3 d) => (t != null) && new[] { t.right, t.up, t.forward }.Any(e => Mathf.Abs(Vector3.Dot(e, d)) >= cosSame);
+        var pivotT = mainAxis.pivotSource != null ? mainAxis.pivotSource.transform : null;
+        var modelT = mainAxis.model.transform;
+        var nPlane = Vector3.Cross(axisInfos[1].root.position - axisInfos[0].root.position, axisInfos[2].root.position - axisInfos[0].root.position);
+        nPlane = nPlane.sqrMagnitude > 1e-18f ? nPlane.normalized : Vector3.zero;
+
+        var results = new List<(Vector3 dir, string label, int count, bool pass, string text)>();
+        foreach (var c in cands)
+        {
+            var label = ExMechDiag.Label(frames, c, out var count);
+            var sim = new LinkSim(this, c);
+            var pass = sim.Valid;
+            var reason = sim.Valid ? "" : "解けない形（連結点が軸の上）";
+            var maxDev = 0f;
+            if (sim.Valid)
+            {
+                foreach (var end in new[] { hi, lo })
+                {
+                    if ((Mathf.Abs(end) < 1e-4f) || !pass)
+                    {
+                        continue;
+                    }
+                    sim.Reset();
+                    float prevTh = 0f, prevChi = 0f;
+                    var nStep = Mathf.Max(1, Mathf.CeilToInt(Mathf.Abs(end) / DiagStep));
+                    var jumpLimit = Mathf.Max(DiagJumpAngle, (Mathf.Abs(end) / nStep) * 5f);
+                    for (var i = 1; i <= nStep; i++)
+                    {
+                        var a = end * i / nStep;
+                        if (!sim.Step(a))
+                        {
+                            pass = false;
+                            reason = $"{a:0.#}° で届かない";
+                            break;
+                        }
+                        if ((Mathf.Abs(sim.th - prevTh) > jumpLimit) || (isDouble && (Mathf.Abs(sim.chi - prevChi) > jumpLimit)))
+                        {
+                            pass = false;
+                            reason = $"{a:0.#}° で跳ぶ";
+                            break;
+                        }
+                        prevTh = sim.th;
+                        prevChi = sim.chi;
+                        maxDev = Mathf.Max(maxDev, Mathf.Max(sim.dev1, isDouble ? sim.dev2 : 0f));
+                    }
+                }
+                if (pass && (maxDev > 0.001f))
+                {
+                    pass = false;
+                    reason = $"連結点が {maxDev * 1000f:0.0}mm 外れる";
+                }
+            }
+            var text = $"{label}（{count}/{total}・ワールド {c:F2}）：{(pass ? $"合格（ずれ最大 {maxDev * 1000f:0.00}mm）" : $"不合格（{reason}）")}";
+            results.Add((c, label, count, pass, text));
+        }
+        var ordered = results
+            .OrderByDescending(r => r.count)
+            .ThenByDescending(r => IsPure(pivotT, r.dir))
+            .ThenByDescending(r => IsPure(modelT, r.dir))
+            .ThenByDescending(r => nPlane != Vector3.zero ? Mathf.Abs(Vector3.Dot(r.dir, nPlane)) : 0f)
+            .ToList();
+        var pick = ordered.FirstOrDefault(r => r.pass);
+        var nowAxis = modelT.TransformDirection(mainDir).normalized;
+        Debug.Log($"並行リンク: [{DiagUnitName}] 軸の試し（可動範囲 {lo:0.#}〜{hi:0.#}°・刻み {DiagStep:0.#}°・揺動の解き方）：" + string.Join("／", ordered.Select(r => r.text)));
+        Debug.Log($"並行リンク: [{DiagUnitName}] 揺動の並べ方（部位の数 → 主軸の回転中心の軸 → 主軸の軸 → 3 点の面の向き）で選ばれる軸＝" +
+            (pick.label != null
+                ? $"{pick.label}（ワールド {pick.dir:F2}）・今の軸 {nowAxis:F2} と{(Mathf.Abs(Vector3.Dot(pick.dir, nowAxis)) >= cosSame ? "同じ" : "違う")}"
+                : "合格なし"));
     }
 
     /// <summary>診断で、今の主軸の姿勢に各部を置く（RenewPos と同じ計算。刻みは呼ぶ側で進める）</summary>
@@ -402,6 +612,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
         var lines = ExMechDiag.CandidateLines(frames, nowAxis, 4);
         Debug.Log($"並行リンク: [{DiagUnitName}] 回る軸＝{nowLabel}（{nowCount}/{total} 部位・ワールド {nowAxis:F2}・今使っている軸＝主軸の mainDir）／候補：" +
             string.Join("、", lines));
+        DiagnoseAxisTrial(frames);
     }
 
     /// <summary>
