@@ -619,3 +619,39 @@ public static class ExMechDiag
             .ToList();
     }
 }
+
+/// <summary>
+/// 2 つの解（円と円の交点など）から、続きの方を選ぶ（2026-12-12）。
+/// 前の 2 つの値から延ばした予測（2θ[n−1] − θ[n−2]。初めの 1 刻みは前の値）に近い方を選ぶ。
+/// 「前の値に近い方」だと、リンクが一直線になる所（2 つの解が重なる所）を越えた時に、来た向きへ戻る逆の枝に入る
+/// （7603 シート吸引L のプレートで、主軸 31° を越えると逆平行四辺形の側に入っていた）。予測なら回る向きを保って越える
+/// </summary>
+public struct ExMechBranch
+{
+    public float last;
+    public float prev;
+    /// <summary>覚えている値の数（Reset の初めの値を入れて 1）</summary>
+    public int count;
+
+    public void Reset(float start = 0f)
+    {
+        last = start;
+        prev = start;
+        count = 1;
+    }
+
+    /// <summary>次の値の予測</summary>
+    public float Predict => count >= 2 ? (2f * last) - prev : last;
+
+    /// <summary>解 t1・t2（度）のうち予測に近い方を選び、覚える。返す値は予測から ±180° の中に直した物（連続した角度）</summary>
+    public float Pick(float t1, float t2)
+    {
+        var p = Predict;
+        var t = Mathf.Abs(Mathf.DeltaAngle(p, t1)) <= Mathf.Abs(Mathf.DeltaAngle(p, t2)) ? t1 : t2;
+        var result = p + Mathf.DeltaAngle(p, t);
+        prev = last;
+        last = result;
+        count = Mathf.Min(count + 1, 2);
+        return result;
+    }
+}

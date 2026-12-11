@@ -467,7 +467,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
     /// 揺動の形の解き方（診断用。Transform は使わず、初めの点だけで計算する）：
     /// 全部の部品が軸 n のまわりに回るとして、n に直交する面に写して解く。点は root（回転中心の指定があればピボット）の位置。
     /// 主軸（中心 M）が φ 回ると、アーム1の回転中心 P0 は M のまわりに回る。アーム2（中心 C2）の角度 θ は、
-    /// リンク1 の点 J1(θ) と P0(φ) の面の中の距離が、初めの面の中の長さ（ロッド長）になる角度（円と円の交点で、前回に近い方）。
+    /// リンク1 の点 J1(θ) と P0(φ) の面の中の距離が、初めの面の中の長さ（ロッド長）になる角度（円と円の交点で、前の 2 刻みから延ばした予測に近い方。ExMechBranch）。
     /// アーム1は P0 のまわりに、面の中で P0→J1 の向きに合わせて回る（ψ1）。
     /// ダブルの時、プレートの中心 Pp はアーム1に付いて動き、アーム3の回転中心 A3 はアーム2に付いて動く。
     /// プレートの角度 χ は、リンク2 の点 J2(χ) と A3(θ) の面の中の距離が、初めの面の中の長さになる角度。
@@ -480,7 +480,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
         private readonly float rodIn, rod3In;
         public float Rod3In => rod3In;
         public float th, chi, dev1, dev2;
-        private float lastTh, lastChi;
+        private ExMechBranch brTh, brChi;
         public bool Valid;
 
         private Vector3 P(Vector3 v) => Vector3.ProjectOnPlane(v, n);
@@ -508,12 +508,12 @@ public class ExMechParallelLinkInfo : ExMechInfo
 
         public void Reset()
         {
-            lastTh = 0f;
-            lastChi = 0f;
+            brTh.Reset();
+            brChi.Reset();
         }
 
-        /// <summary>点 center＋R(θ)v と fixedPnt の面の中の距離が L になる θ（前回に近い方）。届かない時 false</summary>
-        private bool SolveRot(Vector3 center, Vector3 v, Vector3 fixedPnt, float L, ref float last, out float result)
+        /// <summary>点 center＋R(θ)v と fixedPnt の面の中の距離が L になる θ（前の 2 刻みから延ばした予測に近い方。ExMechBranch）。届かない時 false</summary>
+        private bool SolveRot(Vector3 center, Vector3 v, Vector3 fixedPnt, float L, ref ExMechBranch br, out float result)
         {
             var w = P(center - fixedPnt);
             var vp = P(v);
@@ -521,7 +521,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
             var beta = Vector3.Dot(w, Vector3.Cross(n, vp));
             var k = (L * L - w.sqrMagnitude - vp.sqrMagnitude) / 2f;
             var mag = Mathf.Sqrt(alpha * alpha + beta * beta);
-            result = last;
+            result = br.last;
             if ((mag < 1e-9f) || (Mathf.Abs(k / mag) > 1f + 1e-5f))
             {
                 return false;
@@ -530,9 +530,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
             var delta = Mathf.Acos(Mathf.Clamp(k / mag, -1f, 1f)) * Mathf.Rad2Deg;
             var t1 = phi + delta;
             var t2 = phi - delta;
-            var t = Mathf.Abs(Mathf.DeltaAngle(last, t1)) <= Mathf.Abs(Mathf.DeltaAngle(last, t2)) ? t1 : t2;
-            result = last + Mathf.DeltaAngle(last, t);
-            last = result;
+            result = br.Pick(t1, t2);
             return true;
         }
 
@@ -540,7 +538,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
         public bool Step(float phiDeg)
         {
             var p0 = M + R(phiDeg, P0 - M);
-            if (!SolveRot(C2, J1 - C2, p0, rodIn, ref lastTh, out th))
+            if (!SolveRot(C2, J1 - C2, p0, rodIn, ref brTh, out th))
             {
                 return false;
             }
@@ -553,7 +551,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
             }
             var pp = p0 + R(psi1, Pp - P0);
             var a3 = C2 + R(th, A3 - C2);
-            if (!SolveRot(pp, J2 - Pp, a3, rod3In, ref lastChi, out chi))
+            if (!SolveRot(pp, J2 - Pp, a3, rod3In, ref brChi, out chi))
             {
                 return false;
             }
