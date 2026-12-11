@@ -6,8 +6,9 @@ using UnityEngine;
 /// <summary>
 /// 揺動機構：直動軸（シリンダ/直動モータ）の伸縮で揺動アームを振る機構。
 /// 直動軸の根本が固定ピボット（首振り）、先端（リンク=連結点）が固定回転軸を持つアームに連結される。
-/// 幾何解: 連結点 J(θ)=C+R(θ)v0（アームの回転中心 C のまわりに回る点）が |J−A|＝初期軸長＋ストローク を満たす θ を解き、
-/// アーム・リンクは軸 n のまわりに θ、本体・ロッドは同じ軸 n のまわりに「ロッドの線が J を通る角度」だけ回す（3 つとも同じ軸で回す）。
+/// 幾何解: 回る軸 n に直交する面に写して解く（Geom）。ロッドの動く向き d は指令のダミーの動作の軸（A→J ではない）。
+/// 本体側から見た連結点 U(s)＝u0＋s・d と、アーム側の連結点 wIn＋R(θ)v⊥ の長さが等しくなる θ を解き、
+/// アーム・リンクは軸 n のまわりに θ、本体・ロッドは同じ軸 n のまわりに「U(s) が J を向く角度」だけ回す（3 つとも同じ軸で回す）。
 /// スロット: axisInfos[0]=直動軸本体, [1]=揺動アーム, [2]=リンク（連結部品）。主軸(mainAxis)=直動軸の可動側（ロッド）。
 /// 駆動: 指令はダミー（commandModel）の localPosition（直動の mm）。
 ///
@@ -24,8 +25,7 @@ using UnityEngine;
 ///   5. 並べた順に、可動範囲の全体で試しに解き（TryAxis。計算だけで Transform は動かさない）、最初に合格した軸を使う。合格の条件：
 ///     a. 範囲の全部の刻みで解ける（リンクが届く）
 ///     b. 刻みごとの角度の変化が MaxStepAngle 以下（跳ばない）
-///     c. ロッドの先（A から、軸 n のまわりに回したロッドの線の上で 初期軸長＋ストローク の点）と J のずれが TipTolerance（1mm）以下
-///        （軸が直動の向きと直交していないと、軸の向きにずれる。|cos|×ストローク くらい）
+///     c. ロッドの先（R(本体の角度)U(s)）と J のずれが TipTolerance（1mm）以下（面の中のずれと、ロッドが軸の向きに動く分 |s・(d・n)|）
 ///   6. 部位の数が 3 に満たない軸を使った時は警告（部品の座標が回る軸に揃っていない）。
 ///      1 つも合格しなければ、ずれが一番小さい軸を使い、設定を勧める警告。
 ///   swingAxis（1/2/3）があれば、アームの回転中心（無ければアーム）のローカルの X/Y/Z を使う（試しもして、不合格なら警告）。
@@ -33,42 +33,52 @@ using UnityEngine;
 public class ExMechSwingInfo : ExMechInfo
 {
     /// <summary>
-    /// 解く式（1 つの軸 n についての幾何）。点・向きはワールド（または同じ 1 つの座標）
+    /// 解く式（1 つの軸 n についての幾何）。点・向きはワールド（または同じ 1 つの座標）。
+    /// 回る軸 n に直交する面に写して解く（本体の回転中心 A がロッドの線の上に無い時・軸の向きにずれている時も解ける。Ｌアームと同じ考え方）
     /// </summary>
     public sealed class Geom
     {
+        /// <summary>A＝本体の回転中心、C＝アームの回転中心、n＝回る軸、dir0＝ロッドの動く向き（指令のダミーの動作の軸をワールドに直した物）</summary>
         public Vector3 A, C, n, dir0;
-        public float len0;
-        public Vector3 v0, vPar, vPerp, nCrossVPerp, wCA;
-        public bool Valid => (vPerp.sqrMagnitude >= 1e-10f) && (len0 > 1e-6f);
+        /// <summary>dP＝ロッドの動く向きを面に写した物、dAx＝ロッドの動く向きの軸成分（直交なら 0）</summary>
+        public Vector3 dP;
+        public float dAx;
+        /// <summary>u0＝本体の回転中心から連結点まで（面の中・初め）、wIn＝本体の回転中心からアームの回転中心まで（面の中）</summary>
+        public Vector3 u0, wIn;
+        /// <summary>v0＝アームの回転中心から連結点まで、vPerp＝その面の中の成分</summary>
+        public Vector3 v0, vPerp, nCrossVPerp;
+        public bool Valid => (vPerp.sqrMagnitude >= 1e-10f) && (u0.sqrMagnitude > 1e-12f);
         public float ArmRadius => vPerp.magnitude;
 
-        public Geom(Vector3 a, Vector3 c, Vector3 j0, Vector3 axis)
+        public Geom(Vector3 a, Vector3 c, Vector3 j0, Vector3 axis, Vector3 rodDir)
         {
             A = a;
             C = c;
             n = axis.normalized;
-            var d = j0 - a;
-            len0 = d.magnitude;
-            dir0 = len0 > 1e-9f ? d / len0 : Vector3.forward;
+            dir0 = rodDir.normalized;
+            dAx = Vector3.Dot(dir0, n);
+            dP = dir0 - n * dAx;
+            u0 = Vector3.ProjectOnPlane(j0 - a, n);
+            wIn = Vector3.ProjectOnPlane(c - a, n);
             v0 = j0 - c;
-            vPar = n * Vector3.Dot(v0, n);
-            vPerp = v0 - vPar;
+            vPerp = Vector3.ProjectOnPlane(v0, n);
             nCrossVPerp = Vector3.Cross(n, vPerp);
-            wCA = c - a;
         }
+
+        /// <summary>本体側から見た連結点（面の中）：U(s) ＝ u0 ＋ s・dP</summary>
+        public Vector3 U(float stroke) => u0 + dP * stroke;
 
         /// <summary>
         /// ストロークからアーム角θ（度）を解く。前回角 last に近い組み方を選び、last を進める。
-        /// |J(θ)−A|² = |v0|² + |w|² + 2 w・R(θ)v0（w=C−A）、w・R(θ)v0 = w・v∥ + cosθ(w・v⊥) + sinθ(w・(n×v⊥)) → αcosθ + βsinθ = k
+        /// 面の中で |wIn ＋ R(θ)v⊥|² ＝ |U(s)|² → αcosθ ＋ βsinθ ＝ k（α＝wIn・v⊥、β＝wIn・(n×v⊥)、k＝(|U|² − |wIn|² − |v⊥|²)/2）
         /// 届かない（伸び切り・縮み切り）時は端でクランプして ok=false
         /// </summary>
         public float Solve(float stroke, ref float last, out bool ok)
         {
-            var len = len0 + stroke;
-            var alpha = Vector3.Dot(wCA, vPerp);
-            var beta = Vector3.Dot(wCA, nCrossVPerp);
-            var k = (len * len - v0.sqrMagnitude - wCA.sqrMagnitude) / 2f - Vector3.Dot(wCA, vPar);
+            var l2 = U(stroke).sqrMagnitude;
+            var alpha = Vector3.Dot(wIn, vPerp);
+            var beta = Vector3.Dot(wIn, nCrossVPerp);
+            var k = (l2 - wIn.sqrMagnitude - vPerp.sqrMagnitude) / 2f;
             var mag = Mathf.Sqrt(alpha * alpha + beta * beta);
             if (mag < 1e-9f)
             {
@@ -101,16 +111,16 @@ public class ExMechSwingInfo : ExMechInfo
             return Solve(stroke, ref last, out ok);
         }
 
-        /// <summary>アーム角θの時の連結点</summary>
+        /// <summary>アーム角θの時の連結点：J(θ) ＝ C ＋ R(θ)(J0 − C)</summary>
         public Vector3 Joint(float th) => C + Quaternion.AngleAxis(th, n) * v0;
 
         /// <summary>
-        /// 本体・ロッドを軸 n のまわりに回す角度（度）：ロッドの線（初めは dir0）を、軸に直交する面に写して、A→J の向きに合わせる角度
+        /// 本体・ロッドを軸 n のまわりに回す角度（度）：U(s) から、面に写した A→J への符号付きの角度
         /// </summary>
-        public float BodyAngle(Vector3 j)
+        public float BodyAngle(float stroke, Vector3 j)
         {
-            var p0 = dir0 - n * Vector3.Dot(dir0, n);
-            var p1 = (j - A) - n * Vector3.Dot(j - A, n);
+            var p0 = U(stroke);
+            var p1 = Vector3.ProjectOnPlane(j - A, n);
             if ((p0.sqrMagnitude < 1e-12f) || (p1.sqrMagnitude < 1e-12f))
             {
                 return 0f;
@@ -118,12 +128,16 @@ public class ExMechSwingInfo : ExMechInfo
             return Vector3.SignedAngle(p0, p1, n);
         }
 
-        /// <summary>ロッドの先（A から、回したロッドの線の上で 初期軸長＋ストローク の点）と J のずれ（m）</summary>
+        /// <summary>
+        /// ロッドの先と J のずれ（m）：面の中のずれ |R(本体の角度)U(s) − 面に写した A→J| と、
+        /// ロッドが軸の向きに動く分 |s・dAx|（直交なら 0）を合わせた物。初めからある軸の向きのずれは一定なので見ない
+        /// </summary>
         public float TipError(float stroke, float th)
         {
             var j = Joint(th);
-            var tip = A + Quaternion.AngleAxis(BodyAngle(j), n) * dir0 * (len0 + stroke);
-            return (tip - j).magnitude;
+            var inPlane = (Quaternion.AngleAxis(BodyAngle(stroke, j), n) * U(stroke) - Vector3.ProjectOnPlane(j - A, n)).magnitude;
+            var axial = stroke * dAx;
+            return Mathf.Sqrt(inPlane * inPlane + axial * axial);
         }
     }
 
@@ -149,6 +163,9 @@ public class ExMechSwingInfo : ExMechInfo
     /// <summary>可動範囲を決める指令の位置（commandModel の localPosition。動作表の目標・開始、可動範囲の上下限）。ExMechScript が入れる</summary>
     public List<Vector3> rangeLocal = new();
 
+    /// <summary>指令のダミーの動作の軸（ダミーの親のローカル。MotionInternal の moveDir＝X/Y/Z の単位ベクトル）。ExMechScript が入れる。ロッドの動く向きになる</summary>
+    public Vector3 driveAxisLocal = Vector3.right;
+
     /// <summary>rangeLocal をどこから取ったか（ログ用）</summary>
     public string rangeSource = "";
 
@@ -160,6 +177,7 @@ public class ExMechSwingInfo : ExMechInfo
     private Vector3 cL;              // アーム回転中心（フレームローカル）
     private Vector3 j0L;             // 初期連結点（フレームローカル）
     private Vector3 nL;              // 回転軸（フレームローカル）
+    private Vector3 dL;              // ロッドの動く向き（フレームローカル）
     private Vector3 rodPosL;         // ロッド初期位置（フレームローカル）
     private Quaternion rotBodyRel;   // フレーム基準の初期姿勢（本体/アーム/ロッド/リンク）
     private Quaternion rotArmRel;
@@ -248,10 +266,10 @@ public class ExMechSwingInfo : ExMechInfo
     /// <summary>
     /// 軸 n で、可動範囲 lo〜hi（ストローク m）を初めの姿勢から両方へ刻んで解き、合格かを見る（計算だけ。Transform は動かさない）
     /// </summary>
-    public static Trial TryAxis(Vector3 a, Vector3 c, Vector3 j0, Vector3 n, float lo, float hi)
+    public static Trial TryAxis(Vector3 a, Vector3 c, Vector3 j0, Vector3 n, Vector3 rodDir, float lo, float hi)
     {
         var t = new Trial { pass = true, reason = "" };
-        var g = new Geom(a, c, j0, n);
+        var g = new Geom(a, c, j0, n, rodDir);
         if (!g.Valid)
         {
             t.pass = false;
@@ -391,7 +409,17 @@ public class ExMechSwingInfo : ExMechInfo
             Debug.LogWarning($"揺動機構: [{unitName}] 直動軸本体の回転中心と連結点が同じ所にあり、解けません");
             return;
         }
-        var dir0 = (j0 - pntA) / len0;
+        // 直動の向き d＝ロッドが本当に動く向き：指令のダミーの動作の軸を、ダミーの親でワールドに直した物。
+        // A→J は使わない（本体の回転中心の部品の原点は、ロッドの中心線の上に無いことがある。7603 では 4.3° ずれていた）
+        var cmdParent = commandModel.transform.parent;
+        var dWorld = cmdParent != null ? cmdParent.TransformDirection(driveAxisLocal) : driveAxisLocal;
+        if (dWorld.sqrMagnitude < 1e-12f)
+        {
+            Debug.LogWarning($"揺動機構: [{unitName}] 指令のダミーの動作の軸が取れません");
+            return;
+        }
+        var dir0 = dWorld.normalized;
+        var ajAngle = Vector3.Angle(dir0, j0 - pntA);
         var (lo, hi, rangeNote) = StrokeRange(dir0);
 
 
@@ -438,7 +466,7 @@ public class ExMechSwingInfo : ExMechInfo
             }
             var rot = useArmPivot ? arm.pivotSource.transform.rotation : arm.model.transform.rotation;
             var e = rot * PureAxis(swingAxis - 1);
-            var t = TryAxis(pntA, pntC, j0, e, lo, hi);
+            var t = TryAxis(pntA, pntC, j0, e, dir0, lo, hi);
             chosen = e;
             chosenName = $"設定：アーム{(useArmPivot ? "の回転中心" : "")} {"XYZ"[swingAxis - 1]}";
             chosenTrial = t;
@@ -527,7 +555,7 @@ public class ExMechSwingInfo : ExMechInfo
             var bestTrial = new Trial { maxDev = float.MaxValue };
             foreach (var c in ordered)
             {
-                var t = TryAxis(pntA, pntC, j0, c.use, lo, hi);
+                var t = TryAxis(pntA, pntC, j0, c.use, dir0, lo, hi);
                 lines.Add($"{c.Label}（{c.parts.Count} 部位・ワールド {c.use:F2}・{OrthoText(c)}）：{TrialText(t)}" +
                     (c.ortho ? "" : "［直交しないので、ずれ比べだけ］"));
                 if (t.pass && c.ortho && (pick == null))
@@ -564,14 +592,14 @@ public class ExMechSwingInfo : ExMechInfo
                 warn.Add($"回る軸（{pick.Label}）が、回る部品のローカルの軸と合いません（部品の座標が回る軸に揃っていない部位があります）");
             }
         }
-        Debug.Log($"揺動機構: [{unitName}] 回る軸の試し（可動範囲：{rangeNote}・刻み {StepStroke * 1000f:0.#}mm・合格はずれ {TipTolerance * 1000f:0.#}mm 以内）\n  " + string.Join("\n  ", lines));
+        Debug.Log($"揺動機構: [{unitName}] 回る軸の試し（ロッドの向き {dir0:F2}・A→J と {ajAngle:0.0}°／可動範囲：{rangeNote}・刻み {StepStroke * 1000f:0.#}mm・合格はずれ {TipTolerance * 1000f:0.#}mm 以内）\n  " + string.Join("\n  ", lines));
         Debug.Log($"揺動機構: [{unitName}] 回る軸＝{chosenName}（ワールド {chosen:F2}）：可動範囲 {RangeText(chosenTrial, lo, hi)} {(chosenTrial.pass ? "合格" : "不合格")}");
         foreach (var w in warn)
         {
             Debug.LogWarning($"揺動機構: [{unitName}] {w}");
         }
 
-        var geom = new Geom(pntA, pntC, j0, chosen);
+        var geom = new Geom(pntA, pntC, j0, chosen, dir0);
         if (!geom.Valid)
         {
             Debug.LogWarning($"揺動機構: [{unitName}] 連結点がアーム回転軸上にあり解けません（リンク/アーム回転中心の指定を確認してください）");
@@ -585,6 +613,7 @@ public class ExMechSwingInfo : ExMechInfo
         cL = frame.InverseTransformPoint(pntC);
         j0L = frame.InverseTransformPoint(j0);
         nL = frame.InverseTransformDirection(geom.n);
+        dL = frame.InverseTransformDirection(geom.dir0);
         rodPosL = frame.InverseTransformPoint(mainAxis.model.transform.position);
         var frameRotInv = Quaternion.Inverse(frame.rotation);
         rotBodyRel = hasBodyModel ? frameRotInv * axisInfos[0].root.rotation : Quaternion.identity;
@@ -593,7 +622,7 @@ public class ExMechSwingInfo : ExMechInfo
         rotRodRel = frameRotInv * mainAxis.model.transform.rotation;
 
         solverReady = true;
-        Debug.Log($"揺動機構: [{unitName}] 初期化 基準＝{chosenName}（ワールド {geom.n:F3}） 軸長={len0 * 1000f:F1}mm アーム半径={geom.ArmRadius * 1000f:F1}mm 本体中心={pntA} アーム中心={pntC}");
+        Debug.Log($"揺動機構: [{unitName}] 初期化 基準＝{chosenName}（ワールド {geom.n:F3}） ロッドの向き={geom.dir0:F3} 面の中の軸長={geom.u0.magnitude * 1000f:F1}mm アーム半径={geom.ArmRadius * 1000f:F1}mm 本体中心={pntA} アーム中心={pntC}");
     }
 
     /// <summary>試しの結果の 1 行</summary>
@@ -642,7 +671,7 @@ public class ExMechSwingInfo : ExMechInfo
             return;
         }
         // 現在のフレーム姿勢からワールドの基準点・軸を再構成する（親ユニットの動きに追従）
-        var g = new Geom(frame.TransformPoint(aL), frame.TransformPoint(cL), frame.TransformPoint(j0L), frame.TransformDirection(nL));
+        var g = new Geom(frame.TransformPoint(aL), frame.TransformPoint(cL), frame.TransformPoint(j0L), frame.TransformDirection(nL), frame.TransformDirection(dL));
         var A = g.A;
         var n = g.n;
 
@@ -675,7 +704,7 @@ public class ExMechSwingInfo : ExMechInfo
 
         // 本体・ロッド：アームと同じ軸 n のまわりに、ロッドの線が J を通る角度だけ回す（FromToRotation は使わない＝ほかの軸へ倒れない）。
         // ロッドはさらにロッドの線の向きへストローク分並進
-        var q = Quaternion.AngleAxis(g.BodyAngle(J), n);
+        var q = Quaternion.AngleAxis(g.BodyAngle(stroke, J), n);
         if (hasBodyModel)
         {
             axisInfos[0].root.rotation = q * (frame.rotation * rotBodyRel);

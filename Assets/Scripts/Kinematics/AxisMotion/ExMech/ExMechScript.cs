@@ -450,6 +450,8 @@ public class ExMechScript : UseTagBaseScript
             return;
         }
         var axisVec = MainAxisVector;
+        // ロッドの動く向き＝ダミーの動作の軸（揺動の側で、ダミーの親でワールドに直す）
+        swing.driveAxisLocal = axisVec;
         var notes = new List<string>();
         var actions = s.actions;
         if (IsMainRotate)
