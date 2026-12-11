@@ -20,15 +20,15 @@ using UnityEngine;
 ///   2. 直動の向きと直交（SameAngle 以内）とみなした候補は、直動の向きの成分を取り除いて、ちょうど直交する向きに直して使う
 ///      （n ← normalize(n − (n・d)d)。直した軸ではロッドの線が必ず J を通るので、座標の丸め・わずかな傾きでずれが出ない）
 ///   3. 候補ごとに「その向きがローカルの純軸（SameAngle 以内）になっている部位」を数える（直す前の向きで。その軸で回しても、その部位の向きは変わらない）
-///   4. 並べる順：直交する候補 → 部位の数が多い順 → アームの回転中心の軸 → アームの軸 → 3 点（A・C・J）の面の向きに近い軸。
+///   4. 並べる順：直交する候補 → B→J（アームの回転中心→連結点）と直角（2° 以内）の物が先 → 部位の数が多い順 → アームの回転中心の軸 → アームの軸 → 3 点（A・C・J）の面の向きに近い軸 → B→J と直角に近い順。
 ///      直交しない候補は回る軸になれないので、直交の候補が 1 つも合格しなかった時のずれ比べにだけ使う
 ///   5. 並べた順に、可動範囲の全体で試しに解き（TryAxis。計算だけで Transform は動かさない）、最初に合格した軸を使う。合格の条件：
 ///     a. 範囲の全部の刻みで解ける（リンクが届く）
 ///     b. 刻みごとの角度の変化が MaxStepAngle 以下（跳ばない）
 ///     c. ロッドの先（R(本体の角度)U(s)）と J のずれが TipTolerance（1mm）以下（面の中のずれと、ロッドが軸の向きに動く分 |s・(d・n)|）
-///   6. 部位の数が 3 に満たない軸を使った時は警告（部品の座標が回る軸に揃っていない）。
-///      1 つも合格しなければ、ずれが一番小さい軸を使い、設定を勧める警告。
-///   swingAxis（1/2/3）があれば、アームの回転中心（無ければアーム）のローカルの X/Y/Z を使う（試しもして、不合格なら警告）。
+///      同じ順位で 2 つ以上合格したら、試しのずれ（maxDev）が小さい方（ログに出すだけ）。
+///   6. 部品の軸が 1 つも合格しなければ、d × B→J（平行なら d × A→J）を試す。それも合わなければ、ずれが一番小さい軸を使い、原点・回転中心の確認を勧める警告。
+///   回る軸は手で決めない（2026-12-12）。古いデータの swingAxis は読まない（1〜3 ならログに出すだけ）。
 /// </summary>
 public class ExMechSwingInfo : ExMechInfo
 {
@@ -157,7 +157,7 @@ public class ExMechSwingInfo : ExMechInfo
     /// <summary>可動範囲が取れない時に試す範囲（初期軸長に対する割合。±）</summary>
     public const float FallbackRangeRatio = 0.1f;
 
-    /// <summary>回る軸の設定（ExMechSetting.swingAxis。0＝自動・1＝X・2＝Y・3＝Z。基準の回転中心（無ければアーム）のローカルの軸）</summary>
+    /// <summary>古いデータの回る軸の設定（ExMechSetting.swingAxis）。使わない（1〜3 が入っていたらログに出すだけ）</summary>
     public int swingAxis;
 
     /// <summary>可動範囲を決める指令の位置（commandModel の localPosition。動作表の目標・開始、可動範囲の上下限）。ExMechScript が入れる</summary>
@@ -236,8 +236,29 @@ public class ExMechSwingInfo : ExMechInfo
         public bool ortho;
         /// <summary>試し・回すのに使う向き（直交とみなした時は、直動の向きの成分を取り除いた向き。ほかは dir のまま）</summary>
         public Vector3 use;
-        public string Label => parts.Count > 0 ? string.Join("・", parts.Values) : "（部品の軸ではない）";
+        /// <summary>B→J（アームの回転中心→連結点）と直角からのずれ（度）</summary>
+        public float radial;
+        /// <summary>ロッドとアームの向きから作った軸の時の、作り方（部品の軸なら null）</summary>
+        public string geoFrom;
+        public string Label => geoFrom != null ? $"ロッドとアームの向きから決めた軸（{geoFrom}）" : (parts.Count > 0 ? string.Join("・", parts.Values) : "（部品の軸ではない）");
     }
+
+    /// <summary>ロッドとアームの向きから軸を作る時、2 つの向きを平行とみなす sin</summary>
+    public const float GeoParallel = 0.05f;
+
+    /// <summary>軸 n の、B→J（単位）と直角からのずれ（度）</summary>
+    private static float RadialDev(Vector3 n, Vector3 bjDir) => bjDir == Vector3.zero ? 0f : Mathf.Asin(Mathf.Clamp01(Mathf.Abs(Vector3.Dot(n.normalized, bjDir)))) * Mathf.Rad2Deg;
+
+    /// <summary>並べる時の B→J のずれの組（2° 以内＝0 が先、ほかは 1 で同じ扱い。ピンが軸の向きにずれた形では、正しい軸でも直角から大きくずれるので、ずれの大きさでは並べない）</summary>
+    private static int RadialRank(float radial) => radial <= SameAngle ? 0 : 1;
+
+    /// <summary>並べ方で同じ順位（直交・B→J のずれの組・部位の数・アームの回転中心・アーム）</summary>
+    private static bool SameRank(AxisCand a, AxisCand b) =>
+        (a.ortho == b.ortho) && (RadialRank(a.radial) == RadialRank(b.radial)) && (a.parts.Count == b.parts.Count) &&
+        (a.armPivot == b.armPivot) && (a.armModel == b.armModel);
+
+    private static string CandText(AxisCand c) =>
+        $"{c.Label}（{c.parts.Count} 部位・ワールド {c.use:F2}・{OrthoText(c)}・B→J と直角から {c.radial:0.0}°）";
 
     /// <summary>向き v が、回転 rot の座標のどの純軸に近いか（SameAngle 以内。無ければ -1）</summary>
     private static int PureAxisOf(Quaternion rot, Vector3 v)
@@ -430,6 +451,10 @@ public class ExMechSwingInfo : ExMechInfo
         {
             nPlane.Normalize();
         }
+        // アームの半径の向き（アームの回転中心 B → 連結点 J）。平面の機構なので、回る軸はロッドの向き d とも、これとも直角になる
+        var bj = j0 - pntC;
+        var bjLen = bj.magnitude;
+        var bjDir = bjLen > 1e-9f ? bj / bjLen : Vector3.zero;
 
         // 回る 3 部位の、モデルと回転中心の部品の座標
         var partNames = new[] { "本体", "アーム", "リンク" };
@@ -446,154 +471,188 @@ public class ExMechSwingInfo : ExMechInfo
                 partFrames.Add((p, ax.pivotSource.transform.rotation, true));
             }
         }
-        var arm = axisInfos[1];
 
-        const string AskSetting = "KMXTool の拡張機構（揺動）で回転の向きを設定してください";
-        var lines = new List<string>();
-        Vector3 chosen = Vector3.zero;
-        string chosenName = null;
-        Trial chosenTrial = default;
-        var warn = new List<string>();
-
+        // 回る軸は手で決めない（2026-12-12 田中さん）。古いデータの swingAxis は読まない
         if ((swingAxis >= 1) && (swingAxis <= 3))
         {
-            // 手で決めた軸：アームの回転中心（無ければアーム）のローカルの X/Y/Z
-            var useArmPivot = arm.pivotSource != null;
-            if (!useArmPivot && (arm.model == null))
+            Debug.Log($"揺動機構: [{unitName}] 回る軸の設定（{"XYZ"[swingAxis - 1]}）は使わず、自動で決めます");
+        }
+
+        const string AskCheck = "揺動アーム・リンク・直動軸本体の原点と回転中心の位置を確認してください";
+        var lines = new List<string>();
+        var notes = new List<string>();
+        var warn = new List<string>();
+
+        // 1. 候補：各部位のローカルの X/Y/Z。ワールドで同じ向き（±）は 1 つにまとめる。
+        //    まとめた候補の向きは最初に見た物なので、アームの回転中心 → アーム → 本体・リンク の順に見る（基準はアームの軸）
+        var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
+        var cands = new List<AxisCand>();
+        foreach (var pf in partFrames.OrderBy(f => f.part == 1 ? 0 : 1).ThenBy(f => f.isPivot ? 0 : 1))
+        {
+            for (var i = 0; i < 3; i++)
             {
-                Debug.LogWarning($"揺動機構: [{unitName}] 回る軸の設定（{"XYZ"[swingAxis - 1]}）の基準になる揺動アームがありません");
-                return;
-            }
-            var rot = useArmPivot ? arm.pivotSource.transform.rotation : arm.model.transform.rotation;
-            var e = rot * PureAxis(swingAxis - 1);
-            var t = TryAxis(pntA, pntC, j0, e, dir0, lo, hi);
-            chosen = e;
-            chosenName = $"設定：アーム{(useArmPivot ? "の回転中心" : "")} {"XYZ"[swingAxis - 1]}";
-            chosenTrial = t;
-            lines.Add($"{chosenName}（ワールド {e:F2}）：{TrialText(t)}");
-            if (!t.pass)
-            {
-                warn.Add($"設定の回転の向きが可動範囲で合いません（{t.reason}）。設定のまま使います。違う時は{AskSetting}");
+                var e = pf.rot * PureAxis(i);
+                var c = cands.FirstOrDefault(k => Mathf.Abs(Vector3.Dot(k.dir, e)) >= cosSame);
+                if (c == null)
+                {
+                    c = new AxisCand { dir = e, cos = Mathf.Abs(Vector3.Dot(e, dir0)) };
+                    cands.Add(c);
+                }
+                if ((pf.part == 1) && pf.isPivot)
+                {
+                    c.armPivot = true;
+                }
+                if ((pf.part == 1) && !pf.isPivot)
+                {
+                    c.armModel = true;
+                }
             }
         }
-        else
+        // 2. その向きがローカルの純軸になっている部位を数える（モデルを先に見て、無ければ回転中心の部品）
+        foreach (var c in cands)
         {
-            // 1. 候補：各部位のローカルの X/Y/Z。ワールドで同じ向き（±）は 1 つにまとめる。
-            //    まとめた候補の向きは最初に見た物なので、アームの回転中心 → アーム → 本体・リンク の順に見る（基準はアームの軸）
-            var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
-            var cands = new List<AxisCand>();
-            foreach (var pf in partFrames.OrderBy(f => f.part == 1 ? 0 : 1).ThenBy(f => f.isPivot ? 0 : 1))
+            foreach (var pf in partFrames.OrderBy(f => f.isPivot ? 1 : 0))
             {
-                for (var i = 0; i < 3; i++)
+                var name = partNames[pf.part];
+                if (c.parts.ContainsKey(name))
                 {
-                    var e = pf.rot * PureAxis(i);
-                    var c = cands.FirstOrDefault(k => Mathf.Abs(Vector3.Dot(k.dir, e)) >= cosSame);
-                    if (c == null)
-                    {
-                        c = new AxisCand { dir = e, cos = Mathf.Abs(Vector3.Dot(e, dir0)) };
-                        cands.Add(c);
-                    }
-                    if ((pf.part == 1) && pf.isPivot)
-                    {
-                        c.armPivot = true;
-                    }
-                    if ((pf.part == 1) && !pf.isPivot)
-                    {
-                        c.armModel = true;
-                    }
+                    continue;
+                }
+                var i = PureAxisOf(pf.rot, c.dir);
+                if (i >= 0)
+                {
+                    c.parts[name] = $"{name}{(pf.isPivot ? "の回転中心" : "")} {"XYZ"[i]}";
                 }
             }
-            // 3. その向きがローカルの純軸になっている部位を数える（モデルを先に見て、無ければ回転中心の部品）
-            foreach (var c in cands)
+            // 表示は 本体・アーム・リンク の順
+            c.parts = partNames.Where(c.parts.ContainsKey).ToDictionary(k => k, k => c.parts[k]);
+        }
+        // 3. 直動と直交（SameAngle 以内）とみなした候補は、直動の向きの成分を取り除いて、ちょうど直交する向きに直す。
+        //    B→J と直角からのずれ（度。直した向きで）を測る
+        var cosOrtho = Mathf.Sin(SameAngle * Mathf.Deg2Rad);
+        foreach (var c in cands)
+        {
+            c.ortho = c.cos <= cosOrtho;
+            c.use = c.dir;
+            if (c.ortho)
             {
-                foreach (var pf in partFrames.OrderBy(f => f.isPivot ? 1 : 0))
+                var fixedDir = c.dir - dir0 * Vector3.Dot(c.dir, dir0);
+                if (fixedDir.sqrMagnitude > 1e-12f)
                 {
-                    var name = partNames[pf.part];
-                    if (c.parts.ContainsKey(name))
-                    {
-                        continue;
-                    }
-                    var i = PureAxisOf(pf.rot, c.dir);
-                    if (i >= 0)
-                    {
-                        c.parts[name] = $"{name}{(pf.isPivot ? "の回転中心" : "")} {"XYZ"[i]}";
-                    }
-                }
-                // 表示は 本体・アーム・リンク の順
-                c.parts = partNames.Where(c.parts.ContainsKey).ToDictionary(k => k, k => c.parts[k]);
-            }
-            // 2. 直動と直交（SameAngle 以内）とみなした候補は、直動の向きの成分を取り除いて、ちょうど直交する向きに直す
-            var cosOrtho = Mathf.Sin(SameAngle * Mathf.Deg2Rad);
-            foreach (var c in cands)
-            {
-                c.ortho = c.cos <= cosOrtho;
-                c.use = c.dir;
-                if (c.ortho)
-                {
-                    var fixedDir = c.dir - dir0 * Vector3.Dot(c.dir, dir0);
-                    if (fixedDir.sqrMagnitude > 1e-12f)
-                    {
-                        c.use = fixedDir.normalized;
-                    }
+                    c.use = fixedDir.normalized;
                 }
             }
-            // 4. 直交 → 部位の数 → アームの回転中心の軸 → アームの軸 → 3 点の面の向きに近い順。
-            //    直交しない軸は本来回る軸になれない（ストロークが短いと、ずれが 1mm に収まって合格してしまう）ので、
-            //    直交の候補が 1 つも合格しなかった時のずれ比べにだけ使う
-            var ordered = cands
-                .OrderBy(c => c.ortho ? 0 : 1)
-                .ThenByDescending(c => c.parts.Count)
-                .ThenByDescending(c => c.armPivot)
-                .ThenByDescending(c => c.armModel)
-                .ThenByDescending(c => hasPlane ? Mathf.Abs(Vector3.Dot(c.dir, nPlane)) : 0f)
-                .ThenBy(c => c.cos)
-                .ToList();
+            c.radial = RadialDev(c.use, bjDir);
+        }
+        // 4. 直交 → B→J と直角（2° 以内）の物が先 → 部位の数 → アームの回転中心の軸 → アームの軸 → 3 点の面の向きに近い順 → B→J と直角に近い順。
+        //    直交しない軸は本来回る軸になれない（ストロークが短いと、ずれが 1mm に収まって合格してしまう）ので、
+        //    直交の候補が 1 つも合格しなかった時のずれ比べにだけ使う
+        var ordered = cands
+            .OrderBy(c => c.ortho ? 0 : 1)
+            .ThenBy(c => RadialRank(c.radial))
+            .ThenByDescending(c => c.parts.Count)
+            .ThenByDescending(c => c.armPivot)
+            .ThenByDescending(c => c.armModel)
+            .ThenByDescending(c => hasPlane ? Mathf.Abs(Vector3.Dot(c.dir, nPlane)) : 0f)
+            .ThenBy(c => c.radial)
+            .ThenBy(c => c.cos)
+            .ToList();
 
-            // 5. 並べた順に試し、最初に合格した直交の軸を使う
-            AxisCand pick = null;
-            AxisCand best = null;
-            var bestTrial = new Trial { maxDev = float.MaxValue };
-            foreach (var c in ordered)
+        // 5. 並べた順に試す。最初に合格した直交の軸と同じ順位（アームの軸まで同じ）で合格した物があれば、試しのずれが小さい方
+        AxisCand pick = null;
+        Trial chosenTrial = default;
+        AxisCand best = null;
+        var bestTrial = new Trial { maxDev = float.MaxValue };
+        var tied = new List<(AxisCand cand, Trial t)>();
+        foreach (var c in ordered)
+        {
+            var t = TryAxis(pntA, pntC, j0, c.use, dir0, lo, hi);
+            lines.Add($"{CandText(c)}：{TrialText(t)}" + (c.ortho ? "" : "［直交しないので、ずれ比べだけ］"));
+            if (t.pass && c.ortho)
             {
-                var t = TryAxis(pntA, pntC, j0, c.use, dir0, lo, hi);
-                lines.Add($"{c.Label}（{c.parts.Count} 部位・ワールド {c.use:F2}・{OrthoText(c)}）：{TrialText(t)}" +
-                    (c.ortho ? "" : "［直交しないので、ずれ比べだけ］"));
-                if (t.pass && c.ortho && (pick == null))
+                if (pick == null)
                 {
                     pick = c;
                     chosenTrial = t;
+                    tied.Add((c, t));
                 }
-                else if (t.pass && c.ortho && (pick != null) && (c.parts.Count == pick.parts.Count))
+                else if (SameRank(c, pick))
                 {
-                    warn.Add($"{pick.Label} と同じ順位の {c.Label} も合格しました。違う時は{AskSetting}");
+                    tied.Add((c, t));
                 }
-                if (t.maxDev < bestTrial.maxDev)
+            }
+            if (t.maxDev < bestTrial.maxDev)
+            {
+                best = c;
+                bestTrial = t;
+            }
+        }
+        if (tied.Count > 1)
+        {
+            var win = tied.OrderBy(x => x.t.maxDev).First();
+            notes.Add($"同じ順位で {tied.Count} つ合格したので、試しのずれが小さい方にしました（" +
+                string.Join("・", tied.Select(x => $"{x.cand.Label} {x.t.maxDev * 1000f:0.000}mm")) + "）");
+            pick = win.cand;
+            chosenTrial = win.t;
+        }
+        // 6. どの部品の軸も合格しない時は、ロッドとアームの向きから作った軸（d × B→J。平行なら d × A→J）を試す
+        if (pick == null)
+        {
+            var geo = Vector3.Cross(dir0, bj);
+            var geoFrom = "ロッドの向き × B→J";
+            if (geo.magnitude < GeoParallel * bjLen)
+            {
+                var aj = j0 - pntA;
+                geo = Vector3.Cross(dir0, aj);
+                geoFrom = "ロッドの向き × A→J（B→J がロッドと平行）";
+                if (geo.magnitude < GeoParallel * aj.magnitude)
                 {
-                    best = c;
+                    geo = Vector3.zero;
+                }
+            }
+            if (geo.sqrMagnitude > 1e-18f)
+            {
+                var g = new AxisCand { dir = geo.normalized, cos = 0f, ortho = true, use = geo.normalized, geoFrom = geoFrom };
+                g.radial = RadialDev(g.use, bjDir);
+                var t = TryAxis(pntA, pntC, j0, g.use, dir0, lo, hi);
+                lines.Add($"{CandText(g)}：{TrialText(t)}");
+                if (t.pass)
+                {
+                    pick = g;
+                    chosenTrial = t;
+                    notes.Add($"部品の座標の軸ではなく、ロッドとアームの向きから決めました（{geoFrom}）");
+                }
+                else if (t.maxDev < bestTrial.maxDev)
+                {
+                    best = g;
                     bestTrial = t;
                 }
             }
-            if (pick == null)
+        }
+        if (pick == null)
+        {
+            if (best == null)
             {
-                if (best == null)
-                {
-                    Debug.LogWarning($"揺動機構: [{unitName}] 回る軸を決められません。{AskSetting}");
-                    return;
-                }
-                // 直交の候補が 1 つも合格しない：直交しない候補も入れて、ずれが一番小さい軸
-                pick = best;
-                chosenTrial = bestTrial;
-                warn.Add($"直動と直交する軸がどれも可動範囲で合いません。ずれが一番小さい {best.Label}（{TrialText(bestTrial)}）にしました。{AskSetting}");
+                Debug.LogWarning($"揺動機構: [{unitName}] 回る軸を決められません。{AskCheck}");
+                return;
             }
-            chosen = pick.use;
-            chosenName = $"{pick.Label}・{OrthoText(pick)}";
-            if (pick.parts.Count < 3)
-            {
-                warn.Add($"回る軸（{pick.Label}）が、回る部品のローカルの軸と合いません（部品の座標が回る軸に揃っていない部位があります）");
-            }
+            // 直交の候補が 1 つも合格しない：直交しない候補も入れて、ずれが一番小さい軸
+            pick = best;
+            chosenTrial = bestTrial;
+            warn.Add($"回る軸がどれも可動範囲で合いません。ずれが一番小さい {best.Label}（{TrialText(bestTrial)}）にしました。{AskCheck}");
+        }
+        var chosen = pick.use;
+        var chosenName = $"{pick.Label}・{OrthoText(pick)}";
+        if ((pick.geoFrom == null) && (pick.parts.Count < 3))
+        {
+            notes.Add($"回る軸（{pick.Label}）と、ローカルの軸が揃っていない部位があります");
         }
         Debug.Log($"揺動機構: [{unitName}] 回る軸の試し（ロッドの向き {dir0:F2}・A→J と {ajAngle:0.0}°／可動範囲：{rangeNote}・刻み {StepStroke * 1000f:0.#}mm・合格はずれ {TipTolerance * 1000f:0.#}mm 以内）\n  " + string.Join("\n  ", lines));
         Debug.Log($"揺動機構: [{unitName}] 回る軸＝{chosenName}（ワールド {chosen:F2}）：可動範囲 {RangeText(chosenTrial, lo, hi)} {(chosenTrial.pass ? "合格" : "不合格")}");
+        foreach (var note in notes)
+        {
+            Debug.Log($"揺動機構: [{unitName}] {note}");
+        }
         foreach (var w in warn)
         {
             Debug.LogWarning($"揺動機構: [{unitName}] {w}");

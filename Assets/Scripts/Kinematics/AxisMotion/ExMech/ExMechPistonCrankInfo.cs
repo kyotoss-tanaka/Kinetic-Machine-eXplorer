@@ -17,7 +17,8 @@ using UnityEngine;
 ///   死点（2 つの解が重なる所）の近くでは、ロッドが少し動くだけでクランクが大きく回るので、可動範囲の試しで跳びとみなさない（DeadPointAngle）。
 ///   クランク：C のまわりに n で θ。連結ピン：クランクと一緒に回り K(θ) へ。
 ///   コンロッド：J(s) へ動き、J のまわりに n で、P(K0 − J0) から P(K(θ) − J(s)) への角度だけ回す。
-/// 回る軸 n の決め方は揺動と同じ（候補を可動範囲で試す。並べる順の「アーム」はクランク）。
+/// 回る軸 n は自動だけで決める（手で決める設定は使わない）。候補（部品のローカルの軸）を、ロッドの向き d と直交 → C→K と直角（2° 以内）の物が先 → 部位の数 → クランクの回転中心 → クランク → C→K と直角に近い順 に並べて可動範囲で試す。
+/// 合格が無ければ d × C→K（平行なら d × C→J）を試す。
 /// exModeChange は使わない（AxisMotionBase で OFF にして警告する）。
 /// </summary>
 public class ExMechPistonCrankInfo : ExMechInfo
@@ -46,7 +47,7 @@ public class ExMechPistonCrankInfo : ExMechInfo
     /// </summary>
     public const float DeadPointAngle = 10f;
 
-    /// <summary>回る軸の設定（ExMechSetting.swingAxis。0＝自動・1/2/3＝クランクの回転中心（無ければクランク）のローカルの X/Y/Z）</summary>
+    /// <summary>古いデータの回る軸の設定（ExMechSetting.swingAxis）。使わない（1〜3 が入っていたらログに出すだけ）</summary>
     public int swingAxis;
 
     /// <summary>可動範囲を決める指令の位置（commandModel の localPosition）。ExMechScript が入れる</summary>
@@ -281,8 +282,29 @@ public class ExMechPistonCrankInfo : ExMechInfo
         public float cos;
         public bool ortho;
         public Vector3 use;
-        public string Label => parts.Count > 0 ? string.Join("・", parts.Values) : "（部品の軸ではない）";
+        /// <summary>C→K と直角からのずれ（度）</summary>
+        public float radial;
+        /// <summary>ロッドとクランクの向きから作った軸の時の、作り方（部品の軸なら null）</summary>
+        public string geoFrom;
+        public string Label => geoFrom != null ? $"ロッドとクランクの向きから決めた軸（{geoFrom}）" : (parts.Count > 0 ? string.Join("・", parts.Values) : "（部品の軸ではない）");
     }
+
+    /// <summary>ロッドとクランクの向きから軸を作る時、2 つの向きを平行とみなす sin</summary>
+    public const float GeoParallel = 0.05f;
+
+    /// <summary>軸 n の、C→K（単位）と直角からのずれ（度）</summary>
+    private static float RadialDev(Vector3 n, Vector3 ckDir) => ckDir == Vector3.zero ? 0f : Mathf.Asin(Mathf.Clamp01(Mathf.Abs(Vector3.Dot(n.normalized, ckDir)))) * Mathf.Rad2Deg;
+
+    /// <summary>並べる時の C→K のずれの組（2° 以内＝0 が先、ほかは 1 で同じ扱い。ピンが軸の向きにずれた形では、正しい軸でも直角から大きくずれるので、ずれの大きさでは並べない）</summary>
+    private static int RadialRank(float radial) => radial <= SameAngle ? 0 : 1;
+
+    /// <summary>並べ方で同じ順位（直交・C→K のずれの組・部位の数・クランクの回転中心・クランク）</summary>
+    private static bool SameRank(AxisCand a, AxisCand b) =>
+        (a.ortho == b.ortho) && (RadialRank(a.radial) == RadialRank(b.radial)) && (a.parts.Count == b.parts.Count) &&
+        (a.crankPivot == b.crankPivot) && (a.crankModel == b.crankModel);
+
+    private static string CandText(AxisCand c) =>
+        $"{c.Label}（{c.parts.Count} 部位・ワールド {c.use:F2}・{OrthoText(c)}・C→K と直角から {c.radial:0.0}°）";
 
     private static string TrialText(Trial t)
     {
@@ -384,13 +406,10 @@ public class ExMechPistonCrankInfo : ExMechInfo
         var dir0 = dWorld.normalized;
         var (lo, hi, rangeNote) = StrokeRange(dir0);
 
-        // 3 点（J・C・K）の面の向き
-        var nPlane = Vector3.Cross(c - j0, k0 - j0);
-        var hasPlane = nPlane.sqrMagnitude > 1e-18f;
-        if (hasPlane)
-        {
-            nPlane.Normalize();
-        }
+        // クランクの半径の向き（C→K）。平面の機構なので、回る軸はロッドの向き d とも、これとも直角になる
+        var ck = k0 - c;
+        var ckLen = ck.magnitude;
+        var ckDir = ckLen > 1e-9f ? ck / ckLen : Vector3.zero;
 
         var partNames = new[] { "コンロッド", "クランク", "連結ピン" };
         var partFrames = new List<(int part, Quaternion rot, bool isPivot)>();
@@ -406,148 +425,186 @@ public class ExMechPistonCrankInfo : ExMechInfo
                 partFrames.Add((p, ax.pivotSource.transform.rotation, true));
             }
         }
-        var crank = axisInfos[1];
 
-        const string AskSetting = "KMXTool の拡張機構（ピストンクランク機構）で回転の向きを設定してください";
-        var lines = new List<string>();
-        var chosen = Vector3.zero;
-        string chosenName;
-        Trial chosenTrial;
-        var warn = new List<string>();
-        var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
-
+        // 回る軸は手で決めない（2026-12-12 田中さん）。古いデータの swingAxis は読まない
         if ((swingAxis >= 1) && (swingAxis <= 3))
         {
-            // 手で決めた軸：クランクの回転中心（無ければクランク）のローカルの X/Y/Z
-            var usePivot = crank.pivotSource != null;
-            var rot = usePivot ? crank.pivotSource.transform.rotation : crank.model.transform.rotation;
-            var e = rot * PureAxis(swingAxis - 1);
-            var t = TryAxis(j0, c, k0, e, dir0, lo, hi);
-            chosen = e;
-            chosenName = $"設定：クランク{(usePivot ? "の回転中心" : "")} {"XYZ"[swingAxis - 1]}";
-            chosenTrial = t;
-            lines.Add($"{chosenName}（ワールド {e:F2}）：{TrialText(t)}");
-            if (!t.pass)
+            Debug.Log($"{Kind}: [{unitName}] 回る軸の設定（{"XYZ"[swingAxis - 1]}）は使わず、自動で決めます");
+        }
+
+        const string AskCheck = "クランクの回転中心・連結ピン・コンロッドの原点の位置を確認してください";
+        var lines = new List<string>();
+        var notes = new List<string>();
+        var warn = new List<string>();
+        var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
+        var sinSame = Mathf.Sin(SameAngle * Mathf.Deg2Rad);
+
+        // 1. 候補：各部位のローカルの X/Y/Z（ワールドで 2° 以内は 1 つ。クランクの回転中心 → クランク → ほか の順に見る）
+        var cands = new List<AxisCand>();
+        foreach (var pf in partFrames.OrderBy(f => f.part == 1 ? 0 : 1).ThenBy(f => f.isPivot ? 0 : 1))
+        {
+            for (var i = 0; i < 3; i++)
             {
-                warn.Add($"設定の回転の向きが可動範囲で合いません（{t.reason}）。設定のまま使います。違う時は{AskSetting}");
+                var e = pf.rot * PureAxis(i);
+                var cand = cands.FirstOrDefault(k => Mathf.Abs(Vector3.Dot(k.dir, e)) >= cosSame);
+                if (cand == null)
+                {
+                    cand = new AxisCand { dir = e, cos = Mathf.Abs(Vector3.Dot(e, dir0)) };
+                    cands.Add(cand);
+                }
+                if (pf.part == 1)
+                {
+                    if (pf.isPivot)
+                    {
+                        cand.crankPivot = true;
+                    }
+                    else
+                    {
+                        cand.crankModel = true;
+                    }
+                }
             }
         }
-        else
+        // 2. 純軸の部位を数える（直す前の向きで。モデルを先に見る）
+        foreach (var cand in cands)
         {
-            // 1. 候補：各部位のローカルの X/Y/Z（ワールドで 2° 以内は 1 つ。クランクの回転中心 → クランク → ほか の順に見る）
-            var cands = new List<AxisCand>();
-            foreach (var pf in partFrames.OrderBy(f => f.part == 1 ? 0 : 1).ThenBy(f => f.isPivot ? 0 : 1))
+            foreach (var pf in partFrames.OrderBy(f => f.isPivot ? 1 : 0))
             {
-                for (var i = 0; i < 3; i++)
+                var name = partNames[pf.part];
+                if (cand.parts.ContainsKey(name))
                 {
-                    var e = pf.rot * PureAxis(i);
-                    var cand = cands.FirstOrDefault(k => Mathf.Abs(Vector3.Dot(k.dir, e)) >= cosSame);
-                    if (cand == null)
-                    {
-                        cand = new AxisCand { dir = e, cos = Mathf.Abs(Vector3.Dot(e, dir0)) };
-                        cands.Add(cand);
-                    }
-                    if (pf.part == 1)
-                    {
-                        if (pf.isPivot)
-                        {
-                            cand.crankPivot = true;
-                        }
-                        else
-                        {
-                            cand.crankModel = true;
-                        }
-                    }
+                    continue;
+                }
+                var i = Enumerable.Range(0, 3).Where(x => Mathf.Abs(Vector3.Dot(pf.rot * PureAxis(x), cand.dir)) >= cosSame).DefaultIfEmpty(-1).First();
+                if (i >= 0)
+                {
+                    cand.parts[name] = $"{name}{(pf.isPivot ? "の回転中心" : "")} {"XYZ"[i]}";
                 }
             }
-            // 3. 純軸の部位を数える（直す前の向きで。モデルを先に見る）
-            foreach (var cand in cands)
+            cand.parts = partNames.Where(cand.parts.ContainsKey).ToDictionary(k => k, k => cand.parts[k]);
+        }
+        // 3. 直動と直交（2° 以内）とみなした候補は、直動の向きの成分を取り除いて直す。
+        //    C→K との直角からのずれ（度。直した向きで）を測る
+        foreach (var cand in cands)
+        {
+            cand.ortho = cand.cos <= sinSame;
+            cand.use = cand.dir;
+            if (cand.ortho)
             {
-                foreach (var pf in partFrames.OrderBy(f => f.isPivot ? 1 : 0))
+                var fixedDir = cand.dir - dir0 * Vector3.Dot(cand.dir, dir0);
+                if (fixedDir.sqrMagnitude > 1e-12f)
                 {
-                    var name = partNames[pf.part];
-                    if (cand.parts.ContainsKey(name))
-                    {
-                        continue;
-                    }
-                    var i = Enumerable.Range(0, 3).Where(x => Mathf.Abs(Vector3.Dot(pf.rot * PureAxis(x), cand.dir)) >= cosSame).DefaultIfEmpty(-1).First();
-                    if (i >= 0)
-                    {
-                        cand.parts[name] = $"{name}{(pf.isPivot ? "の回転中心" : "")} {"XYZ"[i]}";
-                    }
-                }
-                cand.parts = partNames.Where(cand.parts.ContainsKey).ToDictionary(k => k, k => cand.parts[k]);
-            }
-            // 2. 直動と直交（2° 以内）とみなした候補は、直動の向きの成分を取り除いて直す
-            var cosOrtho = Mathf.Sin(SameAngle * Mathf.Deg2Rad);
-            foreach (var cand in cands)
-            {
-                cand.ortho = cand.cos <= cosOrtho;
-                cand.use = cand.dir;
-                if (cand.ortho)
-                {
-                    var fixedDir = cand.dir - dir0 * Vector3.Dot(cand.dir, dir0);
-                    if (fixedDir.sqrMagnitude > 1e-12f)
-                    {
-                        cand.use = fixedDir.normalized;
-                    }
+                    cand.use = fixedDir.normalized;
                 }
             }
-            // 4. 直交 → 部位の数 → クランクの回転中心の軸 → クランクの軸 → 3 点の面の向き
-            var ordered = cands
-                .OrderBy(x => x.ortho ? 0 : 1)
-                .ThenByDescending(x => x.parts.Count)
-                .ThenByDescending(x => x.crankPivot)
-                .ThenByDescending(x => x.crankModel)
-                .ThenByDescending(x => hasPlane ? Mathf.Abs(Vector3.Dot(x.dir, nPlane)) : 0f)
-                .ThenBy(x => x.cos)
-                .ToList();
-            // 5. 並べた順に試し、最初に合格した直交の軸を使う
-            AxisCand pick = null;
-            AxisCand best = null;
-            chosenTrial = default;
-            var bestTrial = new Trial { maxDev = float.MaxValue };
-            foreach (var cand in ordered)
+            cand.radial = RadialDev(cand.use, ckDir);
+        }
+        // 4. 直交 → C→K と直角（2° 以内）の物が先 → 部位の数 → クランクの回転中心の軸 → クランクの軸 → C→K と直角に近い順 → 直動との cos
+        var ordered = cands
+            .OrderBy(x => x.ortho ? 0 : 1)
+            .ThenBy(x => RadialRank(x.radial))
+            .ThenByDescending(x => x.parts.Count)
+            .ThenByDescending(x => x.crankPivot)
+            .ThenByDescending(x => x.crankModel)
+            .ThenBy(x => x.radial)
+            .ThenBy(x => x.cos)
+            .ToList();
+        // 5. 並べた順に試す。最初に合格した直交の軸と同じ順位（4 の部位の数まで同じ）で合格した物があれば、試しのずれが小さい方
+        AxisCand pick = null;
+        var pickTrial = default(Trial);
+        AxisCand best = null;
+        var bestTrial = new Trial { maxDev = float.MaxValue };
+        var tied = new List<(AxisCand cand, Trial t)>();
+        foreach (var cand in ordered)
+        {
+            var t = TryAxis(j0, c, k0, cand.use, dir0, lo, hi);
+            lines.Add($"{CandText(cand)}：{TrialText(t)}" + (cand.ortho ? "" : "［直交しないので、ずれ比べだけ］"));
+            if (t.pass && cand.ortho)
             {
-                var t = TryAxis(j0, c, k0, cand.use, dir0, lo, hi);
-                lines.Add($"{cand.Label}（{cand.parts.Count} 部位・ワールド {cand.use:F2}・{OrthoText(cand)}）：{TrialText(t)}" +
-                    (cand.ortho ? "" : "［直交しないので、ずれ比べだけ］"));
-                if (t.pass && cand.ortho && (pick == null))
+                if (pick == null)
                 {
                     pick = cand;
-                    chosenTrial = t;
+                    pickTrial = t;
+                    tied.Add((cand, t));
                 }
-                else if (t.pass && cand.ortho && (pick != null) && (cand.parts.Count == pick.parts.Count))
+                else if (SameRank(cand, pick))
                 {
-                    warn.Add($"{pick.Label} と同じ順位の {cand.Label} も合格しました。違う時は{AskSetting}");
+                    tied.Add((cand, t));
                 }
-                if (t.maxDev < bestTrial.maxDev)
+            }
+            if (t.maxDev < bestTrial.maxDev)
+            {
+                best = cand;
+                bestTrial = t;
+            }
+        }
+        if (tied.Count > 1)
+        {
+            var win = tied.OrderBy(x => x.t.maxDev).First();
+            notes.Add($"同じ順位で {tied.Count} つ合格したので、試しのずれが小さい方にしました（" +
+                string.Join("・", tied.Select(x => $"{x.cand.Label} {x.t.maxDev * 1000f:0.000}mm")) + "）");
+            pick = win.cand;
+            pickTrial = win.t;
+        }
+        // 6. どの部品の軸も合格しない時は、ロッドとクランクの向きから作った軸（d × C→K。平行なら d × C→J）を試す
+        if (pick == null)
+        {
+            var geo = Vector3.Cross(dir0, ck);
+            var geoFrom = "ロッドの向き × C→K";
+            if (geo.magnitude < GeoParallel * ckLen)
+            {
+                var cj = j0 - c;
+                geo = Vector3.Cross(dir0, cj);
+                geoFrom = "ロッドの向き × C→J（C→K がロッドと平行）";
+                if (geo.magnitude < GeoParallel * cj.magnitude)
                 {
-                    best = cand;
+                    geo = Vector3.zero;
+                }
+            }
+            if (geo.sqrMagnitude > 1e-18f)
+            {
+                var g = new AxisCand { dir = geo.normalized, cos = 0f, ortho = true, use = geo.normalized, geoFrom = geoFrom };
+                g.radial = RadialDev(g.use, ckDir);
+                var t = TryAxis(j0, c, k0, g.use, dir0, lo, hi);
+                lines.Add($"{CandText(g)}：{TrialText(t)}");
+                if (t.pass)
+                {
+                    pick = g;
+                    pickTrial = t;
+                    notes.Add($"部品の座標の軸ではなく、ロッドとクランクの向きから決めました（{geoFrom}）");
+                }
+                else if (t.maxDev < bestTrial.maxDev)
+                {
+                    best = g;
                     bestTrial = t;
                 }
             }
-            if (pick == null)
+        }
+        if (pick == null)
+        {
+            if (best == null)
             {
-                if (best == null)
-                {
-                    Debug.LogWarning($"{Kind}: [{unitName}] 回る軸を決められません。{AskSetting}");
-                    return;
-                }
-                pick = best;
-                chosenTrial = bestTrial;
-                warn.Add($"直動と直交する軸がどれも可動範囲で合いません。ずれが一番小さい {best.Label}（{TrialText(bestTrial)}）にしました。{AskSetting}");
+                Debug.LogWarning($"{Kind}: [{unitName}] 回る軸を決められません。{AskCheck}");
+                return;
             }
-            chosen = pick.use;
-            chosenName = $"{pick.Label}・{OrthoText(pick)}";
-            if (pick.parts.Count < 3)
-            {
-                warn.Add($"回る軸（{pick.Label}）が、回る部品のローカルの軸と合いません（部品の座標が回る軸に揃っていない部位があります）");
-            }
+            pick = best;
+            pickTrial = bestTrial;
+            warn.Add($"回る軸がどれも可動範囲で合いません。ずれが一番小さい {best.Label}（{TrialText(bestTrial)}）にしました。{AskCheck}");
+        }
+        var chosen = pick.use;
+        var chosenName = $"{pick.Label}・{OrthoText(pick)}";
+        var chosenTrial = pickTrial;
+        if ((pick.geoFrom == null) && (pick.parts.Count < 3))
+        {
+            notes.Add($"回る軸（{pick.Label}）と、ローカルの軸が揃っていない部位があります");
         }
         Debug.Log($"{Kind}: [{unitName}] 回る軸の試し（ロッドの向き {dir0:F2}／可動範囲：{rangeNote}・刻み {StepStroke * 1000f:0.#}mm・合格はずれ {TipTolerance * 1000f:0.#}mm 以内）\n  " + string.Join("\n  ", lines));
         Debug.Log($"{Kind}: [{unitName}] 回る軸＝{chosenName}（ワールド {chosen:F2}）：可動範囲 {RangeText(chosenTrial, lo, hi)} {(chosenTrial.pass ? "合格" : "不合格")}" +
             (chosenTrial.NearDead ? $"・死点の近くまで行く（{chosenTrial.minGap * 1000f:0.00}mm・ストローク {chosenTrial.minGapAt * 1000f:0.#}mm）" : ""));
+        foreach (var note in notes)
+        {
+            Debug.Log($"{Kind}: [{unitName}] {note}");
+        }
         foreach (var w in warn)
         {
             Debug.LogWarning($"{Kind}: [{unitName}] {w}");
