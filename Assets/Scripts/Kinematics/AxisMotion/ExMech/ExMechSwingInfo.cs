@@ -16,7 +16,7 @@ using UnityEngine;
 ///   例（7603 シート上側ストッパー）：本体の Y・アームの Z・リンクの Y が、ワールドで同じ向き。ユニットがどう傾いていても、この見方なら左右されない。
 ///   1. 候補：回る 3 部位（直動軸本体・揺動アーム・リンク）のモデルと、それぞれの回転中心の部品の、ローカルの X/Y/Z を全部集める。
 ///      ワールドで同じ向き（±は同じとみなす。SameAngle 以内）は 1 つにまとめる
-///   2. 直動の向きと直交する候補（SameAngle 以内）を先に、ほかは後ろに回す
+///   2. 直動の向きと直交する候補を先に、ほかは後ろに回す。直交とみなすのは、可動範囲の全体でずれが TipTolerance に収まる角度（OrthoCos。上限 SameAngle）
 ///   3. 候補ごとに「その向きがローカルの純軸（SameAngle 以内）になっている部位」を数える（その軸で回しても、その部位の向きは変わらない）
 ///   4. 並べる順：部位の数が多い順。同じ数なら、アームの回転中心の軸 → アームの軸 → 3 点（A・C・J）の面の向きに近い軸
 ///   5. 並べた順に、可動範囲の全体で試しに解き（TryAxis。計算だけで Transform は動かさない）、最初に合格した軸を使う。合格の条件：
@@ -488,8 +488,10 @@ public class ExMechSwingInfo : ExMechInfo
                 // 表示は 本体・アーム・リンク の順
                 c.parts = partNames.Where(c.parts.ContainsKey).ToDictionary(k => k, k => c.parts[k]);
             }
-            // 2・4. 直動と直交する候補を先に。その中で 部位の数 → アームの回転中心の軸 → アームの軸 → 3 点の面の向きに近い順
-            var cosOrtho = Mathf.Sin(SameAngle * Mathf.Deg2Rad);
+            // 2・4. 直動と直交する候補を先に。その中で 部位の数 → アームの回転中心の軸 → アームの軸 → 3 点の面の向きに近い順。
+            //      直交とみなすのは、可動範囲の全体でずれが TipTolerance に収まる角度（|cos|×一番長いストローク ≤ 1mm）。上限は SameAngle
+            var cosOrtho = OrthoCos(lo, hi);
+            lines.Add($"直動と直交とみなす角度：90±{Mathf.Asin(cosOrtho) * Mathf.Rad2Deg:0.00}°（ずれ {TipTolerance * 1000f:0.#}mm ÷ 一番長いストローク {Mathf.Max(Mathf.Abs(lo), Mathf.Abs(hi)) * 1000f:0.#}mm。上限 {SameAngle:0.#}°）");
             var ordered = cands
                 .OrderBy(c => c.cos <= cosOrtho ? 0 : 1)
                 .ThenByDescending(c => c.parts.Count)
@@ -506,8 +508,9 @@ public class ExMechSwingInfo : ExMechInfo
             foreach (var c in ordered)
             {
                 var t = TryAxis(pntA, pntC, j0, c.dir, lo, hi);
-                var ortho = c.cos <= cosOrtho ? "" : $"・直動と直交しない cos {c.cos:0.000}";
-                lines.Add($"{c.Label}（{c.parts.Count} 部位・ワールド {c.dir:F2}{ortho}）：{TrialText(t)}");
+                var angle = Mathf.Acos(Mathf.Clamp01(c.cos)) * Mathf.Rad2Deg;
+                var ortho = c.cos <= cosOrtho ? "直交" : "直交しない";
+                lines.Add($"{c.Label}（{c.parts.Count} 部位・ワールド {c.dir:F2}・直動との角度 {angle:0.00}° {ortho}）：{TrialText(t)}");
                 if (t.pass && (pick == null))
                 {
                     pick = c;
@@ -587,6 +590,17 @@ public class ExMechSwingInfo : ExMechInfo
             return $"{t.thLo:0.0}←0→{t.thHi:0.0}°";
         }
         return $"0→{(hi > 1e-6f ? t.thHi : t.thLo):0.0}°";
+    }
+
+    /// <summary>
+    /// 直動と直交とみなす |cos| の上限：軸が直動と直交していないと、ロッドの先が軸の向きに |cos|×ストローク ずれる。
+    /// 可動範囲の全体でそれが TipTolerance に収まる値（|cos| ≤ 1mm ÷ 一番長いストローク）。上限は sin(SameAngle)
+    /// </summary>
+    public static float OrthoCos(float lo, float hi)
+    {
+        var maxStroke = Mathf.Max(Mathf.Abs(lo), Mathf.Abs(hi));
+        var limit = Mathf.Sin(SameAngle * Mathf.Deg2Rad);
+        return maxStroke > 1e-6f ? Mathf.Min(limit, TipTolerance / maxStroke) : limit;
     }
 
     /// <summary>0=X・1=Y・2=Z の純軸</summary>
