@@ -126,8 +126,8 @@ public class ExMechSwingInfo : ExMechInfo
         dir0 = len0 > 1e-9f ? axis0 / len0 : Vector3.forward;
 
         // 回転軸の決定：本体回転中心・アーム回転中心・連結点（リンク）の3点は揺動面内に並ぶため、
-        // 3点の座標の「変化量が最も少ない軸」＝揺動面の法線＝回転軸となる。
-        // さらに主軸の動作方向成分が大きい軸は除外（回転軸は動作方向と直交）。
+        // 3点が張る面の法線＝回転軸となる。ただし原点の採り方で 3 点が同じ面に無いことがあるので、
+        // 回転軸は直動の向き（A→J）と必ず直交することも使って選ぶ（ChooseAxis）。
         // ※判定は「主軸基準の座標系」（主軸モデルの親＝動作方向X/Y/Zが定義される座標系）で行う。
         //   使うのは各部品の原点（＝回転中心）のみで部品のローカル軸は信用しない。
         //   据え付けが斜めでも親座標系ごと傾くため、この座標系では機構の軸が純軸に揃う。
@@ -139,8 +139,8 @@ public class ExMechSwingInfo : ExMechInfo
         var aF = frameInv * pntA;
         var cF = frameInv * pntC;
         var jF = frameInv * j0;
-        // 3原点が張る平面の実法線（主軸基準）→ 最も近い純軸へスナップ
-        // （軸の選択は実法線で決めるため間違えず、角度は親座標系の純軸なので採寸オフセットに影響されない）
+        // 3原点が張る平面の実法線（主軸基準）と直動の向きから純軸を選ぶ（ChooseAxis）
+        // （角度は親座標系の純軸なので採寸オフセットに影響されない）
         var nF = Vector3.Cross(cF - aF, jF - aF);
         if (nF.magnitude < 1e-9f)
         {
@@ -148,24 +148,19 @@ public class ExMechSwingInfo : ExMechInfo
             return;
         }
         nF.Normalize();
-        string normalSrc;
-        Vector3 axisF;
-        if ((Mathf.Abs(nF.x) >= Mathf.Abs(nF.y)) && (Mathf.Abs(nF.x) >= Mathf.Abs(nF.z)))
+        var dirF = (jF - aF).normalized;
+        var axisIndex = ChooseAxis(nF, dirF, out var byDir);
+        var axisF = PureAxis(axisIndex) * (nF[axisIndex] < 0f ? -1f : 1f);
+        var axisName = "XYZ"[axisIndex];
+        var normalSrc = $"主軸基準{axisName}軸（実法線={nF:F2}・直動の向き={dirF:F2}）";
+        // 選んだ軸と実法線が 10° より離れていれば、3 つの原点が同じ面に無い（採り方のずれ）。軸の向きのずれ量をログに出す
+        if (Mathf.Abs(nF[axisIndex]) < Mathf.Cos(10f * Mathf.Deg2Rad))
         {
-            axisF = Vector3.right * Mathf.Sign(nF.x);
-            normalSrc = "主軸基準X軸";
+            var along = new[] { aF[axisIndex], cF[axisIndex], jF[axisIndex] };
+            var spread = (Mathf.Max(along) - Mathf.Min(along)) * 1000f;
+            Debug.LogWarning($"揺動機構: [{workSpace.transform.parent.name}] 3 つの原点が同じ面にありません（回転軸の向きに {spread:F0}mm ずれ）。" +
+                (byDir ? $"軸は直動の向きと直交する {axisName} にしました" : $"軸は面の向きに近い {axisName} にしました") + $"（{normalSrc}）");
         }
-        else if (Mathf.Abs(nF.y) >= Mathf.Abs(nF.z))
-        {
-            axisF = Vector3.up * Mathf.Sign(nF.y);
-            normalSrc = "主軸基準Y軸";
-        }
-        else
-        {
-            axisF = Vector3.forward * Mathf.Sign(nF.z);
-            normalSrc = "主軸基準Z軸";
-        }
-        normalSrc += $"（実法線={nF:F2}）";
         planeN = frameRot * axisF;
         // θ解析用の分解（投影は使わず、実際の回転円 J(θ)=C+R(θ)v0 で解く）
         v0 = j0 - pntC;
@@ -197,6 +192,61 @@ public class ExMechSwingInfo : ExMechInfo
 
         solverReady = len0 > 1e-6f;
         Debug.Log($"揺動機構: [{workSpace.transform.parent.name}] 初期化 回転軸={normalSrc} 軸長={len0 * 1000f:F1}mm アーム半径={vPerp.magnitude * 1000f:F1}mm 本体中心={pntA} アーム中心={pntC}");
+    }
+
+    /// <summary>面の向き（実法線）がこれ以上純軸に近く、その軸が直動の向きと直交していれば、今までどおり面の向きで決める（約 18°）</summary>
+    private const float CleanSnap = 0.95f;
+
+    /// <summary>直動の向きと「直交している」とみなす |cos|（約 78°〜90°）</summary>
+    private const float OrthoTol = 0.2f;
+
+    /// <summary>直交の度合いの差がこれより小さい 2 軸は、直動の向きでは決めきれない（面の向きで決める）</summary>
+    private const float AmbiguousGap = 0.1f;
+
+    /// <summary>0=X・1=Y・2=Z の純軸</summary>
+    private static Vector3 PureAxis(int i) => i == 0 ? Vector3.right : (i == 1 ? Vector3.up : Vector3.forward);
+
+    /// <summary>
+    /// 回転軸に使う純軸（主軸基準の 0=X・1=Y・2=Z）を選ぶ。nF＝3 つの原点が張る面の法線、dirF＝直動の向き（A→J）。どちらも単位ベクトル。
+    /// 回転軸は直動の向きと必ず直交する（直動軸は揺動面の中で伸び縮みする）ことを使う：
+    ///   1. 3 つの原点が純軸の面にきれいに並んでいる（|nF| の一番大きい成分 ≥ CleanSnap）うえ、その軸が直動の向きと直交していれば
+    ///      （|dot(e, dirF)| ≤ OrthoTol）、今までどおりその軸にする（今まで正しく動いていたデータは変わらない）
+    ///   2. そうでなければ、直動の向きといちばん直交する軸（|dot(e, dirF)| が一番小さい軸）にする。
+    ///      2 番目との差が AmbiguousGap より小さい時（直動の向きが 3 つ目の軸に沿っていて、2 つの軸がどちらも直交する時）は、
+    ///      その 2 つのうち面の向き（|nF| の成分）に近い方にする
+    /// 例（7603 R8120-B0「シート上側ストッパー」。アームの回転中心の原点が、ほかの 2 つより回転軸の向き X に 5〜9cm ずれている）：
+    ///   A≈(−0.047, 0.375, −0.008)・C≈(0.045, 0.101, −0.013)・J≈(−0.037, 0.084, −0.060)
+    ///   nF≈(0.46, 0.17, −0.87) で、面の向きだけで選ぶと Z（横に倒れる）。
+    ///   dirF≈(0.03, −0.98, −0.17) → |dot| は X 0.03・Y 0.98・Z 0.17。1 は Z が 0.87＜0.95 で当たらず、2 で X（差 0.14）
+    /// </summary>
+    /// <param name="byDir">直動の向きで決めたか（2 の場合）</param>
+    public static int ChooseAxis(Vector3 nF, Vector3 dirF, out bool byDir)
+    {
+        var byNormal = 0;
+        for (var i = 1; i < 3; i++)
+        {
+            if (Mathf.Abs(nF[i]) > Mathf.Abs(nF[byNormal]))
+            {
+                byNormal = i;
+            }
+        }
+        if ((Mathf.Abs(nF[byNormal]) >= CleanSnap) && (Mathf.Abs(dirF[byNormal]) <= OrthoTol))
+        {
+            byDir = false;
+            return byNormal;
+        }
+        // 直動の向きと直交する順（|dot(e, dirF)|＝dirF の成分の大きさが小さい順）
+        var order = new[] { 0, 1, 2 };
+        Array.Sort(order, (a, b) => Mathf.Abs(dirF[a]).CompareTo(Mathf.Abs(dirF[b])));
+        var first = order[0];
+        var second = order[1];
+        if (Mathf.Abs(dirF[second]) - Mathf.Abs(dirF[first]) >= AmbiguousGap)
+        {
+            byDir = true;
+            return first;
+        }
+        byDir = false;
+        return Mathf.Abs(nF[first]) >= Mathf.Abs(nF[second]) ? first : second;
     }
 
     /// <summary>
