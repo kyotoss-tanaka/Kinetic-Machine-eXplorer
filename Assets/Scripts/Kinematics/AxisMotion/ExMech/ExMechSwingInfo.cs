@@ -19,7 +19,8 @@ using UnityEngine;
 ///   2. 直動の向きと直交（SameAngle 以内）とみなした候補は、直動の向きの成分を取り除いて、ちょうど直交する向きに直して使う
 ///      （n ← normalize(n − (n・d)d)。直した軸ではロッドの線が必ず J を通るので、座標の丸め・わずかな傾きでずれが出ない）
 ///   3. 候補ごとに「その向きがローカルの純軸（SameAngle 以内）になっている部位」を数える（直す前の向きで。その軸で回しても、その部位の向きは変わらない）
-///   4. 並べる順：部位の数が多い順（一番優先）。同じ数なら、直交する候補 → アームの回転中心の軸 → アームの軸 → 3 点（A・C・J）の面の向きに近い軸
+///   4. 並べる順：直交する候補 → 部位の数が多い順 → アームの回転中心の軸 → アームの軸 → 3 点（A・C・J）の面の向きに近い軸。
+///      直交しない候補は回る軸になれないので、直交の候補が 1 つも合格しなかった時のずれ比べにだけ使う
 ///   5. 並べた順に、可動範囲の全体で試しに解き（TryAxis。計算だけで Transform は動かさない）、最初に合格した軸を使う。合格の条件：
 ///     a. 範囲の全部の刻みで解ける（リンクが届く）
 ///     b. 刻みごとの角度の変化が MaxStepAngle 以下（跳ばない）
@@ -508,30 +509,33 @@ public class ExMechSwingInfo : ExMechInfo
                     }
                 }
             }
-            // 4. 部位の数 → 直交 → アームの回転中心の軸 → アームの軸 → 3 点の面の向きに近い順
+            // 4. 直交 → 部位の数 → アームの回転中心の軸 → アームの軸 → 3 点の面の向きに近い順。
+            //    直交しない軸は本来回る軸になれない（ストロークが短いと、ずれが 1mm に収まって合格してしまう）ので、
+            //    直交の候補が 1 つも合格しなかった時のずれ比べにだけ使う
             var ordered = cands
-                .OrderByDescending(c => c.parts.Count)
-                .ThenBy(c => c.ortho ? 0 : 1)
+                .OrderBy(c => c.ortho ? 0 : 1)
+                .ThenByDescending(c => c.parts.Count)
                 .ThenByDescending(c => c.armPivot)
                 .ThenByDescending(c => c.armModel)
                 .ThenByDescending(c => hasPlane ? Mathf.Abs(Vector3.Dot(c.dir, nPlane)) : 0f)
                 .ThenBy(c => c.cos)
                 .ToList();
 
-            // 5. 並べた順に試し、最初に合格した軸を使う
+            // 5. 並べた順に試し、最初に合格した直交の軸を使う
             AxisCand pick = null;
             AxisCand best = null;
             var bestTrial = new Trial { maxDev = float.MaxValue };
             foreach (var c in ordered)
             {
                 var t = TryAxis(pntA, pntC, j0, c.use, lo, hi);
-                lines.Add($"{c.Label}（{c.parts.Count} 部位・ワールド {c.use:F2}・{OrthoText(c)}）：{TrialText(t)}");
-                if (t.pass && (pick == null))
+                lines.Add($"{c.Label}（{c.parts.Count} 部位・ワールド {c.use:F2}・{OrthoText(c)}）：{TrialText(t)}" +
+                    (c.ortho ? "" : "［直交しないので、ずれ比べだけ］"));
+                if (t.pass && c.ortho && (pick == null))
                 {
                     pick = c;
                     chosenTrial = t;
                 }
-                else if (t.pass && (pick != null) && (c.parts.Count == pick.parts.Count) && c.ortho)
+                else if (t.pass && c.ortho && (pick != null) && (c.parts.Count == pick.parts.Count))
                 {
                     warn.Add($"{pick.Label} と同じ順位の {c.Label} も合格しました。違う時は{AskSetting}");
                 }
@@ -548,10 +552,10 @@ public class ExMechSwingInfo : ExMechInfo
                     Debug.LogWarning($"揺動機構: [{unitName}] 回る軸を決められません。{AskSetting}");
                     return;
                 }
-                // 1 つも合格しない：ずれが一番小さい軸
+                // 直交の候補が 1 つも合格しない：直交しない候補も入れて、ずれが一番小さい軸
                 pick = best;
                 chosenTrial = bestTrial;
-                warn.Add($"どの軸も可動範囲で合いません。ずれが一番小さい {best.Label}（{TrialText(bestTrial)}）にしました。{AskSetting}");
+                warn.Add($"直動と直交する軸がどれも可動範囲で合いません。ずれが一番小さい {best.Label}（{TrialText(bestTrial)}）にしました。{AskSetting}");
             }
             chosen = pick.use;
             chosenName = $"{pick.Label}・{OrthoText(pick)}";
