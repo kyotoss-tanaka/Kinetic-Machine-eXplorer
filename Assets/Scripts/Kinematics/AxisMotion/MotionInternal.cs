@@ -1029,7 +1029,7 @@ public class MotionInternal : AxisMotionBase
     private bool exMechEstimated;
     private StrokeEstimator.ExMechResult exMechRange;
 
-    private static readonly string[] ExMechNames = { "スライダクランク", "ゼネバ", "レバー", "平行リンク", "揺動" };
+    private static readonly string[] ExMechNames = { "スライダクランク", "ゼネバ", "レバー", "平行リンク", "揺動", "ピストンクランク機構" };
 
     /// <summary>
     /// 拡張機構の可動範囲：主軸（モード変更なら出力）を動かして機構を解き、解ける（リンク・ロッドが届く）範囲を、

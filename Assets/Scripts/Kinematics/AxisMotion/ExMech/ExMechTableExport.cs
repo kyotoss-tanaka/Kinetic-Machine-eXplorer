@@ -124,7 +124,7 @@ public static class ExMechTableExport
         public List<MechRecord> mechs { get; set; } = new();
     }
 
-    private static readonly string[] TypeNames = { "スライダークランク", "ゼネバ", "レバー", "並行リンク", "揺動" };
+    private static readonly string[] TypeNames = { "スライダークランク", "ゼネバ", "レバー", "並行リンク", "揺動", "ピストンクランク機構" };
 
     /// <summary>
     /// 動いている拡張機構の表を作って書き出す。書いた先を返す（書けなければ null）
@@ -176,7 +176,7 @@ public static class ExMechTableExport
             type = ex.MechType,
             typeName = (ex.MechType >= 0) && (ex.MechType < TypeNames.Length) ? TypeNames[ex.MechType] : "",
         };
-        if (act.exModeChange && (ex.MechType != 4))
+        if (act.exModeChange && (ex.MechType != 4) && (ex.MechType != 5))
         {
             // 回転⇔直動を入れ替える機構（スライダークランクの解く向き）は主軸の transform ではなく SetExTarget で動かすので未対応
             rec.warning = "exModeChange（回転⇔直動の入れ替え）の機構は表にしていません";

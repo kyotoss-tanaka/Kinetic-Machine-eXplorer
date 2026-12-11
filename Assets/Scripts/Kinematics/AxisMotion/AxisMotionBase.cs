@@ -694,6 +694,11 @@ public class AxisMotionBase : KinematicsBase
             exScript.SetCommandModel(command);
             Debug.Log($"揺動機構: {unitSetting.name} 動作指令を {command.name} に分離（ロッド={rod.name}）");
         }
+        else if (unitSetting.exMechSetting.type == 5)
+        {
+            // ピストンクランク機構はロッド（主軸）を書き換えない（コンロッド・クランク・連結ピンだけ動かす）ので、指令はロッドそのものから読む
+            exScript.SetCommandModel(unitSetting.moveObject);
+        }
         // 親子関係チェック
         var datas = unitSetting.exMechSetting.datas.Where(d => d.gameObject != null).ToList();
         foreach (var data in datas)
@@ -983,6 +988,15 @@ public class AxisMotionBase : KinematicsBase
                 //   ダミーに指令が載らないため機構が動かない
                 if (unitSetting.exMechSetting.type == 4)
                 {
+                    exModeChange = false;
+                }
+                else if (unitSetting.exMechSetting.type == 5)
+                {
+                    // ピストンクランク機構は外部タグの値もロッドの直動（mm）のまま受ける。モード変更は使わない
+                    if (exModeChange)
+                    {
+                        Debug.LogWarning($"{unitSetting.name}: ピストンクランク機構ではモード変更を使いません");
+                    }
                     exModeChange = false;
                 }
                 SetExMechSetting();

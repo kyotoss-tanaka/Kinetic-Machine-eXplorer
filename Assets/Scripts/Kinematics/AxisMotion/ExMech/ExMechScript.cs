@@ -115,6 +115,11 @@ public class ExMechScript : UseTagBaseScript
             // 揺動機構
             mechInfo.RenewPos();
         }
+        else if (mechType == 5)
+        {
+            // ピストンクランク機構
+            mechInfo.RenewPos();
+        }
     }
 
     /// <summary>
@@ -434,29 +439,77 @@ public class ExMechScript : UseTagBaseScript
             // アームに載る子ユニットはアームへ追従
             parentModel = mechInfo.axisInfos.Count > 1 ? mechInfo.axisInfos[1].model : null;
         }
-        // 診断（可動範囲の試し）の範囲。揺動は SetSwingRange を使う
-        if ((mechInfo != null) && (mechType != 4))
+        else if (mechType == 5)
+        {
+            // ピストンクランク機構（固定のシリンダのロッドの直動で、コンロッドを通してクランクを回す）
+            var crank = new ExMechPistonCrankInfo
+            {
+                workSpace = workSpace,
+                mainAxis = mainAxis,
+                mainDir = moveDir,
+                initAngle = initAngle,
+                exModeChange = false,
+                swingAxis = exMechSetting.swingAxis
+            };
+            mechInfo = crank;
+            // コンロッド / クランク / 連結ピン
+            var slotNames = new[] { "コンロッド", "クランク", "連結ピン" };
+            for (var i = 0; i < exMechSetting.datas.Count; i++)
+            {
+                var data = exMechSetting.datas[i];
+                var axis = new ExMechAxisInfo
+                {
+                    model = data.gameObject,
+                    children = new()
+                };
+                SetAxisChildren(axis, data);
+                mechInfo.axisInfos.Add(axis);
+                var slot = i < slotNames.Length ? slotNames[i] : $"予備{i}";
+                Debug.Log($"ピストンクランク機構: [{slot}] モデル={(data.gameObject != null ? data.gameObject.name : "なし")} " +
+                    $"回転中心={(axis.pivotSource != null ? axis.pivotSource.name : "なし")} 子={axis.children.Count}");
+            }
+            Debug.Log($"ピストンクランク機構: {unitSetting.name} 主軸(ロッド)={(unitSetting.moveObject != null ? unitSetting.moveObject.name : "null")}");
+            // 回る軸の試しに使う可動範囲（ロッドの localPosition。MotionInternal と同じ書き方）
+            var (axisVec, range, source) = StrokeRangeLocal();
+            crank.driveAxisLocal = axisVec;
+            crank.rangeLocal.AddRange(range);
+            crank.rangeSource = source;
+            // クランクに載る子ユニットはクランクへ追従
+            parentModel = mechInfo.axisInfos.Count > 1 ? mechInfo.axisInfos[1].model : null;
+        }
+        // 診断（可動範囲の試し）の範囲。揺動・ピストンクランク機構は StrokeRangeLocal を使う
+        if ((mechInfo != null) && (mechType != 4) && (mechType != 5))
         {
             SetDiagRange(mechInfo);
         }
     }
 
     /// <summary>
-    /// 揺動の可動範囲を入れる：動作表の目標・開始位置と、KMXTool の可動範囲（useStroke）を、
-    /// MotionInternal がダミーに書くのと同じ localPosition（軸×(値×向き＋オフセット)/1000）にする。
-    /// 動作表が回転（度）の時は使えないので、可動範囲だけ（無ければ揺動の側で軸長の割合）
+    /// 揺動の可動範囲を入れる（StrokeRangeLocal の値をそのまま）
     /// </summary>
     private void SetSwingRange(ExMechSwingInfo swing)
     {
+        var (axisVec, range, source) = StrokeRangeLocal();
+        swing.driveAxisLocal = axisVec;
+        swing.rangeLocal.AddRange(range);
+        swing.rangeSource = source;
+    }
+
+    /// <summary>
+    /// 揺動・ピストンクランク機構の可動範囲：動作表の目標・開始位置と、KMXTool の可動範囲（useStroke）を、
+    /// MotionInternal が指令のモデル（揺動はダミー、ピストンクランク機構はロッド）に書くのと同じ localPosition（軸×(値×向き＋オフセット)/1000）にする。
+    /// 動作表が回転（度）の時は使えないので、可動範囲だけ（無ければ機構の側で長さの割合）。
+    /// axis＝ロッドの動く向き＝指令の動作の軸（機構の側で、指令のモデルの親でワールドに直す）
+    /// </summary>
+    private (Vector3 axis, List<Vector3> range, string source) StrokeRangeLocal()
+    {
+        var range = new List<Vector3>();
         var s = unitSetting?.actionSetting;
         if (s == null)
         {
-            swing.rangeSource = "動作設定なし";
-            return;
+            return (Vector3.right, range, "動作設定なし");
         }
         var axisVec = MainAxisVector;
-        // ロッドの動く向き＝ダミーの動作の軸（揺動の側で、ダミーの親でワールドに直す）
-        swing.driveAxisLocal = axisVec;
         var notes = new List<string>();
         var actions = s.actions;
         if (IsMainRotate)
@@ -468,8 +521,8 @@ public class ExMechScript : UseTagBaseScript
             foreach (var a in actions)
             {
                 var d = a.dir == 0 ? 1 : a.dir;
-                swing.rangeLocal.Add(axisVec * ((a.target * d + a.offset) / 1000f));
-                swing.rangeLocal.Add(axisVec * (((a.target - a.stroke) * d + a.offset) / 1000f));
+                range.Add(axisVec * ((a.target * d + a.offset) / 1000f));
+                range.Add(axisVec * (((a.target - a.stroke) * d + a.offset) / 1000f));
             }
             notes.Add($"動作表 {actions.Count} 行");
         }
@@ -478,11 +531,11 @@ public class ExMechScript : UseTagBaseScript
             var first = (actions != null) && (actions.Count > 0) ? actions[0] : null;
             var d = (first == null) || (first.dir == 0) ? 1 : first.dir;
             var off = first?.offset ?? 0f;
-            swing.rangeLocal.Add(axisVec * ((s.strokeMin * d + off) / 1000f));
-            swing.rangeLocal.Add(axisVec * ((s.strokeMax * d + off) / 1000f));
+            range.Add(axisVec * ((s.strokeMin * d + off) / 1000f));
+            range.Add(axisVec * ((s.strokeMax * d + off) / 1000f));
             notes.Add($"KMXTool の可動範囲 {s.strokeMin:0.#}〜{s.strokeMax:0.#}mm");
         }
-        swing.rangeSource = notes.Count > 0 ? string.Join("・", notes) : "動作表・可動範囲なし";
+        return (axisVec, range, notes.Count > 0 ? string.Join("・", notes) : "動作表・可動範囲なし");
     }
 
     /// <summary>
@@ -556,6 +609,11 @@ public class ExMechScript : UseTagBaseScript
         else if (mechType == 4)
         {
             // 揺動機構
+            mechInfo.Initialize();
+        }
+        else if (mechType == 5)
+        {
+            // ピストンクランク機構
             mechInfo.Initialize();
         }
     }
@@ -719,6 +777,15 @@ public class ExMechScript : UseTagBaseScript
             case 4:
                 {
                     var names = new[] { "直動軸本体", "揺動アーム", "リンク" };
+                    for (var i = 0; i < mechInfo.axisInfos.Count; i++)
+                    {
+                        ret.Add((i < names.Length ? names[i] : $"予備{i}", mechInfo.axisInfos[i]));
+                    }
+                }
+                break;
+            case 5:
+                {
+                    var names = new[] { "コンロッド", "クランク", "連結ピン" };
                     for (var i = 0; i < mechInfo.axisInfos.Count; i++)
                     {
                         ret.Add((i < names.Length ? names[i] : $"予備{i}", mechInfo.axisInfos[i]));
