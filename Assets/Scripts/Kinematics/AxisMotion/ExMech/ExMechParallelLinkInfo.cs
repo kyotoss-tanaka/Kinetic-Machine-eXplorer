@@ -349,6 +349,11 @@ public class ExMechParallelLinkInfo : ExMechInfo
                     }
                 }
             }
+            // プレートの差を詳しく見る（2026-12-12。7603 シート吸引L で主軸 31° 付近だけプレートが LinkSim と 0.5° 違う）
+            if (isDouble && !legacyMotion)
+            {
+                DiagnosePlateDetail(main, sim, nowAxis, plateRot0, lo, hi);
+            }
         }
         finally
         {
@@ -376,6 +381,66 @@ public class ExMechParallelLinkInfo : ExMechInfo
             (simFail != "" ? $"揺動の解き方が {simFail}・" : "") +
             $"アーム2 最大 {maxDiffArm2:0.00}°（{atDiffArm2:0.#}°）" +
             (isDouble ? $"、プレート 最大 {maxDiffPlate:0.00}°（{atDiffPlate:0.#}°）" : ""));
+    }
+
+    // 診断用の値（SolveCurrent・TryTable・SolvePlate が入れる。動きには使わない）
+    private bool diagUsedTable;
+    private float diagTableA, diagTableB, diagTableT;
+    private bool diagSolved;
+    private float diagTh1, diagTh2, diagH2, diagRodIn;
+
+    /// <summary>プレートを詳しく見る範囲（主軸の角度）と刻み</summary>
+    private const float DetailFrom = 25f;
+    private const float DetailTo = 37f;
+    private const float DetailStep = 0.5f;
+
+    /// <summary>
+    /// プレートの差の詳しい診断（動きは変えない。呼ぶ側で Transform と値を戻す）：主軸 DetailFrom〜DetailTo を DetailStep 刻みで、
+    /// 今の RenewPos と LinkSim のプレートの角度・その差、表から読んだか（前後の値・補間）、SolvePlate の 2 つの解と選んだ方・h2、
+    /// ロッド3 の面の中の長さ（両方）、リンク2 の連結点のずれ（両方）を 1 行ずつ出す。
+    /// 頭に、比べる側の主軸の回る中心（モデルの原点）と mainAxis.root.position の距離を出す
+    /// </summary>
+    private void DiagnosePlateDetail(Transform main, LinkSim sim, Vector3 nowAxis, Quaternion plateRot0, float lo, float hi)
+    {
+        if ((hi < DetailFrom) || (lo > DetailTo))
+        {
+            return;
+        }
+        var lines = new List<string>();
+        var centerGap = Vector3.Distance(main.position, mainAxis.root.position);
+        // 0 から DetailTo まで DetailStep ずつ進む（LinkSim は前回に近い方を選ぶので、0 から刻む）
+        lastJ2 = initJ2;
+        lastPlateAngle = 0f;
+        main.localRotation = initMainRot;
+        PlaceForDiag();
+        sim.Reset();
+        var to = Mathf.Min(DetailTo, hi);
+        var nStep = Mathf.CeilToInt(to / DetailStep);
+        for (var i = 1; i <= nStep; i++)
+        {
+            var a = i * DetailStep;
+            main.localRotation = initMainRot * Quaternion.AngleAxis(a, mainDir.normalized);
+            solveOk = true;
+            PlaceForDiag();
+            var simOk = sim.Step(a);
+            if (a < DetailFrom - 1e-4f)
+            {
+                continue;
+            }
+            var cur = SignedAngleAbout(axisInfos[4].root.rotation * Quaternion.Inverse(plateRot0), nowAxis);
+            var d2 = Vector3.Distance(pntObj5_3.transform.position, pntObj5_4.transform.position);
+            var table = diagUsedTable
+                ? $"表（前 {diagTableA:0.000}・後 {diagTableB:0.000}・補間 t={diagTableT:0.00}→ {diagTableA + Mathf.DeltaAngle(diagTableA, diagTableB) * diagTableT:0.000}・選ぶ基準 {refPlateAngle:0.000}）"
+                : $"表なし（選ぶ基準＝前回 {refPlateAngle:0.000}）";
+            var solve = diagSolved
+                ? $"SolvePlate th1 {diagTh1:0.000}・th2 {diagTh2:0.000}・選んだ {(Mathf.Abs(Mathf.DeltaAngle(diagTh1, refPlateAngle)) <= Mathf.Abs(Mathf.DeltaAngle(diagTh2, refPlateAngle)) ? "th1" : "th2")}・h2 {diagH2 * 1e6f:0.0}mm²"
+                : "SolvePlate で解けず（従来の ± から選んだ）";
+            lines.Add($"{a:0.0}°：今 {cur:0.000}°・LinkSim {(simOk ? $"{sim.chi:0.000}" : "解けない")}°・差 {(simOk ? Mathf.Abs(Mathf.DeltaAngle(cur, sim.chi)) : float.NaN):0.000}°／" +
+                $"{table}／{solve}／ロッド3 面の中 今 {diagRodIn * 1000f:0.00}mm・LinkSim {sim.Rod3In * 1000f:0.00}mm／" +
+                $"リンク2 ずれ 今 {d2 * 1000f:0.00}mm・LinkSim {(simOk ? sim.dev2 * 1000f : float.NaN):0.00}mm");
+        }
+        Debug.Log($"並行リンク: [{DiagUnitName}] プレートの詳しい試し（主軸 {DetailFrom:0}〜{to:0.#}°・{DetailStep}° 刻み。" +
+            $"比べる側の主軸の回る中心（モデルの原点）と root の距離 {centerGap * 1000f:0.00}mm）\n  " + string.Join("\n  ", lines));
     }
 
     /// <summary>診断の可動範囲（初めの姿勢からの主軸の角度）。MotionInternal は主軸に localEulerAngles＝軸×値 を書くので、初めの値はその軸まわりの角度</summary>
@@ -413,6 +478,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
         private readonly Vector3 n, M, P0, C2, J1, Pp, A3, J2;
         private readonly bool dbl;
         private readonly float rodIn, rod3In;
+        public float Rod3In => rod3In;
         public float th, chi, dev1, dev2;
         private float lastTh, lastChi;
         public bool Valid;
@@ -778,6 +844,10 @@ public class ExMechParallelLinkInfo : ExMechInfo
         var t = f - i0;
         j = Vector2.Lerp(tableJ[i0], tableJ[i1], t);
         plate = tablePlate[i0] + (Mathf.DeltaAngle(tablePlate[i0], tablePlate[i1]) * t);
+        // 診断用（動きには使わない）
+        diagTableA = tablePlate[i0];
+        diagTableB = tablePlate[i1];
+        diagTableT = t;
         return true;
     }
 
@@ -797,6 +867,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
         var ang = dAng * Mathf.Sign(Vector3.Dot(dAxis, mainDir));
         // 選ぶ基準：表の今の角度の値（無ければ前回の解）
         var useTable = TryTable(ang, out var tableJNow, out var tablePlateNow);
+        diagUsedTable = useTable;
+        diagSolved = false;
         var refJ = useTable ? tableJNow : lastJ2;
         refPlateAngle = useTable ? tablePlateNow : lastPlateAngle;
 
@@ -975,6 +1047,12 @@ public class ExMechParallelLinkInfo : ExMechInfo
         var th2 = Mathf.Atan2(j2.y, j2.x) * Mathf.Rad2Deg;
         // 表の値（無ければ前回の角度）に近い方
         var th = Mathf.Abs(Mathf.DeltaAngle(th1, refPlateAngle)) <= Mathf.Abs(Mathf.DeltaAngle(th2, refPlateAngle)) ? th1 : th2;
+        // 診断用（動きには使わない）
+        diagTh1 = th1;
+        diagTh2 = th2;
+        diagH2 = h2;
+        diagRodIn = rodIn;
+        diagSolved = true;
         lastPlateAngle = th;
         // 面内の回転（n まわり）を local の回転軸に直して掛ける（n＝プレートの初めの向きで dirs[4] を回したもの）
         plate.localRotation = initRotA4 * Quaternion.AngleAxis(th, dirs[4]);
