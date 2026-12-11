@@ -16,9 +16,10 @@ using UnityEngine;
 ///   例（7603 シート上側ストッパー）：本体の Y・アームの Z・リンクの Y が、ワールドで同じ向き。ユニットがどう傾いていても、この見方なら左右されない。
 ///   1. 候補：回る 3 部位（直動軸本体・揺動アーム・リンク）のモデルと、それぞれの回転中心の部品の、ローカルの X/Y/Z を全部集める。
 ///      ワールドで同じ向き（±は同じとみなす。SameAngle 以内）は 1 つにまとめる
-///   2. 直動の向きと直交する候補を先に、ほかは後ろに回す。直交とみなすのは、可動範囲の全体でずれが TipTolerance に収まる角度（OrthoCos。上限 SameAngle）
-///   3. 候補ごとに「その向きがローカルの純軸（SameAngle 以内）になっている部位」を数える（その軸で回しても、その部位の向きは変わらない）
-///   4. 並べる順：部位の数が多い順。同じ数なら、アームの回転中心の軸 → アームの軸 → 3 点（A・C・J）の面の向きに近い軸
+///   2. 直動の向きと直交（SameAngle 以内）とみなした候補は、直動の向きの成分を取り除いて、ちょうど直交する向きに直して使う
+///      （n ← normalize(n − (n・d)d)。直した軸ではロッドの線が必ず J を通るので、座標の丸め・わずかな傾きでずれが出ない）
+///   3. 候補ごとに「その向きがローカルの純軸（SameAngle 以内）になっている部位」を数える（直す前の向きで。その軸で回しても、その部位の向きは変わらない）
+///   4. 並べる順：部位の数が多い順（一番優先）。同じ数なら、直交する候補 → アームの回転中心の軸 → アームの軸 → 3 点（A・C・J）の面の向きに近い軸
 ///   5. 並べた順に、可動範囲の全体で試しに解き（TryAxis。計算だけで Transform は動かさない）、最初に合格した軸を使う。合格の条件：
 ///     a. 範囲の全部の刻みで解ける（リンクが届く）
 ///     b. 刻みごとの角度の変化が MaxStepAngle 以下（跳ばない）
@@ -212,6 +213,10 @@ public class ExMechSwingInfo : ExMechInfo
         public bool armModel;
         /// <summary>直動の向きとの |cos|</summary>
         public float cos;
+        /// <summary>直動と直交とみなしたか（SameAngle 以内）</summary>
+        public bool ortho;
+        /// <summary>試し・回すのに使う向き（直交とみなした時は、直動の向きの成分を取り除いた向き。ほかは dir のまま）</summary>
+        public Vector3 use;
         public string Label => parts.Count > 0 ? string.Join("・", parts.Values) : "（部品の軸ではない）";
     }
 
@@ -488,13 +493,25 @@ public class ExMechSwingInfo : ExMechInfo
                 // 表示は 本体・アーム・リンク の順
                 c.parts = partNames.Where(c.parts.ContainsKey).ToDictionary(k => k, k => c.parts[k]);
             }
-            // 2・4. 直動と直交する候補を先に。その中で 部位の数 → アームの回転中心の軸 → アームの軸 → 3 点の面の向きに近い順。
-            //      直交とみなすのは、可動範囲の全体でずれが TipTolerance に収まる角度（|cos|×一番長いストローク ≤ 1mm）。上限は SameAngle
-            var cosOrtho = OrthoCos(lo, hi);
-            lines.Add($"直動と直交とみなす角度：90±{Mathf.Asin(cosOrtho) * Mathf.Rad2Deg:0.00}°（ずれ {TipTolerance * 1000f:0.#}mm ÷ 一番長いストローク {Mathf.Max(Mathf.Abs(lo), Mathf.Abs(hi)) * 1000f:0.#}mm。上限 {SameAngle:0.#}°）");
+            // 2. 直動と直交（SameAngle 以内）とみなした候補は、直動の向きの成分を取り除いて、ちょうど直交する向きに直す
+            var cosOrtho = Mathf.Sin(SameAngle * Mathf.Deg2Rad);
+            foreach (var c in cands)
+            {
+                c.ortho = c.cos <= cosOrtho;
+                c.use = c.dir;
+                if (c.ortho)
+                {
+                    var fixedDir = c.dir - dir0 * Vector3.Dot(c.dir, dir0);
+                    if (fixedDir.sqrMagnitude > 1e-12f)
+                    {
+                        c.use = fixedDir.normalized;
+                    }
+                }
+            }
+            // 4. 部位の数 → 直交 → アームの回転中心の軸 → アームの軸 → 3 点の面の向きに近い順
             var ordered = cands
-                .OrderBy(c => c.cos <= cosOrtho ? 0 : 1)
-                .ThenByDescending(c => c.parts.Count)
+                .OrderByDescending(c => c.parts.Count)
+                .ThenBy(c => c.ortho ? 0 : 1)
                 .ThenByDescending(c => c.armPivot)
                 .ThenByDescending(c => c.armModel)
                 .ThenByDescending(c => hasPlane ? Mathf.Abs(Vector3.Dot(c.dir, nPlane)) : 0f)
@@ -507,16 +524,14 @@ public class ExMechSwingInfo : ExMechInfo
             var bestTrial = new Trial { maxDev = float.MaxValue };
             foreach (var c in ordered)
             {
-                var t = TryAxis(pntA, pntC, j0, c.dir, lo, hi);
-                var angle = Mathf.Acos(Mathf.Clamp01(c.cos)) * Mathf.Rad2Deg;
-                var ortho = c.cos <= cosOrtho ? "直交" : "直交しない";
-                lines.Add($"{c.Label}（{c.parts.Count} 部位・ワールド {c.dir:F2}・直動との角度 {angle:0.00}° {ortho}）：{TrialText(t)}");
+                var t = TryAxis(pntA, pntC, j0, c.use, lo, hi);
+                lines.Add($"{c.Label}（{c.parts.Count} 部位・ワールド {c.use:F2}・{OrthoText(c)}）：{TrialText(t)}");
                 if (t.pass && (pick == null))
                 {
                     pick = c;
                     chosenTrial = t;
                 }
-                else if (t.pass && (pick != null) && (c.parts.Count == pick.parts.Count) && (c.cos <= cosOrtho))
+                else if (t.pass && (pick != null) && (c.parts.Count == pick.parts.Count) && c.ortho)
                 {
                     warn.Add($"{pick.Label} と同じ順位の {c.Label} も合格しました。違う時は{AskSetting}");
                 }
@@ -538,8 +553,8 @@ public class ExMechSwingInfo : ExMechInfo
                 chosenTrial = bestTrial;
                 warn.Add($"どの軸も可動範囲で合いません。ずれが一番小さい {best.Label}（{TrialText(bestTrial)}）にしました。{AskSetting}");
             }
-            chosen = pick.dir;
-            chosenName = pick.Label;
+            chosen = pick.use;
+            chosenName = $"{pick.Label}・{OrthoText(pick)}";
             if (pick.parts.Count < 3)
             {
                 warn.Add($"回る軸（{pick.Label}）が、回る部品のローカルの軸と合いません（部品の座標が回る軸に揃っていない部位があります）");
@@ -592,15 +607,16 @@ public class ExMechSwingInfo : ExMechInfo
         return $"0→{(hi > 1e-6f ? t.thHi : t.thLo):0.0}°";
     }
 
-    /// <summary>
-    /// 直動と直交とみなす |cos| の上限：軸が直動と直交していないと、ロッドの先が軸の向きに |cos|×ストローク ずれる。
-    /// 可動範囲の全体でそれが TipTolerance に収まる値（|cos| ≤ 1mm ÷ 一番長いストローク）。上限は sin(SameAngle)
-    /// </summary>
-    public static float OrthoCos(float lo, float hi)
+
+    /// <summary>直動との角度（「直動と 88.1° → 90° に直した」「直動と 90.0°」「直動と 10.0°（直交しない）」）</summary>
+    private static string OrthoText(AxisCand c)
     {
-        var maxStroke = Mathf.Max(Mathf.Abs(lo), Mathf.Abs(hi));
-        var limit = Mathf.Sin(SameAngle * Mathf.Deg2Rad);
-        return maxStroke > 1e-6f ? Mathf.Min(limit, TipTolerance / maxStroke) : limit;
+        var angle = Mathf.Acos(Mathf.Clamp01(c.cos)) * Mathf.Rad2Deg;
+        if (!c.ortho)
+        {
+            return $"直動と {angle:0.0}°（直交しない）";
+        }
+        return c.cos > 1e-4f ? $"直動と {angle:0.0}° → 90° に直した" : $"直動と {angle:0.0}°";
     }
 
     /// <summary>0=X・1=Y・2=Z の純軸</summary>
