@@ -517,16 +517,18 @@ public static class ExMechDiag
     public sealed class Saved
     {
         public ExMechState state;
-        public List<(Transform t, Vector3 p, Quaternion r)> poses = new();
+        public List<(Transform t, Vector3 p, Vector3 e)> poses = new();
 
         public void Restore()
         {
-            foreach (var (t, p, r) in poses)
+            foreach (var (t, p, e) in poses)
             {
                 if (t != null)
                 {
                     t.localPosition = p;
-                    t.localRotation = r;
+                    // localEulerAngles で戻す（localRotation で戻すと Unity が覚えているオイラー角の表し方が変わり、
+                    // localEulerAngles の成分を読む従来の動かし方（RenewPosLegacy・GetMaskAngle）が違う角度を読む）
+                    t.localEulerAngles = e;
                 }
             }
             state.Restore();
@@ -539,7 +541,7 @@ public static class ExMechDiag
         var s = new Saved { state = ExMechState.CaptureInfo(info) };
         foreach (var t in ExMechState.MovedRoots(info).Concat(extra.Where(t => t != null)).Distinct())
         {
-            s.poses.Add((t, t.localPosition, t.localRotation));
+            s.poses.Add((t, t.localPosition, t.localEulerAngles));
         }
         return s;
     }

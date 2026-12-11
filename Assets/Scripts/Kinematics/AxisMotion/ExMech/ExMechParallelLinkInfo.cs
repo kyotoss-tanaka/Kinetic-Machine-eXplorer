@@ -847,11 +847,11 @@ public class ExMechParallelLinkInfo : ExMechInfo
         {
             // リンク1（連結部品）はアーム2側の連結点へ追従（アーム2が動けば付いてくる）
             axisInfos[2].root.position = pntObj2_1.transform.position;
-            // アーム1の向き＝「アーム1の回転中心→リンク1」の方向で決める
+            // アーム1の向き＝「アーム1の回転中心→リンク1」の、主軸の軸に直交する面の中の向きで決める（主軸の軸まわりにだけ回す）
             var nowDir = pntObj2_1.transform.position - axisInfos[0].root.position;
             if ((initDir1 != Vector3.zero) && (nowDir != Vector3.zero))
             {
-                axisInfos[0].root.rotation = Quaternion.FromToRotation(initDir1, nowDir) * initRot1;
+                axisInfos[0].root.rotation = TurnAboutMainAxis(initDir1, nowDir) * initRot1;
             }
         }
         if (isDouble)
@@ -889,14 +889,32 @@ public class ExMechParallelLinkInfo : ExMechInfo
             {
                 // リンク2（連結部品）はプレート側の連結点へ追従
                 axisInfos[5].root.position = pntObj5_4.transform.position;
-                // アーム3の向き＝「アーム3の回転中心→リンク2」の方向で決める
+                // アーム3の向き＝「アーム3の回転中心→リンク2」の、主軸の軸に直交する面の中の向きで決める（主軸の軸まわりにだけ回す）
                 var nowDir = pntObj5_4.transform.position - axisInfos[3].root.position;
                 if ((initDir3 != Vector3.zero) && (nowDir != Vector3.zero))
                 {
-                    axisInfos[3].root.rotation = Quaternion.FromToRotation(initDir3, nowDir) * initRot3;
+                    axisInfos[3].root.rotation = TurnAboutMainAxis(initDir3, nowDir) * initRot3;
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// アーム1・アーム3 の向き：主軸の軸 n（mainDir をワールドに直した物）のまわりに、
+    /// 初めの向き from から今の向き to へ、n に直交する面に写した角度だけ回す回転（2026-12-12）。
+    /// 以前は FromToRotation(from, to) で、リンクが回転中心から軸の向きにずれている機構（R8120 横送りLアームは 48mm）では
+    /// 最小回転の軸が n から傾き、アームが斜めに回って、アームに付いたプレートの回転中心がずれていた（7603 でプレート 0.5°）
+    /// </summary>
+    private Quaternion TurnAboutMainAxis(Vector3 from, Vector3 to)
+    {
+        var n = mainAxis.model.transform.TransformDirection(mainDir).normalized;
+        var p0 = Vector3.ProjectOnPlane(from, n);
+        var p1 = Vector3.ProjectOnPlane(to, n);
+        if ((n == Vector3.zero) || (p0.sqrMagnitude < 1e-12f) || (p1.sqrMagnitude < 1e-12f))
+        {
+            return Quaternion.identity;
+        }
+        return Quaternion.AngleAxis(Vector3.SignedAngle(p0, p1, n), n);
     }
 
     /// <summary>
