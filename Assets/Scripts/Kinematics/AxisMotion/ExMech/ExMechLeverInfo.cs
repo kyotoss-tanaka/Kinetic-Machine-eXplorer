@@ -28,7 +28,7 @@ public class ExMechLeverInfo : ExMechInfo
         }
         catch (Exception e)
         {
-            Debug.LogWarning($"テコ: [{DiagUnitName}] 診断で例外（動きには関係なし）：{e.Message}");
+            Debug.LogWarning($"レバー機構: [{DiagUnitName}] 診断で例外（動きには関係なし）：{e.Message}");
         }
     }
 
@@ -43,7 +43,7 @@ public class ExMechLeverInfo : ExMechInfo
         var guideW = (guideSpace != null) ? guideSpace.transform.TransformDirection(guideDir).normalized : Vector3.zero;
         if (exModeChange)
         {
-            Debug.Log($"テコ: [{name}] exModeChange のため試しなし");
+            Debug.Log($"レバー機構: [{name}] exModeChange のため試しなし");
         }
         else
         {
@@ -113,7 +113,7 @@ public class ExMechLeverInfo : ExMechInfo
                 saved.Restore();
                 solveOk = true;
             }
-            var text = $"テコ: [{name}] 可動範囲 {lo:0.#}〜{hi:0.#}° の試し（{note}・{steps} 刻み）：" +
+            var text = $"レバー機構: [{name}] 可動範囲 {lo:0.#}〜{hi:0.#}° の試し（{note}・{steps} 刻み）：" +
                 $"連結点のずれ（カムフォロアとスライダーの、ガイドの向きの動きの差）最大 {maxJ * 1000f:0.00}mm（{atJ:0.#}°）、" +
                 $"溝の中を滑る量 最大 {maxSlide * 1000f:0.0}mm、" +
                 (guideW != Vector3.zero ? $"ガイドから {maxG * 1000f:0.00}mm（{atG:0.#}°）" : "ガイドなし") +
@@ -136,7 +136,7 @@ public class ExMechLeverInfo : ExMechInfo
         var nowAxis = mainAxis.model.transform.TransformDirection(mainDir).normalized;
         var label = ExMechDiag.Label(frames, nowAxis, out var count);
         var toGuide = guideW != Vector3.zero ? $"・スライダーの向きと {Vector3.Angle(nowAxis, guideW):0.0}°" : "";
-        Debug.Log($"テコ: [{name}] 回る軸＝{label}（{count}/{total} 部位・ワールド {nowAxis:F2}{toGuide}）／候補：" +
+        Debug.Log($"レバー機構: [{name}] 回る軸＝{label}（{count}/{total} 部位・ワールド {nowAxis:F2}{toGuide}）／候補：" +
             string.Join("、", ExMechDiag.CandidateLines(frames, nowAxis, 4)));
     }
 
