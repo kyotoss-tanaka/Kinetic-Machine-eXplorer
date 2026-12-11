@@ -400,7 +400,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
 
     /// <summary>
     /// 揺動の形の解き方（診断用。Transform は使わず、初めの点だけで計算する）：
-    /// 全部の部品が軸 n のまわりに回るとして、n に直交する面に写して解く。
+    /// 全部の部品が軸 n のまわりに回るとして、n に直交する面に写して解く。点は root（回転中心の指定があればピボット）の位置。
     /// 主軸（中心 M）が φ 回ると、アーム1の回転中心 P0 は M のまわりに回る。アーム2（中心 C2）の角度 θ は、
     /// リンク1 の点 J1(θ) と P0(φ) の面の中の距離が、初めの面の中の長さ（ロッド長）になる角度（円と円の交点で、前回に近い方）。
     /// アーム1は P0 のまわりに、面の中で P0→J1 の向きに合わせて回る（ψ1）。
@@ -423,7 +423,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
         public LinkSim(ExMechParallelLinkInfo m, Vector3 axis)
         {
             n = axis.normalized;
-            M = m.mainAxis.model.transform.position;
+            M = m.mainAxis.root.position;
             P0 = m.axisInfos[0].root.position;
             C2 = m.axisInfos[1].root.position;
             J1 = m.axisInfos[2].root.position;
