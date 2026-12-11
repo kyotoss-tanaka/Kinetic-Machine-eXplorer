@@ -286,7 +286,7 @@ public class ExMechPistonCrankInfo : ExMechInfo
 
     private static string TrialText(Trial t)
     {
-        var dead = t.NearDead ? $"・死点を通る（{t.minGap * 1000f:0.00}mm・ストローク {t.minGapAt * 1000f:0.#}mm）" : "";
+        var dead = t.NearDead ? $"・死点の近くまで行く（{t.minGap * 1000f:0.00}mm・ストローク {t.minGapAt * 1000f:0.#}mm）" : "";
         return t.pass
             ? $"合格（{t.thLo:0.0}〜{t.thHi:0.0}°・ずれ最大 {t.maxDev * 1000f:0.00}mm{dead}）"
             : $"不合格（{t.reason}{dead}）";
@@ -547,7 +547,7 @@ public class ExMechPistonCrankInfo : ExMechInfo
         }
         Debug.Log($"{Kind}: [{unitName}] 回る軸の試し（ロッドの向き {dir0:F2}／可動範囲：{rangeNote}・刻み {StepStroke * 1000f:0.#}mm・合格はずれ {TipTolerance * 1000f:0.#}mm 以内）\n  " + string.Join("\n  ", lines));
         Debug.Log($"{Kind}: [{unitName}] 回る軸＝{chosenName}（ワールド {chosen:F2}）：可動範囲 {RangeText(chosenTrial, lo, hi)} {(chosenTrial.pass ? "合格" : "不合格")}" +
-            (chosenTrial.NearDead ? $"・死点を通る（{chosenTrial.minGap * 1000f:0.00}mm・ストローク {chosenTrial.minGapAt * 1000f:0.#}mm）" : ""));
+            (chosenTrial.NearDead ? $"・死点の近くまで行く（{chosenTrial.minGap * 1000f:0.00}mm・ストローク {chosenTrial.minGapAt * 1000f:0.#}mm）" : ""));
         foreach (var w in warn)
         {
             Debug.LogWarning($"{Kind}: [{unitName}] {w}");
