@@ -1557,6 +1557,11 @@ namespace Parameters
         public List<ExMechModel> datas { get; set; }
         /// <summary>主軸（動作部モデル）の子モデル（回転中心指定用。旧データはnull）</summary>
         public ExMechModel main { get; set; }
+        /// <summary>
+        /// 揺動機構（type 4）の回る軸。0＝自動（3 つの原点と直動の向きから決める。既定・旧データ）、1＝X、2＝Y、3＝Z。
+        /// 軸は主軸基準（主軸モデルの親の座標）。符号は持たない（回る向きは前回の角度に近い方の解で決まる）
+        /// </summary>
+        public int swingAxis { get; set; }
     }
 
     [Serializable]

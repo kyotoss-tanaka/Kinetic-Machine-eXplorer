@@ -408,7 +408,8 @@ public class ExMechScript : UseTagBaseScript
                 mainAxis = mainAxis,
                 mainDir = moveDir,
                 initAngle = initAngle,
-                exModeChange = unitSetting.actionSetting.exModeChange
+                exModeChange = unitSetting.actionSetting.exModeChange,
+                swingAxis = exMechSetting.swingAxis
             };
             // 直動軸本体 / 揺動アーム / リンク（連結部品）
             var slotNames = new[] { "直動軸本体", "揺動アーム", "リンク" };

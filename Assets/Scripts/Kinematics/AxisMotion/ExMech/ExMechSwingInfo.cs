@@ -26,6 +26,9 @@ public class ExMechSwingInfo : ExMechInfo
     private Vector3 nCrossVPerp; // 軸×v0直交成分
     private Vector3 wCA;         // A→C（固定）
     private float lastTheta;     // 前回のアーム角（枝の連続性用）
+
+    /// <summary>回る軸の設定（ExMechSetting.swingAxis。0＝自動・1＝X・2＝Y・3＝Z。主軸基準）</summary>
+    public int swingAxis;
     /// <summary>
     /// 1 回に解いて進むストローク（m）。毎回、初めの姿勢（ストローク 0・θ=0）から今のストロークまでこの刻みで、前回角に近い組み方を選びながら解く。
     /// 前の計算に左右されないので、処理落ちで大きく動いても・途中でおかしくなっても次の計算で戻る（2026-12-09。
@@ -141,26 +144,70 @@ public class ExMechSwingInfo : ExMechInfo
         var jF = frameInv * j0;
         // 3原点が張る平面の実法線（主軸基準）と直動の向きから純軸を選ぶ（ChooseAxis）
         // （角度は親座標系の純軸なので採寸オフセットに影響されない）
-        var nF = Vector3.Cross(cF - aF, jF - aF);
-        if (nF.magnitude < 1e-9f)
-        {
-            Debug.LogWarning($"揺動機構: 3つの回転中心がほぼ一直線/同一点にあり回転軸を決定できません");
-            return;
-        }
-        nF.Normalize();
+        var unitName = workSpace.transform.parent != null ? workSpace.transform.parent.name : workSpace.name;
         var dirF = (jF - aF).normalized;
-        var axisIndex = ChooseAxis(nF, dirF, out var byDir);
-        var axisF = PureAxis(axisIndex) * (nF[axisIndex] < 0f ? -1f : 1f);
-        var axisName = "XYZ"[axisIndex];
-        var normalSrc = $"主軸基準{axisName}軸（実法線={nF:F2}・直動の向き={dirF:F2}）";
-        // 選んだ軸と実法線が 10° より離れていれば、3 つの原点が同じ面に無い（採り方のずれ）。軸の向きのずれ量をログに出す
-        if (Mathf.Abs(nF[axisIndex]) < Mathf.Cos(10f * Mathf.Deg2Rad))
+        var nF = Vector3.Cross(cF - aF, jF - aF);
+        var hasPlane = nF.magnitude >= 1e-9f;
+        if (hasPlane)
         {
-            var along = new[] { aF[axisIndex], cF[axisIndex], jF[axisIndex] };
-            var spread = (Mathf.Max(along) - Mathf.Min(along)) * 1000f;
-            Debug.LogWarning($"揺動機構: [{workSpace.transform.parent.name}] 3 つの原点が同じ面にありません（回転軸の向きに {spread:F0}mm ずれ）。" +
-                (byDir ? $"軸は直動の向きと直交する {axisName} にしました" : $"軸は面の向きに近い {axisName} にしました") + $"（{normalSrc}）");
+            nF.Normalize();
         }
+
+        // 1. 設定（swingAxis 1〜3）があれば、その純軸を使う（3 点の面の向きは使わない。並行リンクが主軸の設定から軸を取るのと同じ考え方）。
+        //    原点の位置だけでは決められないデータ（アームの原点が回る軸の向きに大きくずれている等）のため。
+        //    設定した軸が直動の向きとほぼ平行（|cos| > OrthoTol）なら、回れないので警告して自動に戻す
+        var axisIndex = -1;
+        string normalSrc = null;
+        if ((swingAxis >= 1) && (swingAxis <= 3))
+        {
+            var set = swingAxis - 1;
+            if (Mathf.Abs(dirF[set]) > OrthoTol)
+            {
+                Debug.LogWarning($"揺動機構: [{unitName}] 設定の回転の向き（{"XYZ"[set]}）が直動の向き {dirF:F2} とほぼ平行なので使えません。自動で決めます" +
+                    "（KMXTool の拡張機構（揺動）で回転の向きを確かめてください）");
+            }
+            else
+            {
+                axisIndex = set;
+                normalSrc = $"回転の向き＝設定（{"XYZ"[set]}）・主軸基準（直動の向き={dirF:F2}" + (hasPlane ? $"・3 点の面の向き={nF:F2}）" : "）");
+            }
+        }
+
+        // 2. 自動（0、または設定が使えない時）：3 つの原点の面の向きと直動の向きから選ぶ（ChooseAxis）
+        if (axisIndex < 0)
+        {
+            if (!hasPlane)
+            {
+                Debug.LogWarning($"揺動機構: [{unitName}] 3つの回転中心がほぼ一直線/同一点にあり回転軸を決定できません" +
+                    "（KMXTool の拡張機構（揺動）で回転の向きを設定してください）");
+                return;
+            }
+            axisIndex = ChooseAxis(nF, dirF, out var byDir, out var tie);
+            var name = "XYZ"[axisIndex];
+            normalSrc = $"主軸基準{name}軸・自動（実法線={nF:F2}・直動の向き={dirF:F2}）";
+            const string AskSetting = "KMXTool の拡張機構（揺動）で回転の向きを設定してください";
+            // 選んだ軸と実法線が 10° より離れていれば、3 つの原点が同じ面に無い（採り方のずれ）。軸の向きのずれ量をログに出す
+            if (Mathf.Abs(nF[axisIndex]) < Mathf.Cos(10f * Mathf.Deg2Rad))
+            {
+                var along = new[] { aF[axisIndex], cF[axisIndex], jF[axisIndex] };
+                var spread = (Mathf.Max(along) - Mathf.Min(along)) * 1000f;
+                Debug.LogWarning($"揺動機構: [{unitName}] 3 つの原点が同じ面にありません（回転軸の向きに {spread:F0}mm ずれ）。" +
+                    (byDir ? $"軸は直動の向きと直交する {name} にしました" : $"軸は面の向きに近い {name} にしました") +
+                    $"。違う時は{AskSetting}（{normalSrc}）");
+            }
+            else if (tie)
+            {
+                // 直動と直交する軸が 2 つあり、面の向きで決めた（面はきれいでも、原点の採り方で入れ替わることがある）
+                Debug.LogWarning($"揺動機構: [{unitName}] 直動の向きと直交する軸が 2 つあり、面の向きで {name} にしました。違う時は{AskSetting}（{normalSrc}）");
+            }
+        }
+        // 軸の ±：自動の時は面の向きの符号（前と同じ）。設定の時は符号を持たない（＋）。回る向きは前回の角度に近い方の解で決まる
+        var sign = (hasPlane && (nF[axisIndex] < 0f)) ? -1f : 1f;
+        if ((swingAxis >= 1) && (swingAxis <= 3) && (axisIndex == swingAxis - 1))
+        {
+            sign = 1f;
+        }
+        var axisF = PureAxis(axisIndex) * sign;
         planeN = frameRot * axisF;
         // θ解析用の分解（投影は使わず、実際の回転円 J(θ)=C+R(θ)v0 で解く）
         v0 = j0 - pntC;
@@ -218,10 +265,15 @@ public class ExMechSwingInfo : ExMechInfo
     ///   A≈(−0.047, 0.375, −0.008)・C≈(0.045, 0.101, −0.013)・J≈(−0.037, 0.084, −0.060)
     ///   nF≈(0.46, 0.17, −0.87) で、面の向きだけで選ぶと Z（横に倒れる）。
     ///   dirF≈(0.03, −0.98, −0.17) → |dot| は X 0.03・Y 0.98・Z 0.17。1 は Z が 0.87＜0.95 で当たらず、2 で X（差 0.14）
+    /// 決めきれない形（2 の同点）の例（同じ 7603 シート上側ストッパーの、主軸基準の別の見え方）：直動の向きが X で、Y・Z とも直交する。
+    ///   面の向き≈(0.02, 0.46, 0.88) で Z になるが、正しいのは Y（アームの原点が回る軸の向きに、面の中の距離の約 2 倍ずれている）。
+    ///   原点の位置だけでは決められないので、設定（ExMechSetting.swingAxis）で軸を決める
     /// </summary>
     /// <param name="byDir">直動の向きで決めたか（2 の場合）</param>
-    public static int ChooseAxis(Vector3 nF, Vector3 dirF, out bool byDir)
+    /// <param name="tie">直動と直交する軸が 2 つあり、面の向きで決めたか（2 の同点）</param>
+    public static int ChooseAxis(Vector3 nF, Vector3 dirF, out bool byDir, out bool tie)
     {
+        tie = false;
         var byNormal = 0;
         for (var i = 1; i < 3; i++)
         {
@@ -246,6 +298,7 @@ public class ExMechSwingInfo : ExMechInfo
             return first;
         }
         byDir = false;
+        tie = true;
         return Mathf.Abs(nF[first]) >= Mathf.Abs(nF[second]) ? first : second;
     }
 
