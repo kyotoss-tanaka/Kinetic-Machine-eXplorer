@@ -429,9 +429,53 @@ public class ExMechScript : UseTagBaseScript
             }
             Debug.Log($"揺動機構: {unitSetting.name} 主軸(ロッド)={(unitSetting.moveObject != null ? unitSetting.moveObject.name : "null")} " +
                 $"拡張機構モード変更={unitSetting.actionSetting.exModeChange}");
+            // 回る軸の試しに使う可動範囲（指令のダミーの localPosition。MotionInternal と同じ書き方）
+            SetSwingRange((ExMechSwingInfo)mechInfo);
             // アームに載る子ユニットはアームへ追従
             parentModel = mechInfo.axisInfos.Count > 1 ? mechInfo.axisInfos[1].model : null;
         }
+    }
+
+    /// <summary>
+    /// 揺動の可動範囲を入れる：動作表の目標・開始位置と、KMXTool の可動範囲（useStroke）を、
+    /// MotionInternal がダミーに書くのと同じ localPosition（軸×(値×向き＋オフセット)/1000）にする。
+    /// 動作表が回転（度）の時は使えないので、可動範囲だけ（無ければ揺動の側で軸長の割合）
+    /// </summary>
+    private void SetSwingRange(ExMechSwingInfo swing)
+    {
+        var s = unitSetting?.actionSetting;
+        if (s == null)
+        {
+            swing.rangeSource = "動作設定なし";
+            return;
+        }
+        var axisVec = MainAxisVector;
+        var notes = new List<string>();
+        var actions = s.actions;
+        if (IsMainRotate)
+        {
+            notes.Add("動作表は回転（度）なので使わない");
+        }
+        else if ((actions != null) && (actions.Count > 0))
+        {
+            foreach (var a in actions)
+            {
+                var d = a.dir == 0 ? 1 : a.dir;
+                swing.rangeLocal.Add(axisVec * ((a.target * d + a.offset) / 1000f));
+                swing.rangeLocal.Add(axisVec * (((a.target - a.stroke) * d + a.offset) / 1000f));
+            }
+            notes.Add($"動作表 {actions.Count} 行");
+        }
+        if (s.useStroke && (s.strokeMax > s.strokeMin))
+        {
+            var first = (actions != null) && (actions.Count > 0) ? actions[0] : null;
+            var d = (first == null) || (first.dir == 0) ? 1 : first.dir;
+            var off = first?.offset ?? 0f;
+            swing.rangeLocal.Add(axisVec * ((s.strokeMin * d + off) / 1000f));
+            swing.rangeLocal.Add(axisVec * ((s.strokeMax * d + off) / 1000f));
+            notes.Add($"KMXTool の可動範囲 {s.strokeMin:0.#}〜{s.strokeMax:0.#}mm");
+        }
+        swing.rangeSource = notes.Count > 0 ? string.Join("・", notes) : "動作表・可動範囲なし";
     }
 
     /// <summary>
