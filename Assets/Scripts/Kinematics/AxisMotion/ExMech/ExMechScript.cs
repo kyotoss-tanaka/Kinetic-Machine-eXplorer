@@ -132,13 +132,13 @@ public class ExMechScript : UseTagBaseScript
             return;
         }
         // 回転中心が指定されたモデルへピボット空間を挿入する（未指定のモデルは従来どおり原点回転）
-        ApplyPivot(mechInfo.mainAxis);
-        ApplyPivot(mechInfo.pntAAxis);
-        ApplyPivot(mechInfo.sliderAxis);
-        ApplyPivot(mechInfo.guideAxis);
+        ApplyPivot(mechInfo.mainAxis, mechInfo.report);
+        ApplyPivot(mechInfo.pntAAxis, mechInfo.report);
+        ApplyPivot(mechInfo.sliderAxis, mechInfo.report);
+        ApplyPivot(mechInfo.guideAxis, mechInfo.report);
         foreach (var axis in mechInfo.axisInfos)
         {
-            ApplyPivot(axis);
+            ApplyPivot(axis, mechInfo.report);
         }
         InitializeMechEx();
     }
@@ -148,7 +148,7 @@ public class ExMechScript : UseTagBaseScript
     /// 回転中心＝指定モデルの原点（KMXの共通規約。原点が関節/軸中心にあるノードを指定する）。
     /// ピボットは親と同じ向き（ローカル回転=単位）で挿入するため、既存のlocalEulerAngles指定の動作コードがそのまま効く。
     /// </summary>
-    private static void ApplyPivot(ExMechAxisInfo axis)
+    private static void ApplyPivot(ExMechAxisInfo axis, ExMechReport report)
     {
         if ((axis == null) || (axis.model == null) || (axis.pivotSource == null) || (axis.pivot != null))
         {
@@ -163,7 +163,7 @@ public class ExMechScript : UseTagBaseScript
         pivotGo.transform.position = center;
         axis.model.transform.SetParent(pivotGo.transform, true);
         axis.pivot = pivotGo;
-        Debug.Log($"拡張機構: {axis.model.name} の回転中心を {axis.pivotSource.name} の原点 {center} に設定");
+        report.Detail($"{axis.model.name} の回転中心を {axis.pivotSource.name} の原点 {center} に設定");
     }
 
     /// <summary>
@@ -429,10 +429,10 @@ public class ExMechScript : UseTagBaseScript
                 SetAxisChildren(axis, data);
                 mechInfo.axisInfos.Add(axis);
                 var slot = i < slotNames.Length ? slotNames[i] : $"予備{i}";
-                Debug.Log($"揺動機構: [{slot}] モデル={(data.gameObject != null ? data.gameObject.name : "なし")} " +
+                mechInfo.report.Detail($"[{slot}] モデル={(data.gameObject != null ? data.gameObject.name : "なし")} " +
                     $"回転中心={(axis.pivotSource != null ? axis.pivotSource.name : "なし")} 子={axis.children.Count}");
             }
-            Debug.Log($"揺動機構: {unitSetting.name} 主軸(ロッド)={(unitSetting.moveObject != null ? unitSetting.moveObject.name : "null")} " +
+            mechInfo.report.Detail($"主軸(ロッド)={(unitSetting.moveObject != null ? unitSetting.moveObject.name : "null")} " +
                 $"拡張機構モード変更={unitSetting.actionSetting.exModeChange}");
             // 回る軸の試しに使う可動範囲（指令のダミーの localPosition。MotionInternal と同じ書き方）
             SetSwingRange((ExMechSwingInfo)mechInfo);
@@ -465,10 +465,10 @@ public class ExMechScript : UseTagBaseScript
                 SetAxisChildren(axis, data);
                 mechInfo.axisInfos.Add(axis);
                 var slot = i < slotNames.Length ? slotNames[i] : $"予備{i}";
-                Debug.Log($"ピストンクランク機構: [{slot}] モデル={(data.gameObject != null ? data.gameObject.name : "なし")} " +
+                mechInfo.report.Detail($"[{slot}] モデル={(data.gameObject != null ? data.gameObject.name : "なし")} " +
                     $"回転中心={(axis.pivotSource != null ? axis.pivotSource.name : "なし")} 子={axis.children.Count}");
             }
-            Debug.Log($"ピストンクランク機構: {unitSetting.name} 主軸(ロッド)={(unitSetting.moveObject != null ? unitSetting.moveObject.name : "null")}");
+            mechInfo.report.Detail($"主軸(ロッド)={(unitSetting.moveObject != null ? unitSetting.moveObject.name : "null")}");
             // 回る軸の試しに使う可動範囲（ロッドの localPosition。MotionInternal と同じ書き方）
             var (axisVec, range, source) = StrokeRangeLocal();
             crank.driveAxisLocal = axisVec;

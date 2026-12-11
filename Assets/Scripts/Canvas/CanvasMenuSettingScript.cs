@@ -19,6 +19,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
     private Toggle usePhysicsToggle;
     private Toggle useHistoryToggle;
     private Toggle useEstimatedStrokeToggle;
+    private Toggle exMechDetailLogToggle;
     private List<float> times = new();
     private List<float> fpss = new();
     private float fpsRefreshTimer;   // FPS表示の更新間引き用
@@ -57,6 +58,8 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         AddEmuClockRow();
         // 推定の可動範囲のチェックを時計の番号の下に足す
         AddEstimatedStrokeToggle();
+        // 拡張機構の詳しいログのチェックを推定の可動範囲の下に足す
+        AddExMechDetailLogToggle();
         // 干渉チェック（Use Collision Detection）・モータの負荷・HMX の書き出しは Analysis のパネル（CanvasMenuAnalysisScript）
 
         base.Awake();
@@ -77,6 +80,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         usePhysicsToggle = GetComponentsInChildren<Toggle>().ToList().Find(d => d.name == "UsePhysicsToggle");
         useHistoryToggle = GetComponentsInChildren<Toggle>().ToList().Find(d => d.name == "UseHistoryToggle");
         useEstimatedStrokeToggle = GetComponentsInChildren<Toggle>().ToList().Find(d => d.name == "UseEstimatedStrokeToggle");
+        exMechDetailLogToggle = GetComponentsInChildren<Toggle>().ToList().Find(d => d.name == "ExMechDetailLogToggle");
 
         // 保存してある値でチェックを始める（Prefab の初期値ではなく前回の値。値そのものは起動時に AppSettings が反映済み）
         useLiensToggle.SetIsOnWithoutNotify(AppSettings.UseLines);
@@ -88,6 +92,10 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         if (useEstimatedStrokeToggle != null)
         {
             useEstimatedStrokeToggle.SetIsOnWithoutNotify(AppSettings.UseEstimatedStroke);
+        }
+        if (exMechDetailLogToggle != null)
+        {
+            exMechDetailLogToggle.SetIsOnWithoutNotify(AppSettings.ExMechDetailLog);
         }
     }
 
@@ -268,6 +276,46 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
     }
 
     /// <summary>
+    /// 拡張機構の詳しいログのチェックを足す（推定の可動範囲のチェックを複製して、その下に置く）。
+    /// ON の時、読み込みでうまく行った拡張機構にも細かい行（設定の読み込み・候補ごとの試し・初期化の値）を付ける。効くのは次の読み込み（F5）から
+    /// </summary>
+    private void AddExMechDetailLogToggle()
+    {
+        var src = GetComponentsInChildren<Toggle>(true).FirstOrDefault(d => d.name == "UseEstimatedStrokeToggle");
+        if (src == null)
+        {
+            return;
+        }
+        var srcRt = (RectTransform)src.transform;
+        var clone = Instantiate(src.gameObject, srcRt.parent);
+        clone.name = "ExMechDetailLogToggle";
+        var rowHeight = srcRt.sizeDelta.y;
+        var rt = (RectTransform)clone.transform;
+        rt.anchoredPosition = new Vector2(srcRt.anchoredPosition.x, srcRt.anchoredPosition.y - rowHeight);
+        clone.GetComponent<Toggle>().onValueChanged.RemoveAllListeners();
+        const string label = "Detailed ExMech Log";
+        var legacy = clone.GetComponentInChildren<UnityEngine.UI.Text>(true);
+        if (legacy != null)
+        {
+            legacy.text = label;
+        }
+        else
+        {
+            var tmp = clone.GetComponentInChildren<TMP_Text>(true);
+            if (tmp != null)
+            {
+                tmp.text = label;
+            }
+        }
+        var contents = srcRt.parent as RectTransform;
+        if (contents != null)
+        {
+            contents.sizeDelta += new Vector2(0f, rowHeight);
+        }
+        ((RectTransform)transform).sizeDelta += new Vector2(0f, rowHeight);
+    }
+
+    /// <summary>
     /// 時計の番号のボタンの文字（Auto は今の番号を括弧で。例「Auto (#1)」「#2」）
     /// </summary>
     private static string EmuClockLabel()
@@ -353,6 +401,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         usePhysicsToggle.onValueChanged.AddListener(usePhysicsToggle_onValueChanged);
         useHistoryToggle?.onValueChanged.AddListener(useHistoryToggle_onValueChanged);
         useEstimatedStrokeToggle?.onValueChanged.AddListener(v => AppSettings.UseEstimatedStroke = v);
+        exMechDetailLogToggle?.onValueChanged.AddListener(v => AppSettings.ExMechDetailLog = v);
     }
 
     /// <summary>
@@ -365,6 +414,7 @@ public class CanvasMenuSettingScript : CanvasMenuBaseScript
         usePhysicsToggle.onValueChanged.RemoveAllListeners();
         useHistoryToggle?.onValueChanged.RemoveAllListeners();
         useEstimatedStrokeToggle?.onValueChanged.RemoveAllListeners();
+        exMechDetailLogToggle?.onValueChanged.RemoveAllListeners();
     }
     #endregion 初期化処理
 

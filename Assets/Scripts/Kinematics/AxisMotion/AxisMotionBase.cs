@@ -650,6 +650,7 @@ public class AxisMotionBase : KinematicsBase
         var loosePlan = ExMechLooseParts.Make(unitSetting, (unitSetting.moveObject != null) ? unitSetting.moveObject.transform : null);
         // 主軸の回転中心指定（主軸タブの種別=回転中心の子モデル）があれば、動作部モデルをピボット空間で包んで差し替える。
         // 主軸はMotionInternalがmoveObjectを直接回すため、moveObject自体をピボットにする必要がある。
+        var mainPivotNote = "";
         var mainPivot = unitSetting.exMechSetting.main?.children?.Find(d => (d.type >= 1) && (d.gameObject != null));
         if (mainPivot != null)
         {
@@ -662,7 +663,7 @@ public class AxisMotionBase : KinematicsBase
             pivotGo.transform.localScale = Vector3.one;
             pivotGo.transform.position = center;
             unitSetting.moveObject.transform.SetParent(pivotGo.transform, true);
-            Debug.Log($"拡張機構: {unitSetting.name} 主軸の回転中心を {mainPivot.gameObject.name} の原点 {center} に設定");
+            mainPivotNote = $"主軸の回転中心を {mainPivot.gameObject.name} の原点 {center} に設定";
             unitSetting.moveObject = pivotGo;
             moveObject = pivotGo;
         }
@@ -674,6 +675,9 @@ public class AxisMotionBase : KinematicsBase
         exObj.transform.localScale = new(1, 1, 1);
         exScript = unitSetting.exMechSetting.datas[0].gameObject.AddComponent<ExMechScript>();
         exScript.SetParameter(unitSetting, unitSetting.exMechSetting);
+        // 読み込みの細かい行は機構の report へ（うまく行けば出さない。ExMechReport）
+        var exReport = exScript.MechInfo?.report;
+        exReport?.Detail(mainPivotNote);
         // 揺動機構は機構側が主軸モデル（ロッド）の位置・姿勢を毎フレーム書き換えるため、
         // 主軸をそのまま動作指令の入力に使えない（自分の出力を読み返すことになる）。
         // 指令だけを受ける空のダミーを作って moveObject をすり替え、機構はそれを読む。
@@ -692,7 +696,7 @@ public class AxisMotionBase : KinematicsBase
             unitSetting.moveObject = command;
             moveObject = command;
             exScript.SetCommandModel(command);
-            Debug.Log($"揺動機構: {unitSetting.name} 動作指令を {command.name} に分離（ロッド={rod.name}）");
+            exReport?.Detail($"動作指令を {command.name} に分離（ロッド={rod.name}）");
         }
         else if (unitSetting.exMechSetting.type == 5)
         {
@@ -745,7 +749,7 @@ public class AxisMotionBase : KinematicsBase
             }
         }
         // 組立の直下で腕に入っていない部品を、触れている腕に付ける
-        ExMechLooseParts.Apply(unitSetting, loosePlan);
+        ExMechLooseParts.Apply(unitSetting, loosePlan, exReport);
     }
 
     /// <summary>

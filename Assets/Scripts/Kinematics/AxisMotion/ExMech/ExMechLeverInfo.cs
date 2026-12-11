@@ -41,9 +41,10 @@ public class ExMechLeverInfo : ExMechInfo
     {
         var name = DiagUnitName;
         var guideW = (guideSpace != null) ? guideSpace.transform.TransformDirection(guideDir).normalized : Vector3.zero;
+        var rangeText = "試しなし（exModeChange）";
         if (exModeChange)
         {
-            Debug.Log($"レバー機構: [{name}] exModeChange のため試しなし");
+            report.Detail("exModeChange のため試しなし");
         }
         else
         {
@@ -113,18 +114,19 @@ public class ExMechLeverInfo : ExMechInfo
                 saved.Restore();
                 solveOk = true;
             }
-            var text = $"レバー機構: [{name}] 可動範囲 {lo:0.#}〜{hi:0.#}° の試し（{note}・{steps} 刻み）：" +
+            rangeText = $"可動範囲 {lo:0.#}〜{hi:0.#}°・連結点のずれ最大 {maxJ * 1000f:0.00}mm";
+            var text = $"可動範囲 {lo:0.#}〜{hi:0.#}° の試し（{note}・{steps} 刻み）：" +
                 $"連結点のずれ（カムフォロアとスライダーの、ガイドの向きの動きの差）最大 {maxJ * 1000f:0.00}mm（{atJ:0.#}°）、" +
                 $"溝の中を滑る量 最大 {maxSlide * 1000f:0.0}mm、" +
                 (guideW != Vector3.zero ? $"ガイドから {maxG * 1000f:0.00}mm（{atG:0.#}°）" : "ガイドなし") +
                 $"、跳び {(jumps.Count == 0 ? "なし" : string.Join("・", jumps.Take(5)) + (jumps.Count > 5 ? $" ほか {jumps.Count - 5}" : ""))}、解けない刻み なし（解く式なし）";
             if ((maxJ > 0.001f) || (maxG > 0.001f) || (jumps.Count > 0))
             {
-                Debug.LogWarning(text);
+                report.Warn(text);
             }
             else
             {
-                Debug.Log(text);
+                report.Detail(text);
             }
         }
 
@@ -136,8 +138,9 @@ public class ExMechLeverInfo : ExMechInfo
         var nowAxis = mainAxis.model.transform.TransformDirection(mainDir).normalized;
         var label = ExMechDiag.Label(frames, nowAxis, out var count);
         var toGuide = guideW != Vector3.zero ? $"・スライダーの向きと {Vector3.Angle(nowAxis, guideW):0.0}°" : "";
-        Debug.Log($"レバー機構: [{name}] 回る軸＝{label}（{count}/{total} 部位・ワールド {nowAxis:F2}{toGuide}）／候補：" +
+        report.Detail($"回る軸＝{label}（{count}/{total} 部位・ワールド {nowAxis:F2}{toGuide}）／候補：" +
             string.Join("、", ExMechDiag.CandidateLines(frames, nowAxis, 4)));
+        report.Finish($"レバー機構 {name}", $"回る軸 {ExMechLog.WorldAxis(nowAxis)}（{label}）、{rangeText}", true);
     }
 
     /// <summary>

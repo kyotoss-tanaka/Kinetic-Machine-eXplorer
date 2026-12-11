@@ -372,6 +372,9 @@ public class ExMechInfo
     /// <summary>diagRangeValues をどこから取ったか（ログ用）</summary>
     public string diagRangeSource = "";
 
+    /// <summary>読み込みのログ（細かい行・知らせ・警告をためて、Initialize の終わりに 1 行にして出す）</summary>
+    public readonly ExMechReport report = new();
+
     /// <summary>診断のログに出すユニットの名前</summary>
     protected string DiagUnitName => (workSpace != null) && (workSpace.transform.parent != null) ? workSpace.transform.parent.name : (workSpace != null ? workSpace.name : "?");
 
@@ -653,5 +656,136 @@ public struct ExMechBranch
         last = result;
         count = Mathf.Min(count + 1, 2);
         return result;
+    }
+}
+
+/// <summary>
+/// 拡張機構の読み込みのログ（2026-12-12 田中さん「ログを人が読める量に」）。
+/// うまく行った機構は 1 行（「揺動機構 シート上側ストッパー：回る軸 ワールド Z（本体 Y・アーム Z・リンク X）、0→74.6° OK」）。
+/// 設定の読み込み・候補ごとの試し・初期化の値などの細かい行は、ふだんは出さない。警告か知らせがある時だけ、その下にまとめて付ける。
+/// 設定（Settings の「Detailed ExMech Log」＝AppSettings.ExMechDetailLog）を入れると、うまく行った時も細かい行を付ける
+/// </summary>
+public sealed class ExMechReport
+{
+    private readonly List<string> details = new();
+    private readonly List<string> notes = new();
+    private readonly List<string> warns = new();
+
+    /// <summary>細かい行（ふだんは出さない）</summary>
+    public void Detail(string line)
+    {
+        if (!string.IsNullOrEmpty(line))
+        {
+            details.Add(line);
+        }
+    }
+
+    private bool noteWithDetail;
+
+    /// <summary>知らせ（あれば 1 行の下に付けて出す。警告にはしない）。withDetail＝細かい行も付ける（同じ順位・軸を幾何から作った、など）</summary>
+    public void Note(string line, bool withDetail = true)
+    {
+        notes.Add(line);
+        noteWithDetail |= withDetail;
+    }
+
+    /// <summary>警告（あれば 1 行を警告にして、知らせと細かい行も付ける）</summary>
+    public void Warn(string line) => warns.Add(line);
+
+    /// <summary>警告があるか</summary>
+    public bool HasWarn => warns.Count > 0;
+
+    /// <summary>
+    /// 1 機構の結果を出す（head＝「揺動機構 シート上側ストッパー」、result＝「回る軸 …、0→74.6°」、ok＝試しに合格したか）。
+    /// 出したら中身は空にする
+    /// </summary>
+    public void Finish(string head, string result, bool ok)
+    {
+        var line = $"{head}：{result} {(ok && (warns.Count == 0) ? "OK" : "NG")}";
+        var withDetail = (warns.Count > 0) || noteWithDetail || ExMechLog.Verbose;
+        var text = line;
+        if (warns.Count > 0)
+        {
+            text += "\n  警告：" + string.Join("\n  警告：", warns);
+        }
+        if (notes.Count > 0)
+        {
+            text += "\n  知らせ：" + string.Join("\n  知らせ：", notes);
+        }
+        if (withDetail && (details.Count > 0))
+        {
+            text += "\n  詳しく：\n    " + string.Join("\n    ", details.SelectMany(d => d.Split('\n')).Select(d => d.TrimStart()));
+        }
+        if (warns.Count > 0)
+        {
+            Debug.LogWarning(text);
+        }
+        else
+        {
+            Debug.Log(text);
+        }
+        details.Clear();
+        notes.Clear();
+        warns.Clear();
+        noteWithDetail = false;
+    }
+
+    /// <summary>途中で止まった時（解けない・欄が足りない）：警告に細かい行を付けて出す</summary>
+    public void Fail(string message)
+    {
+        var text = message;
+        if (warns.Count > 0)
+        {
+            text += "\n  警告：" + string.Join("\n  警告：", warns);
+        }
+        if (notes.Count > 0)
+        {
+            text += "\n  知らせ：" + string.Join("\n  知らせ：", notes);
+        }
+        if (details.Count > 0)
+        {
+            text += "\n  詳しく：\n    " + string.Join("\n    ", details.SelectMany(d => d.Split('\n')).Select(d => d.TrimStart()));
+        }
+        Debug.LogWarning(text);
+        details.Clear();
+        notes.Clear();
+        warns.Clear();
+        noteWithDetail = false;
+    }
+}
+
+/// <summary>拡張機構のログの共通</summary>
+public static class ExMechLog
+{
+    /// <summary>細かい行も出すか（Settings の「Detailed ExMech Log」。既定は切）</summary>
+    public static bool Verbose => AppSettings.ExMechDetailLog;
+
+    /// <summary>細かい行を 1 つだけ出す（機構の report に入れられない所。Verbose の時だけ）</summary>
+    public static void Detail(string line)
+    {
+        if (Verbose)
+        {
+            Debug.Log(line);
+        }
+    }
+
+    /// <summary>軸の名前（ワールドの X/Y/Z に 2° 以内なら「ワールド Z」、ほかは「ワールド (0.12, 0.34, 0.93)」。±は同じ）</summary>
+    public static string WorldAxis(Vector3 v)
+    {
+        var n = v.normalized;
+        var cos = Mathf.Cos(ExMechDiag.SameAngle * Mathf.Deg2Rad);
+        if (Mathf.Abs(n.x) >= cos)
+        {
+            return "ワールド X";
+        }
+        if (Mathf.Abs(n.y) >= cos)
+        {
+            return "ワールド Y";
+        }
+        if (Mathf.Abs(n.z) >= cos)
+        {
+            return "ワールド Z";
+        }
+        return $"ワールド {n:F2}";
     }
 }

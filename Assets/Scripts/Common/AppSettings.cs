@@ -64,6 +64,33 @@ public static class AppSettings
     private static bool useEstimatedStroke;
     private static bool estimatedStrokeLoaded;
 
+    private const string KeyExMechDetailLog = "kmx.setting.exMechDetailLog";
+
+    /// <summary>
+    /// 拡張機構の詳しいログ（読み込みの時、うまく行った機構にも、設定の読み込み・候補ごとの試し・初期化の値などの細かい行を付ける）。
+    /// 既定は OFF（うまく行った機構は 1 行だけ。警告・知らせがある時は OFF でも細かい行を付ける）。効くのは次の読み込みから
+    /// </summary>
+    public static bool ExMechDetailLog
+    {
+        get
+        {
+            if (!exMechDetailLogLoaded)
+            {
+                exMechDetailLog = Get(KeyExMechDetailLog, false);
+                exMechDetailLogLoaded = true;
+            }
+            return exMechDetailLog;
+        }
+        set
+        {
+            exMechDetailLog = value;
+            exMechDetailLogLoaded = true;
+            Set(KeyExMechDetailLog, value);
+        }
+    }
+    private static bool exMechDetailLog;
+    private static bool exMechDetailLogLoaded;
+
     /// <summary>
     /// 輪郭線の表示（既定は Prefab と同じ ON）
     /// </summary>

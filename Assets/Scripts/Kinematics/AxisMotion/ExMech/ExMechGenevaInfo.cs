@@ -97,7 +97,7 @@ public class ExMechGenevaInfo : ExMechInfo
             saved.Restore();
             solveOk = true;
         }
-        Debug.Log($"ゼネバ: [{name}] 駆動 1 回転（1° ずつ 360 刻み）の試し：送りの角度 {total:0.0}°（溝の数はデータに無いので 360°÷溝の数 とは比べられない）、" +
+        report.Detail($"駆動 1 回転（1° ずつ 360 刻み）の試し：送りの角度 {total:0.0}°（溝の数はデータに無いので 360°÷溝の数 とは比べられない）、" +
             $"1° あたりの送り最大 {maxStep:0.0}°、止まっている刻み {still}/360（0 なら止まらずに回り続ける作り）、ピンが溝の中にあるか：溝の形のデータが無いので測れない");
 
         // 回る軸
@@ -112,8 +112,17 @@ public class ExMechGenevaInfo : ExMechInfo
         var lDriven = ExMechDiag.Label(frames, driven, out var cDriven);
         var ang = Vector3.Angle(drive, driven);
         ang = Mathf.Min(ang, 180f - ang);
-        Debug.Log($"ゼネバ: [{name}] 駆動の軸＝{lDrive}（{cDrive}/{parts} 部位・ワールド {drive:F2}）、送られる側の軸＝{lDriven}（{cDriven}/{parts} 部位・ワールド {driven:F2}）、" +
+        report.Detail($"駆動の軸＝{lDrive}（{cDrive}/{parts} 部位・ワールド {drive:F2}）、送られる側の軸＝{lDriven}（{cDriven}/{parts} 部位・ワールド {driven:F2}）、" +
             $"2 つの軸の角度 {ang:0.0}°（{(ang <= ExMechDiag.SameAngle ? "同じ向き" : "同じ向きでない")}）");
+        if (ang > ExMechDiag.SameAngle)
+        {
+            report.Warn($"駆動の軸と送られる側の軸が {ang:0.0}° ずれています（同じ向きのはず）");
+        }
+        if (Mathf.Abs(total) < 1f)
+        {
+            report.Warn("駆動を 1 回転しても送られる側が回りません");
+        }
+        report.Finish($"ゼネバ {name}", $"駆動の軸 {ExMechLog.WorldAxis(drive)}（{lDrive}）、1 回転の送り {total:0.0}°", true);
     }
 
     /// <summary>

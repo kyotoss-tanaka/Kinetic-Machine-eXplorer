@@ -232,7 +232,7 @@ public static class ExMechLooseParts
     }
 
     /// <summary>計画どおり付ける（ワールドの位置・向きは変えない）</summary>
-    public static void Apply(UnitSetting us, Plan plan)
+    public static void Apply(UnitSetting us, Plan plan, ExMechReport report = null)
     {
         if ((plan == null) || ((plan.Attach.Count == 0) && (plan.Undecided.Count == 0)))
         {
@@ -245,7 +245,7 @@ public static class ExMechLooseParts
                 part.SetParent(link, true);
             }
         }
-        var msg = $"拡張機構: {us.name} 組立の直下で腕に入っていない部品 {plan.Attach.Count} 個を、付いている腕に付けました";
+        var msg = $"組立の直下で腕に入っていない部品 {plan.Attach.Count} 個を、付いている腕に付けました";
         if (plan.Attach.Count > 0)
         {
             msg += "：" + string.Join("、", plan.Attach.Select(a => $"{a.part.name}→{a.link.name}（{(plan.Detail.TryGetValue(a.part, out var d) ? d : "")}）"));
@@ -254,7 +254,15 @@ public static class ExMechLooseParts
         {
             msg += $"。付けなかった {plan.Undecided.Count} 個：" + string.Join("、", plan.Undecided);
         }
-        Debug.Log(msg);
+        // 読み込みの細かい行（うまく行けば出さない。ExMechReport）
+        if (report != null)
+        {
+            report.Detail(msg);
+        }
+        else
+        {
+            ExMechLog.Detail($"拡張機構: {us.name} {msg}");
+        }
     }
 
     /// <summary>この下のメッシュの箱（部品の座標）。腕の側は Touch だけ広げる</summary>

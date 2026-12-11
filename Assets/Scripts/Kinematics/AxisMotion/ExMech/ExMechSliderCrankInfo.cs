@@ -328,18 +328,19 @@ public class SliderCrankInfo : ExMechInfo
             saved.Restore();
             solveOk = true;
         }
-        var text = $"スライダークランク: [{name}] 可動範囲 {Show(lo):0.#}〜{Show(hi):0.#}{unit} の試し（{note}・{steps} 刻み）：" +
+        var rangeText = $"可動範囲 {Show(lo):0.#}〜{Show(hi):0.#}{unit}・ずれ最大 {Mathf.Max(maxA, maxB) * 1000f:0.00}mm";
+        var text = $"可動範囲 {Show(lo):0.#}〜{Show(hi):0.#}{unit} の試し（{note}・{steps} 刻み）：" +
             $"クランク側のずれ最大 {maxA * 1000f:0.00}mm（{Show(atA):0.#}{unit}）、スライダー側 {maxB * 1000f:0.00}mm（{Show(atB):0.#}{unit}）、" +
             (guideW != Vector3.zero ? $"ガイドから {maxG * 1000f:0.00}mm（{Show(atG):0.#}{unit}）" : "ガイドなし") +
             $"、跳び {(jumps.Count == 0 ? "なし" : string.Join("・", jumps.Take(5)) + (jumps.Count > 5 ? $" ほか {jumps.Count - 5}" : ""))}" +
             $"、解けない刻み {(unsolved.Count == 0 ? "なし" : $"{unsolved.Count}（{unsolved.Min():0.#}〜{unsolved.Max():0.#}{unit}）")}";
         if ((maxA > 0.001f) || (maxB > 0.001f) || (maxG > 0.001f) || (jumps.Count > 0) || (unsolved.Count > 0))
         {
-            Debug.LogWarning(text);
+            report.Warn(text);
         }
         else
         {
-            Debug.Log(text);
+            report.Detail(text);
         }
 
         // 回る軸
@@ -350,8 +351,9 @@ public class SliderCrankInfo : ExMechInfo
         var nowAxis = mainAxis.model.transform.TransformDirection(mainDir).normalized;
         var label = ExMechDiag.Label(frames, nowAxis, out var count);
         var toGuide = guideW != Vector3.zero ? $"・スライダーの向きと {Vector3.Angle(nowAxis, guideW):0.0}°" : "";
-        Debug.Log($"スライダークランク: [{name}] 回る軸＝{label}（{count}/{total} 部位・ワールド {nowAxis:F2}{toGuide}）／候補：" +
+        report.Detail($"回る軸＝{label}（{count}/{total} 部位・ワールド {nowAxis:F2}{toGuide}）／候補：" +
             string.Join("、", ExMechDiag.CandidateLines(frames, nowAxis, 4)));
+        report.Finish($"スライダークランク {name}", $"回る軸 {ExMechLog.WorldAxis(nowAxis)}（{label}）、{rangeText}", true);
     }
 
     /// <summary>

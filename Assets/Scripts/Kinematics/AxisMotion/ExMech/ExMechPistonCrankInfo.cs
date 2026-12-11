@@ -366,41 +366,41 @@ public class ExMechPistonCrankInfo : ExMechInfo
     {
         if (axisInfos.Count < 3)
         {
-            Debug.LogWarning($"{Kind}: コンロッド/クランク/連結ピンの 3 スロットが必要です");
+            report.Fail($"{Kind}: [{DiagUnitName}] コンロッド/クランク/連結ピンの 3 スロットが必要です");
             return;
         }
         if (commandModel == null)
         {
-            Debug.LogWarning($"{Kind}: 指令のモデル（ロッド）が未設定です");
+            report.Fail($"{Kind}: [{DiagUnitName}] 指令のモデル（ロッド）が未設定です");
             return;
         }
         initExPos = commandModel.transform.localPosition;
         var unitName = DiagUnitName;
         if (!TryGetSlotPoint(axisInfos[0], out var j0, out hasRodModel) || !hasRodModel)
         {
-            Debug.LogWarning($"{Kind}: [{unitName}] コンロッドのモデルが必要です");
+            report.Fail($"{Kind}: [{unitName}] コンロッドのモデルが必要です");
             return;
         }
         if (!TryGetSlotPoint(axisInfos[1], out var c, out hasCrankModel) || !hasCrankModel)
         {
-            Debug.LogWarning($"{Kind}: [{unitName}] クランクのモデルが必要です");
+            report.Fail($"{Kind}: [{unitName}] クランクのモデルが必要です");
             return;
         }
         if (!TryGetSlotPoint(axisInfos[2], out var k0, out hasPinModel))
         {
-            Debug.LogWarning($"{Kind}: [{unitName}] 連結ピンのモデル、または子グリッドの回転中心指定が必要です");
+            report.Fail($"{Kind}: [{unitName}] 連結ピンのモデル、または子グリッドの回転中心指定が必要です");
             return;
         }
         if (!hasPinModel)
         {
-            Debug.Log($"{Kind}: [{unitName}] 連結ピンは位置を見るだけ（モデルは動かさない）");
+            report.Detail($"連結ピンは位置を見るだけ（モデルは動かさない）");
         }
         lenJC = (c - j0).magnitude;
         var cmdParent = commandModel.transform.parent;
         var dWorld = cmdParent != null ? cmdParent.TransformDirection(driveAxisLocal) : driveAxisLocal;
         if (dWorld.sqrMagnitude < 1e-12f)
         {
-            Debug.LogWarning($"{Kind}: [{unitName}] ロッドの動作の軸が取れません");
+            report.Fail($"{Kind}: [{unitName}] ロッドの動作の軸が取れません");
             return;
         }
         var dir0 = dWorld.normalized;
@@ -429,7 +429,7 @@ public class ExMechPistonCrankInfo : ExMechInfo
         // 回る軸は手で決めない（2026-12-12 田中さん）。古いデータの swingAxis は読まない
         if ((swingAxis >= 1) && (swingAxis <= 3))
         {
-            Debug.Log($"{Kind}: [{unitName}] 回る軸の設定（{"XYZ"[swingAxis - 1]}）は使わず、自動で決めます");
+            report.Note($"回る軸の設定（{"XYZ"[swingAxis - 1]}）は使わず、自動で決めます", false);
         }
 
         const string AskCheck = "クランクの回転中心・連結ピン・コンロッドの原点の位置を確認してください";
@@ -584,7 +584,7 @@ public class ExMechPistonCrankInfo : ExMechInfo
         {
             if (best == null)
             {
-                Debug.LogWarning($"{Kind}: [{unitName}] 回る軸を決められません。{AskCheck}");
+                report.Fail($"{Kind}: [{unitName}] 回る軸を決められません。{AskCheck}");
                 return;
             }
             pick = best;
@@ -598,22 +598,20 @@ public class ExMechPistonCrankInfo : ExMechInfo
         {
             notes.Add($"回る軸（{pick.Label}）と、ローカルの軸が揃っていない部位があります");
         }
-        Debug.Log($"{Kind}: [{unitName}] 回る軸の試し（ロッドの向き {dir0:F2}／可動範囲：{rangeNote}・刻み {StepStroke * 1000f:0.#}mm・合格はずれ {TipTolerance * 1000f:0.#}mm 以内）\n  " + string.Join("\n  ", lines));
-        Debug.Log($"{Kind}: [{unitName}] 回る軸＝{chosenName}（ワールド {chosen:F2}）：可動範囲 {RangeText(chosenTrial, lo, hi)} {(chosenTrial.pass ? "合格" : "不合格")}" +
-            (chosenTrial.NearDead ? $"・死点の近くまで行く（{chosenTrial.minGap * 1000f:0.00}mm・ストローク {chosenTrial.minGapAt * 1000f:0.#}mm）" : ""));
+        report.Detail($"回る軸の試し（ロッドの向き {dir0:F2}／可動範囲：{rangeNote}・刻み {StepStroke * 1000f:0.#}mm・合格はずれ {TipTolerance * 1000f:0.#}mm 以内）\n  " + string.Join("\n  ", lines));
         foreach (var note in notes)
         {
-            Debug.Log($"{Kind}: [{unitName}] {note}");
+            report.Note(note);
         }
         foreach (var w in warn)
         {
-            Debug.LogWarning($"{Kind}: [{unitName}] {w}");
+            report.Warn(w);
         }
 
         var geom = new Geom(j0, c, k0, chosen, dir0);
         if (!geom.Valid)
         {
-            Debug.LogWarning($"{Kind}: [{unitName}] 連結ピンがクランクの回転軸の上にあり解けません（クランク・連結ピンの回転中心の指定を確認してください）");
+            report.Fail($"{Kind}: [{unitName}] 連結ピンがクランクの回転軸の上にあり解けません（クランク・連結ピンの回転中心の指定を確認してください）");
             return;
         }
 
@@ -629,8 +627,25 @@ public class ExMechPistonCrankInfo : ExMechInfo
         rotCrankRel = frameRotInv * axisInfos[1].root.rotation;
         rotPinRel = hasPinModel ? frameRotInv * axisInfos[2].root.rotation : Quaternion.identity;
         solverReady = true;
-        Debug.Log($"{Kind}: [{unitName}] 初期化 回る軸＝{chosenName}（ワールド {geom.n:F3}） ロッドの向き={geom.dir0:F3} コンロッドの面の中の長さ={geom.L * 1000f:F1}mm クランク半径={geom.CrankRadius * 1000f:F1}mm J={j0} C={c} K={k0}");
+        report.Detail($"初期化 回る軸＝{chosenName}（ワールド {geom.n:F3}） ロッドの向き={geom.dir0:F3} コンロッドの面の中の長さ={geom.L * 1000f:F1}mm クランク半径={geom.CrankRadius * 1000f:F1}mm J={j0} C={c} K={k0}");
+        // J（ロッド側のピンの中心）の確かめ：コンロッドの面の中の長さ（J→K）が短すぎる時は、J がピンの中心でない
+        // （コンロッドの回転中心が無く、モデルの原点を使っている時など。7603 下流ジョーゴで 6mm になっていた）
+        if ((geom.L < MinRodLength) || (geom.L < geom.CrankRadius * MinRodToCrank))
+        {
+            var rodPivot = axisInfos[0].pivotSource;
+            report.Warn($"コンロッドの面の中の長さが {geom.L * 1000f:0.0}mm（クランク半径 {geom.CrankRadius * 1000f:0.0}mm）で、J がロッド側のピンの中心になっていません" +
+                $"（今の J＝{(rodPivot != null ? $"回転中心 {rodPivot.name} の原点" : "コンロッドのモデルの原点")}）。コンロッドのロッド側のピン（回転中心）を選んでください");
+        }
+        report.Finish($"{Kind} {unitName}",
+            $"回る軸 {ExMechLog.WorldAxis(geom.n)}（{pick.Label}）、{RangeText(chosenTrial, lo, hi)}、コンロッド {geom.L * 1000f:0.0}mm・クランク半径 {geom.CrankRadius * 1000f:0.0}mm",
+            chosenTrial.pass);
     }
+
+    /// <summary>コンロッドの面の中の長さ（J→K）の下限（m）。これより短い時は J がピンの中心でないとみなして警告</summary>
+    public const float MinRodLength = 0.001f;
+
+    /// <summary>コンロッドの面の中の長さの下限（クランク半径に対する割合）</summary>
+    public const float MinRodToCrank = 1f / 3f;
 
     /// <summary>
     /// 位置更新処理

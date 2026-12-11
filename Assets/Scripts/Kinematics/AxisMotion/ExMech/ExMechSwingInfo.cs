@@ -389,12 +389,12 @@ public class ExMechSwingInfo : ExMechInfo
     {
         if (axisInfos.Count < 3)
         {
-            Debug.LogWarning($"揺動機構: 直動軸本体/揺動アーム/リンクの3スロットが必要です");
+            report.Fail($"揺動機構: [{DiagUnitName}] 直動軸本体/揺動アーム/リンクの3スロットが必要です");
             return;
         }
         if (commandModel == null)
         {
-            Debug.LogWarning($"揺動機構: 指令モデル（ダミー）が未設定です（直動指令が機構に届きません）");
+            report.Fail($"揺動機構: [{DiagUnitName}] 指令モデル（ダミー）が未設定です（直動指令が機構に届きません）");
             return;
         }
         // 駆動値（ローカル位置）の基準。
@@ -406,28 +406,28 @@ public class ExMechSwingInfo : ExMechInfo
         // 位置参照のみのスロットは、他ユニット・他機構が管理しているモデルの回転中心だけを借り、モデルは一切動かさない
         if (!TryGetSlotPoint(axisInfos[0], out var pntA, out hasBodyModel))
         {
-            Debug.LogWarning($"揺動機構: 直動軸本体のモデル、または子グリッドの回転中心指定が必要です");
+            report.Fail($"揺動機構: [{DiagUnitName}] 直動軸本体のモデル、または子グリッドの回転中心指定が必要です");
             return;
         }
         if (!TryGetSlotPoint(axisInfos[1], out var pntC, out hasArmModel))
         {
-            Debug.LogWarning($"揺動機構: 揺動アームのモデル、または子グリッドの回転中心指定が必要です");
+            report.Fail($"揺動機構: [{DiagUnitName}] 揺動アームのモデル、または子グリッドの回転中心指定が必要です");
             return;
         }
         if (!TryGetSlotPoint(axisInfos[2], out var j0, out hasLinkModel))
         {
-            Debug.LogWarning($"揺動機構: リンクのモデル、または子グリッドの回転中心指定が必要です");
+            report.Fail($"揺動機構: [{DiagUnitName}] リンクのモデル、または子グリッドの回転中心指定が必要です");
             return;
         }
         if (!hasBodyModel || !hasArmModel || !hasLinkModel)
         {
-            Debug.Log($"揺動機構: 位置参照のみのスロット → 本体={!hasBodyModel} アーム={!hasArmModel} リンク={!hasLinkModel}（該当スロットのモデルは動かさない）");
+            report.Detail($"位置参照のみのスロット → 本体={!hasBodyModel} アーム={!hasArmModel} リンク={!hasLinkModel}（該当スロットのモデルは動かさない）");
         }
         var unitName = workSpace.transform.parent != null ? workSpace.transform.parent.name : workSpace.name;
         len0 = (j0 - pntA).magnitude;
         if (len0 < 1e-6f)
         {
-            Debug.LogWarning($"揺動機構: [{unitName}] 直動軸本体の回転中心と連結点が同じ所にあり、解けません");
+            report.Fail($"揺動機構: [{unitName}] 直動軸本体の回転中心と連結点が同じ所にあり、解けません");
             return;
         }
         // 直動の向き d＝ロッドが本当に動く向き：指令のダミーの動作の軸を、ダミーの親でワールドに直した物。
@@ -436,7 +436,7 @@ public class ExMechSwingInfo : ExMechInfo
         var dWorld = cmdParent != null ? cmdParent.TransformDirection(driveAxisLocal) : driveAxisLocal;
         if (dWorld.sqrMagnitude < 1e-12f)
         {
-            Debug.LogWarning($"揺動機構: [{unitName}] 指令のダミーの動作の軸が取れません");
+            report.Fail($"揺動機構: [{unitName}] 指令のダミーの動作の軸が取れません");
             return;
         }
         var dir0 = dWorld.normalized;
@@ -475,7 +475,7 @@ public class ExMechSwingInfo : ExMechInfo
         // 回る軸は手で決めない（2026-12-12 田中さん）。古いデータの swingAxis は読まない
         if ((swingAxis >= 1) && (swingAxis <= 3))
         {
-            Debug.Log($"揺動機構: [{unitName}] 回る軸の設定（{"XYZ"[swingAxis - 1]}）は使わず、自動で決めます");
+            report.Note($"回る軸の設定（{"XYZ"[swingAxis - 1]}）は使わず、自動で決めます", false);
         }
 
         const string AskCheck = "揺動アーム・リンク・直動軸本体の原点と回転中心の位置を確認してください";
@@ -633,7 +633,7 @@ public class ExMechSwingInfo : ExMechInfo
         {
             if (best == null)
             {
-                Debug.LogWarning($"揺動機構: [{unitName}] 回る軸を決められません。{AskCheck}");
+                report.Fail($"揺動機構: [{unitName}] 回る軸を決められません。{AskCheck}");
                 return;
             }
             // 直交の候補が 1 つも合格しない：直交しない候補も入れて、ずれが一番小さい軸
@@ -647,21 +647,20 @@ public class ExMechSwingInfo : ExMechInfo
         {
             notes.Add($"回る軸（{pick.Label}）と、ローカルの軸が揃っていない部位があります");
         }
-        Debug.Log($"揺動機構: [{unitName}] 回る軸の試し（ロッドの向き {dir0:F2}・A→J と {ajAngle:0.0}°／可動範囲：{rangeNote}・刻み {StepStroke * 1000f:0.#}mm・合格はずれ {TipTolerance * 1000f:0.#}mm 以内）\n  " + string.Join("\n  ", lines));
-        Debug.Log($"揺動機構: [{unitName}] 回る軸＝{chosenName}（ワールド {chosen:F2}）：可動範囲 {RangeText(chosenTrial, lo, hi)} {(chosenTrial.pass ? "合格" : "不合格")}");
+        report.Detail($"回る軸の試し（ロッドの向き {dir0:F2}・A→J と {ajAngle:0.0}°／可動範囲：{rangeNote}・刻み {StepStroke * 1000f:0.#}mm・合格はずれ {TipTolerance * 1000f:0.#}mm 以内）\n  " + string.Join("\n  ", lines));
         foreach (var note in notes)
         {
-            Debug.Log($"揺動機構: [{unitName}] {note}");
+            report.Note(note);
         }
         foreach (var w in warn)
         {
-            Debug.LogWarning($"揺動機構: [{unitName}] {w}");
+            report.Warn(w);
         }
 
         var geom = new Geom(pntA, pntC, j0, chosen, dir0);
         if (!geom.Valid)
         {
-            Debug.LogWarning($"揺動機構: [{unitName}] 連結点がアーム回転軸上にあり解けません（リンク/アーム回転中心の指定を確認してください）");
+            report.Fail($"揺動機構: [{unitName}] 連結点がアーム回転軸上にあり解けません（リンク/アーム回転中心の指定を確認してください）");
             return;
         }
 
@@ -681,7 +680,8 @@ public class ExMechSwingInfo : ExMechInfo
         rotRodRel = frameRotInv * mainAxis.model.transform.rotation;
 
         solverReady = true;
-        Debug.Log($"揺動機構: [{unitName}] 初期化 基準＝{chosenName}（ワールド {geom.n:F3}） ロッドの向き={geom.dir0:F3} 面の中の軸長={geom.u0.magnitude * 1000f:F1}mm アーム半径={geom.ArmRadius * 1000f:F1}mm 本体中心={pntA} アーム中心={pntC}");
+        report.Detail($"初期化 基準＝{chosenName}（ワールド {geom.n:F3}） ロッドの向き={geom.dir0:F3} 面の中の軸長={geom.u0.magnitude * 1000f:F1}mm アーム半径={geom.ArmRadius * 1000f:F1}mm 本体中心={pntA} アーム中心={pntC}");
+        report.Finish($"揺動機構 {unitName}", $"回る軸 {ExMechLog.WorldAxis(geom.n)}（{pick.Label}）、{RangeText(chosenTrial, lo, hi)}", chosenTrial.pass);
     }
 
     /// <summary>試しの結果の 1 行</summary>
