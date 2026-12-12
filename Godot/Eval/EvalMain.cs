@@ -71,7 +71,11 @@ namespace Kmx.Eval
             public double AppendMs;
             public double GenerateMs;
             public string Error;
+            public string Look;          // 色の付け方: kmxtool（CadLook）／gltf（GLB の材質のまま）
+            public int GltfMaterials;    // GLB に入っていた材質の数
         }
+
+        readonly List<Dictionary<string, object>> _probes = new();
 
         struct MemSnap
         {
@@ -236,10 +240,17 @@ namespace Kmx.Eval
                     continue;
                 }
 
-                // KMXTool の GLB の色（asset.extras.colors と部品の extras.c）を付ける。時間は「場面を作る」に入れる
-                sw.Restart();
-                CadLook.Apply(node, state);
-                fl.GenerateMs += sw.Elapsed.TotalMilliseconds;
+                // 色の付け方は GLB で分ける。KMXTool の GLB（asset.extras に colors か hmx がある）は KMXTool と同じ色を付ける（時間は「場面を作る」に入れる）。
+                // それ以外（本番の細かい GLB）は GLB の材質をそのまま使い、まとめ直さない（材質の数を Unity と同じにして比べるため）
+                fl.GltfMaterials = state.GetMaterials().Count;
+                if (CadLook.IsKmxToolGlb(state))
+                {
+                    fl.Look = "kmxtool";
+                    sw.Restart();
+                    CadLook.Apply(node, state);
+                    fl.GenerateMs += sw.Elapsed.TotalMilliseconds;
+                }
+                else fl.Look = "gltf";
                 _modelRoot.AddChild(node);
             }
 
@@ -252,6 +263,7 @@ namespace Kmx.Eval
 
             _memAfterLoad = MemSnap.Take();
             CountScene();
+            Probe();
 
             if (_loads.All(l => l.Error != null))
             {
@@ -302,6 +314,37 @@ namespace Kmx.Eval
             _uniqueMeshes = meshes.Count;
             _materials = mats.Count;
         }
+
+        // --probe で名前を渡した部品の、ワールドの位置・向きを測る（GLB を作った側が書き添える値と比べるため）。
+        // 座標は Godot＝glTF（右手系・Y 上・m）のまま。Unity の値と比べる時は、GLB を作った時の反転（Z か X）を戻して比べる
+        void Probe()
+        {
+            foreach (var name in _s.Probes)
+            {
+                // 名前だけ、または "親/子" のように経路の終わりで指す（同じ名前の部品が多いため）
+                var hits = Walk(_modelRoot).OfType<Node3D>()
+                    .Where(n => name.Contains('/')
+                        ? ("/" + _modelRoot.GetPathTo(n)).EndsWith("/" + name.TrimStart('/'), StringComparison.Ordinal)
+                        : n.Name == name)
+                    .ToList();
+                var d = new Dictionary<string, object> { ["name"] = name, ["found"] = hits.Count };
+                if (hits.Count > 0)
+                {
+                    var g = hits[0].GlobalTransform;
+                    var e = g.Basis.GetEuler() * (180f / Mathf.Pi);
+                    var sc = g.Basis.Scale;
+                    d["path"] = _modelRoot.GetPathTo(hits[0]).ToString();
+                    d["position"] = new[] { R6(g.Origin.X), R6(g.Origin.Y), R6(g.Origin.Z) };
+                    d["euler_deg"] = new[] { R6(e.X), R6(e.Y), R6(e.Z) };
+                    d["scale"] = new[] { R6(sc.X), R6(sc.Y), R6(sc.Z) };
+                }
+                _probes.Add(d);
+                GD.Print($"[KMX 評価] 部品の位置 {name}: " + (hits.Count == 0 ? "見つからない" :
+                    $"位置 {hits[0].GlobalPosition}  向き(度) {hits[0].GlobalRotationDegrees}  同じ名前 {hits.Count} 個"));
+            }
+        }
+
+        static double R6(float v) => Math.Round(v, 6);
 
         static long SurfaceTriangles(Mesh mesh, int surface)
         {
@@ -470,7 +513,13 @@ namespace Kmx.Eval
             {
                 sb.AppendLine($"読み込み時間（最初に描けるまで）: {_firstFrameMs / 1000.0:0.000} 秒" +
                               $"   （読む {_loads.Sum(l => l.AppendMs) / 1000.0:0.000} 秒・場面を作る {_loads.Sum(l => l.GenerateMs) / 1000.0:0.000} 秒）");
-                sb.AppendLine($"部品の表示: {_meshInstances:N0}   メッシュ: {_uniqueMeshes:N0}   面の組: {_surfaces:N0}   材質: {_materials:N0}");
+                sb.AppendLine($"部品の表示: {_meshInstances:N0}   メッシュ: {_uniqueMeshes:N0}   面の組: {_surfaces:N0}   材質: {_materials:N0}" +
+                              $"（GLB の中 {_loads.Sum(l => l.GltfMaterials):N0}）   色の付け方: {LookSummary()}");
+                foreach (var p in _probes)
+                    sb.AppendLine($"部品の位置 {p["name"]}: " + (p.TryGetValue("position", out var pos)
+                        ? $"({string.Join(", ", ((double[])pos).Select(v => v.ToString("0.0000")))}) m" +
+                          $"  向き ({string.Join(", ", ((double[])p["euler_deg"]).Select(v => v.ToString("0.00")))})°"
+                        : "見つからない"));
                 sb.AppendLine($"三角形（場面の全部）: {_sceneTriangles:N0}");
 
                 var now = MemSnap.Take();
@@ -499,6 +548,13 @@ namespace Kmx.Eval
             if (_lastError != "") sb.AppendLine(_lastError);
             sb.Append("左ドラッグ＝回す  ホイール＝寄る  Space＝自動で回す 入/切  R＝測り直す  F＝全体");
             _hud.Text = sb.ToString().Replace("\r\n", "\n");
+        }
+
+        // kmxtool（全部 KMXTool の GLB）・gltf（全部 GLB の材質のまま）・mixed（混ざっている）
+        string LookSummary()
+        {
+            var looks = _loads.Where(l => l.Look != null).Select(l => l.Look).Distinct().ToList();
+            return looks.Count == 0 ? "-" : looks.Count == 1 ? looks[0] : "mixed";
         }
 
         static string Mb(long bytes) => $"{bytes / 1048576.0:N0} MB";
@@ -548,6 +604,8 @@ namespace Kmx.Eval
                     ["append_ms"] = Math.Round(l.AppendMs, 1),
                     ["generate_ms"] = Math.Round(l.GenerateMs, 1),
                     ["error"] = l.Error,
+                    ["look"] = l.Look,
+                    ["gltf_materials"] = l.GltfMaterials,
                 }).ToList(),
                 ["load_first_frame_ms"] = Math.Round(_firstFrameMs, 1),
                 ["load_append_ms"] = Math.Round(_loads.Sum(l => l.AppendMs), 1),
@@ -555,7 +613,10 @@ namespace Kmx.Eval
                 ["mesh_instances"] = _meshInstances,
                 ["unique_meshes"] = _uniqueMeshes,
                 ["surfaces"] = _surfaces,
+                ["look"] = LookSummary(),
                 ["materials"] = _materials,
+                ["gltf_materials"] = _loads.Sum(l => l.GltfMaterials),
+                ["probes"] = _probes,
                 ["scene_triangles"] = _sceneTriangles,
                 ["mem_before"] = MemDict(_memBefore),
                 ["mem_after_load"] = MemDict(_memAfterLoad),

@@ -69,6 +69,17 @@ void fragment() {
             }
         }
 
+        /// <summary>KMXTool（HMX）の GLB か。asset.extras に colors か hmx がある物。</summary>
+        public static bool IsKmxToolGlb(GltfState state)
+        {
+            var json = state.Json;
+            if (json == null || !json.ContainsKey("asset")) return false;
+            var asset = json["asset"].AsGodotDictionary();
+            if (!asset.ContainsKey("extras")) return false;
+            var extras = asset["extras"].AsGodotDictionary();
+            return extras.ContainsKey("colors") || extras.ContainsKey("hmx");
+        }
+
         static List<string> ReadColors(GltfState state)
         {
             var list = new List<string>();
