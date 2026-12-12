@@ -38,25 +38,27 @@ public class KinematicsBase : UseTagBaseScript
 
     #region 関数
     /// <summary>
-    /// マニュアル操作の画面に出すロボットの種別。
-    /// 種別は、部品の名前で当たったロボットの定義（RobotModels.json）の型（当たらなければ動かしているクラス）。
-    /// KMXTool のロボット設定の型は KMX では使っていないので、入っている時だけ添える
+    /// マニュアル操作の画面に出すロボットの種別（「ロボットの種別：MPX-R6」）。ロボットの時だけ。
+    /// 種別は、部品の名前で当たったロボットの定義（RobotModels.json）の型。当たらなければ動かしているクラスの名前が種別の名前と同じ時だけ。
+    /// ロボットでない（軸の動作など）・種別が分からない時は null（出さない）
     /// </summary>
     public override string ManualInfo
     {
         get
         {
-            var def = RobotDefinitions.Resolve(unitSetting);
-            var kind = (def != null) && (def.RobotType != RobotType.UNDEFINED) ? def.RobotType.ToString() : GetType().Name;
-            var parts = new List<string>();
-            parts.Add(def != null ? $"定義「{def.name}」で判別" : "定義に当たらずコードで判別");
-            parts.Add($"クラス {GetType().Name}");
-            var toolType = unitSetting?.robotSetting?.type;
-            if (!string.IsNullOrEmpty(toolType))
+            if (!(this is Kinematics3D))
             {
-                parts.Add($"KMXTool の型 {toolType}");
+                return null;
             }
-            return $"ロボットの種別：{kind}（{string.Join("・", parts)}）";
+            var def = RobotDefinitions.Resolve(unitSetting);
+            var kind = (def != null) ? def.RobotType : RobotType.UNDEFINED;
+            if (kind == RobotType.UNDEFINED)
+            {
+                kind = this is CeilingArmRobot ? RobotType.CEILING_ARM
+                    : this is ArmRobot ? RobotType.ARM
+                    : Enum.TryParse<RobotType>(GetType().Name, out var k) ? k : RobotType.UNDEFINED;
+            }
+            return kind == RobotType.UNDEFINED ? null : $"ロボットの種別：{kind.ToString().Replace('_', '-')}";
         }
     }
 

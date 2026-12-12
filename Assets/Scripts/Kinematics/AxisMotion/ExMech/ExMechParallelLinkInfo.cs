@@ -114,9 +114,9 @@ public class ExMechParallelLinkInfo : ExMechInfo
     {
         if (_warnedMissing) { return; }
         _warnedMissing = true;
-        Debug.LogWarning("[ExMech] 並行リンク: 必須モデル（アーム1/アーム2/リンク1" +
+        Debug.LogWarning("[ExMech] 並行リンク機構: 必須モデル（アーム1/アーム2/リンク1" +
             (isDouble ? "／アーム3/プレート/リンク2" : "") +
-            "）が割り付けられていないため動作をスキップします。KMXTool の拡張機能（並行リンク）のモデル設定を確認してください。");
+            "）が割り付けられていないため動作をスキップします。KMXTool の拡張機能（並行リンク機構）のモデル設定を確認してください。");
     }
 
     /// <summary>
@@ -220,7 +220,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
         {
             BuildTable();
         }
-        report.Detail($"方式{(isDouble ? "（ダブル）" : "")}: {(legacyMotion ? "リンク1がアーム1の回転中心の真上・真下にあるため、従来の動かし方（アーム1・3は平行移動、アーム2・プレートは主軸と同じ角度）" : "四節リンクの機構解")}");
+        report.Detail($"方式{(isDouble ? "（ダブル）" : "")}：{(legacyMotion ? "リンク1がアーム1の回転中心の真上・真下にあるため、従来の動かし方（アーム1・3は平行移動、アーム2・プレートは主軸と同じ角度）" : "四節リンクの機構解")}");
 
         // 診断だけ（動きは変えない）：可動範囲の試しと、回る軸の候補
         try
@@ -232,8 +232,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
         {
             report.Warn($"診断で例外（動きには関係なし）：{e.Message}");
         }
-        report.Finish($"並行リンク{(isDouble ? "（ダブル）" : "")} {DiagUnitName}",
-            $"回る軸 {diagAxisText}、{diagRangeText}、{(legacyMotion ? "従来の動かし方" : (linkSolverReady ? "四節リンク" : "主軸と同じ角度"))}", true);
+        report.Finish($"並行リンク機構 {DiagUnitName}",
+            $"{(isDouble ? "ダブル、" : "")}回る軸 {diagAxisText}、{diagRangeText}、{(legacyMotion ? "従来の動かし方" : (linkSolverReady ? "四節リンク" : "主軸と同じ角度"))}", true);
     }
 
     /// <summary>1 行のログに出す、回る軸と可動範囲の試しの結果（診断が入れる）</summary>
@@ -378,8 +378,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
         {
             report.Detail(text);
         }
-        report.Detail($"揺動の解き方との差（今の軸 {nowAxis:F2} で面の中で解いた角度 − 今の RenewPos の角度）：" +
-            (simFail != "" ? $"揺動の解き方が {simFail}・" : "") +
+        report.Detail($"揺動機構の解き方との差（今の軸 {nowAxis:F2} で面の中で解いた角度 − 今の RenewPos の角度）：" +
+            (simFail != "" ? $"揺動機構の解き方が {simFail}・" : "") +
             $"アーム2 最大 {maxDiffArm2:0.00}°（{atDiffArm2:0.#}°）" +
             (isDouble ? $"、プレート 最大 {maxDiffPlate:0.00}°（{atDiffPlate:0.#}°）" : ""));
     }
@@ -576,8 +576,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
             .ToList();
         var pick = ordered.FirstOrDefault(r => r.pass);
         var nowAxis = modelT.TransformDirection(mainDir).normalized;
-        report.Detail($"軸の試し（可動範囲 {lo:0.#}〜{hi:0.#}°・刻み {DiagStep:0.#}°・揺動の解き方）：" + string.Join("／", ordered.Select(r => r.text)));
-        report.Detail($"揺動の並べ方（部位の数 → 主軸の回転中心の軸 → 主軸の軸 → 3 点の面の向き）で選ばれる軸＝" +
+        report.Detail($"軸の試し（可動範囲 {lo:0.#}〜{hi:0.#}°・刻み {DiagStep:0.#}°・揺動機構の解き方）：" + string.Join("／", ordered.Select(r => r.text)));
+        report.Detail($"揺動機構の並べ方（部位の数 → 主軸の回転中心の軸 → 主軸の軸 → 3 点の面の向き）で選ばれる軸＝" +
             (pick.label != null
                 ? $"{pick.label}（ワールド {pick.dir:F2}）・今の軸 {nowAxis:F2} と{(Mathf.Abs(Vector3.Dot(pick.dir, nowAxis)) >= cosSame ? "同じ" : "違う")}"
                 : "合格なし"));

@@ -124,7 +124,7 @@ public static class ExMechTableExport
         public List<MechRecord> mechs { get; set; } = new();
     }
 
-    private static readonly string[] TypeNames = { "スライダークランク", "ゼネバ", "レバー", "並行リンク", "揺動", "ピストンクランク機構" };
+    private static readonly string[] TypeNames = { "スライダークランク機構", "ゼネバ機構", "レバー機構", "並行リンク機構", "揺動機構", "ピストンクランク機構" };
 
     /// <summary>
     /// 動いている拡張機構の表を作って書き出す。書いた先を返す（書けなければ null）

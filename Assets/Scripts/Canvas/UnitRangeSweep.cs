@@ -348,7 +348,7 @@ public static class UnitRangeSweep
         {
             return PrepareManual(script, out reason);
         }
-        reason = "往復のしかたが分からないユニットです（内部動作・動作テーブル・マニュアルの軸のどれでもない）";
+        reason = "往復に対応していないユニットです";
         return false;
     }
 
@@ -360,7 +360,7 @@ public static class UnitRangeSweep
         var modeChange = mi.IsExModeChange && (ex != null);
         if (!mi.TryBuildCycle(out var pos, out var n, modeChange) || (pos == null) || (pos.Length == 0))
         {
-            reason = "動作設定から位置を作れません（回り続ける軸・バケット・動作の無いユニットなど）";
+            reason = "往復できません（動作設定から位置を作れない）";
             return false;
         }
         // 一番動く成分を往復の向きにする
@@ -375,9 +375,6 @@ public static class UnitRangeSweep
         var sComp = 0;
         float sMin = 0f, sMax = 0f;
         var hasStroke = mi.TryStrokeRange(out sComp, out sMin, out sMax);
-        // 可動範囲が無くても、推定の知らせ（全周回れる・解けない所がある など）は出す
-        var strokeSource = mi.StrokeSource;
-        var strokeWarning = mi.StrokeWarning;
         if (hasStroke)
         {
             comp = sComp;
@@ -409,7 +406,7 @@ public static class UnitRangeSweep
         }
         if (max - min < 1e-6f)
         {
-            reason = "動作設定の位置が 1 か所だけで、往復する範囲がありません（KMXTool で可動範囲を入れると、その範囲で往復します）";
+            reason = "往復する範囲がありません（位置が 1 か所だけ）";
             ghostMarks.Clear();
             return false;
         }
@@ -475,10 +472,8 @@ public static class UnitRangeSweep
             }
             last = v;
         };
-        describe = k => $"{us.name} を{(hasStroke ? "可動範囲" : "タイムチャートの範囲")} {Show(min)}〜{Show(max)} で往復中（今 {Show(Mathf.Lerp(min, max, k))}）。"
-            + (hasStroke ? "赤＝可動範囲の端、水色＝タイムチャートの端（同じ所は赤だけ）" : (string.IsNullOrEmpty(strokeSource) ? "水色＝下限と上限（可動範囲は KMXTool で未設定・CAD からも推定できず）" : "水色＝下限と上限"))
-            + (string.IsNullOrEmpty(strokeSource) ? "" : $"\n可動範囲：{strokeSource}")
-            + (string.IsNullOrEmpty(strokeWarning) ? "" : $"\n注意：{strokeWarning}");
+        // 1 行に収める（可動範囲の出どころ・注意は軸の下の説明に出ている。色の意味はトグルのツールチップ）
+        describe = k => $"往復中 {(hasStroke ? "可動範囲" : "タイムチャート")} {Show(min)}〜{Show(max)}（今 {Show(Mathf.Lerp(min, max, k))}）";
         restore = () =>
         {
             if (!modeChange)
@@ -521,7 +516,7 @@ public static class UnitRangeSweep
         var comp = (d.x >= d.y && d.x >= d.z) ? 0 : (d.y >= d.z) ? 1 : 2;
         if (hi[comp] - lo[comp] < 1e-6f)
         {
-            reason = "動作テーブルの位置が 1 か所だけで、往復する範囲がありません";
+            reason = "往復する範囲がありません（位置が 1 か所だけ）";
             return false;
         }
         var rotary = table.isRotate;
@@ -545,7 +540,7 @@ public static class UnitRangeSweep
                 body.localPosition = p;
             }
         };
-        describe = k => $"{us.name} を {Show(lo[comp])}〜{Show(hi[comp])} で往復中（今 {Show(Mathf.Lerp(lo[comp], hi[comp], k))}）。水色＝下限と上限";
+        describe = k => $"往復中 {Show(lo[comp])}〜{Show(hi[comp])}（今 {Show(Mathf.Lerp(lo[comp], hi[comp], k))}）";
         restore = () =>
         {
             body.localPosition = savedPos;
@@ -561,7 +556,7 @@ public static class UnitRangeSweep
         var axes = script.GetManualAxes().Where(a => !float.IsInfinity(a.min) && !float.IsInfinity(a.max) && (a.max > a.min) && (a.set != null)).ToList();
         if (axes.Count == 0)
         {
-            reason = "マニュアルの軸に範囲が決まっていないので、往復できません";
+            reason = "範囲が決まっていないので往復できません";
             return false;
         }
         freeze = false;
@@ -608,7 +603,7 @@ public static class UnitRangeSweep
         {
             var (axis, k) = Where(t);
             var a = axes[axis];
-            return $"{a.name} を {a.min:0.#}〜{a.max:0.#} {a.unit} で往復中（今 {Mathf.Lerp(a.min, a.max, k):0.#} {a.unit}・{axis + 1}/{axes.Count} 軸目）";
+            return $"往復中 {a.name} {a.min:0.#}〜{a.max:0.#}{a.unit}（今 {Mathf.Lerp(a.min, a.max, k):0.#}{a.unit}・{axis + 1}/{axes.Count}）";
         };
         restore = () =>
         {

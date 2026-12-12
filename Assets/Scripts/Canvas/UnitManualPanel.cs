@@ -130,15 +130,19 @@ public class UnitManualPanel : MonoBehaviour
         body.pivot = new Vector2(0f, 1f);
         body.anchoredPosition = Vector2.zero;
         body.sizeDelta = new Vector2(Width, 0f);
-        isolateToggle = MakeToggle(body, "TogIsolate", "このユニットだけ表示（ほかの部品を隠す）", new Vector2(8f, BodyTop), OnIsolateChanged);
-        sweepToggle = MakeToggle(body, "TogSweep", "可動範囲を往復（ほかのユニットは止める）", new Vector2(8f, BodyTop - 26f), OnSweepChanged);
+        isolateToggle = MakeToggle(body, "TogIsolate", "このユニットだけ表示", new Vector2(8f, BodyTop), OnIsolateChanged);
+        KmxTooltip.Attach(isolateToggle.gameObject, () => "ほかの部品を隠して、このユニットだけを表示します");
+        sweepToggle = MakeToggle(body, "TogSweep", "可動範囲を往復", new Vector2(8f, BodyTop - 26f), OnSweepChanged);
+        KmxTooltip.Attach(sweepToggle.gameObject, () => "ほかのユニットは止めて、可動範囲（無ければタイムチャートの範囲）を往復します。\n赤＝可動範囲の端、水色＝タイムチャートの端");
         sweepText = MakeLabel(body, "SweepText", "", (int)KmxUiStyle.SmallFontSize, new Vector2(8f, BodyTop - 50f), Width - 16f, 24f);
         sweepText.color = KmxUiStyle.ButtonActive;
         sweepText.textWrappingMode = TextWrappingModes.NoWrap;
         sweepText.overflowMode = TextOverflowModes.Ellipsis;
         sweepText.raycastTarget = false;
-        manualToggle = MakeToggle(body, "TogManual", "マニュアル（タグを無視してここの値で動かす）", new Vector2(8f, ContentTop), OnManualChanged);
-        originToggle = MakeToggle(body, "TogOrigin", "原点位置（モデルの姿勢のまま＝動かす量 0）", new Vector2(20f, ContentTop - 26f), OnOriginChanged);
+        manualToggle = MakeToggle(body, "TogManual", "マニュアル", new Vector2(8f, ContentTop), OnManualChanged);
+        KmxTooltip.Attach(manualToggle.gameObject, () => "タグを無視して、ここの値で動かします。入れた時の位置で止まり、外すとタグに戻ります");
+        originToggle = MakeToggle(body, "TogOrigin", "原点位置", new Vector2(20f, ContentTop - 26f), OnOriginChanged);
+        KmxTooltip.Attach(originToggle.gameObject, () => "モデルの姿勢のまま（動かす量 0）にします。外すと前の値に戻ります");
         noteText = MakeLabel(body, "Note", "", (int)KmxUiStyle.SmallFontSize, new Vector2(8f, ContentTop - 26f), Width - 16f, 36f);
         noteText.color = KmxUiStyle.Placeholder;
         noteText.textWrappingMode = TextWrappingModes.Normal;
@@ -215,7 +219,7 @@ public class UnitManualPanel : MonoBehaviour
         {
             manualToggle.gameObject.SetActive(false);
             originToggle.gameObject.SetActive(false);
-            noteText.text = (script == null ? "動かすユニットではありません" : "このユニットはマニュアルに対応していません") + Info(script);
+            noteText.text = (script == null ? "動かすユニットではありません" : "マニュアルに対応していません") + Info(script);
             noteText.rectTransform.anchoredPosition = new Vector2(8f, ContentTop);
             y = ContentTop - NoteHeight();
         }
@@ -227,7 +231,7 @@ public class UnitManualPanel : MonoBehaviour
             var hasOrigin = axes.Any(a => a.origin.HasValue);
             originToggle.gameObject.SetActive(hasOrigin);
             var top = ContentTop - 26f - (hasOrigin ? 26f : 0f);
-            noteText.text = "軸の名前を左右にドラッグしても値を変えられます（Shift で 10 倍、Ctrl で 1/10）" + Info(script);
+            noteText.text = "名前を左右にドラッグで変更（Shift ×10・Ctrl ×1/10）" + Info(script);
             noteText.rectTransform.anchoredPosition = new Vector2(8f, top);
             y = top - NoteHeight() - 4f;
             for (var i = 0; i < axes.Count; i++)

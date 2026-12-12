@@ -312,7 +312,7 @@ public static class StrokeEstimator
             {
                 minPos = lo,
                 maxPos = hi,
-                note = $"LM ガイド {string.Join(", ", used.Distinct())} のレールの端（今の位置から {lo * 1000f:0.#}〜+{hi * 1000f:0.#} mm）",
+                note = $"LM ガイド {string.Join(", ", used.Distinct())} の端",
             };
         }
 
@@ -372,7 +372,7 @@ public static class StrokeEstimator
         {
             minPos = pLo,
             maxPos = pHi,
-            note = $"プーリ {p1.code}・{p2.code} の間（ベルトの線上の部品がプーリに当たるまで。今の位置から {pLo * 1000f:0.#}〜+{pHi * 1000f:0.#} mm）",
+            note = $"プーリ {p1.code}・{p2.code} の間",
         };
     }
 

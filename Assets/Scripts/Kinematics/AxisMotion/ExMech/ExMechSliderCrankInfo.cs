@@ -199,7 +199,7 @@ public class SliderCrankInfo : ExMechInfo
         }
         catch (Exception e)
         {
-            Debug.LogWarning($"スライダークランク: [{DiagUnitName}] 診断で例外（動きには関係なし）：{e.Message}");
+            Debug.LogWarning($"スライダークランク機構: [{DiagUnitName}] 診断で例外（動きには関係なし）：{e.Message}");
         }
     }
 
@@ -353,7 +353,7 @@ public class SliderCrankInfo : ExMechInfo
         var toGuide = guideW != Vector3.zero ? $"・スライダーの向きと {Vector3.Angle(nowAxis, guideW):0.0}°" : "";
         report.Detail($"回る軸＝{label}（{count}/{total} 部位・ワールド {nowAxis:F2}{toGuide}）／候補：" +
             string.Join("、", ExMechDiag.CandidateLines(frames, nowAxis, 4)));
-        report.Finish($"スライダークランク {name}", $"回る軸 {ExMechLog.WorldAxis(nowAxis)}（{label}）、{rangeText}", true);
+        report.Finish($"スライダークランク機構 {name}", $"回る軸 {ExMechLog.WorldAxis(nowAxis)}（{label}）、{rangeText}", true);
     }
 
     /// <summary>

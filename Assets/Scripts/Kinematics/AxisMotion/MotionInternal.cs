@@ -905,7 +905,7 @@ public class MotionInternal : AxisMotionBase
         {
             lo = s.strokeMin;
             hi = s.strokeMax;
-            StrokeSource = "KMXTool で入れた値";
+            StrokeSource = "KMXTool の値";
         }
         else if (!AppSettings.UseEstimatedStroke || !TryEstimatedStroke(s, out lo, out hi))
         {
@@ -974,8 +974,8 @@ public class MotionInternal : AxisMotionBase
             var tol = isRotate ? 1f : 0.5f;
             if (Mathf.Abs(span - est.value) > tol)
             {
-                var u = isRotate ? "°" : " mm";
-                StrokeWarning = $"{est.code} の{(est.rotary ? "回転角" : "ストローク")} {est.value:0.#}{u} と、タイムチャートの位置の幅 {span:0.#}{u}（{pmin:0.#}〜{pmax:0.#}）が合いません。シリンダは端から端まで動くので、位置かシリンダを確かめてください";
+                var u = isRotate ? "°" : "mm";
+                StrokeWarning = $"{(est.rotary ? "回転角" : "ストローク")} {est.value:0.#}{u} ≠ 位置の幅 {span:0.#}{u}（{est.code}）";
                 if (!strokeMismatchLogged)
                 {
                     strokeMismatchLogged = true;
@@ -985,7 +985,7 @@ public class MotionInternal : AxisMotionBase
             }
             lo = pmin;
             hi = pmax;
-            StrokeSource = $"推定：{est.note}。タイムチャートの位置と一致";
+            StrokeSource = $"推定：{est.code}";
             return true;
         }
         // 拡張機構：主軸を動かして、機構が解ける（リンクが届く）範囲
@@ -1018,7 +1018,7 @@ public class MotionInternal : AxisMotionBase
         StrokeSource = $"推定：{guide.note}";
         if ((pmin < lo - 0.5f) || (pmax > hi + 0.5f))
         {
-            StrokeWarning = $"タイムチャートの位置（{pmin:0.#}〜{pmax:0.#} mm）が、推定した可動範囲（{lo:0.#}〜{hi:0.#} mm）の外に出ています";
+            StrokeWarning = $"位置 {pmin:0.#}〜{pmax:0.#}mm が可動範囲の外";
         }
         return hi > lo;
     }
@@ -1029,7 +1029,7 @@ public class MotionInternal : AxisMotionBase
     private bool exMechEstimated;
     private StrokeEstimator.ExMechResult exMechRange;
 
-    private static readonly string[] ExMechNames = { "スライダクランク", "ゼネバ", "レバー", "平行リンク", "揺動", "ピストンクランク機構" };
+    private static readonly string[] ExMechNames = { "スライダークランク機構", "ゼネバ機構", "レバー機構", "並行リンク機構", "揺動機構", "ピストンクランク機構" };
 
     /// <summary>
     /// 拡張機構の可動範囲：主軸（モード変更なら出力）を動かして機構を解き、解ける（リンク・ロッドが届く）範囲を、
@@ -1105,22 +1105,22 @@ public class MotionInternal : AxisMotionBase
         {
             return false;
         }
-        var u = rotary ? "°" : " mm";
+        var u = rotary ? "°" : "mm";
         if (r.chartFailed)
         {
-            StrokeWarning = $"タイムチャートの位置 {r.chartFailAt:0.#}{u} で{name}機構が解けません（リンク・ロッドが届かない）。位置か機構の寸法を確かめてください";
+            StrokeWarning = $"位置 {r.chartFailAt:0.#}{u} で{name}が解けない";
             return false;
         }
         if (!r.loLimited && !r.hiLimited)
         {
-            StrokeSource = (rotary && !exModeChange) ? $"推定：{name}機構は全周回れる（端なし）" : $"推定：{name}機構は探した範囲で端なし";
+            StrokeSource = (rotary && !exModeChange) ? $"推定：{name}は全周回れる" : $"推定：{name}は端なし";
             return false;
         }
         // 端の見つからない側はタイムチャートの端まで
         lo = r.loLimited ? r.lo : pmin;
         hi = r.hiLimited ? r.hi : pmax;
-        var side = (r.loLimited && r.hiLimited) ? "" : (r.loLimited ? "（上側は端なし。タイムチャートの端まで）" : "（下側は端なし。タイムチャートの端まで）");
-        StrokeSource = $"推定：{name}機構が解ける（リンク・ロッドが届く）範囲 {lo:0.#}〜{hi:0.#}{u}{side}";
+        var side = (r.loLimited && r.hiLimited) ? "" : (r.loLimited ? "・上側は端なし" : "・下側は端なし");
+        StrokeSource = $"推定：{name}が解ける範囲{side}";
         return hi > lo;
     }
 
@@ -1197,6 +1197,15 @@ public class MotionInternal : AxisMotionBase
     /// マニュアルで入れた位置（動作設定の位置と同じ表し方：直動 mm・回転 °。NaN＝入れていない＝タイムチャートの位置）
     /// </summary>
     private float manualPos = float.NaN;
+
+    /// <summary>マニュアルを入れた時：今の位置をマニュアルの位置にして、そこで止める（バケットは経路で動くので対象外）</summary>
+    protected override void OnManualStart()
+    {
+        if (!isBacket && (moveObject != null))
+        {
+            manualPos = PositionToManual(appliedPosition);
+        }
+    }
 
     /// <summary>
     /// マニュアルで入れた位置をすぐ見た目に当てる（Stop 中は FixedUpdate が回らないため。モード変更・バケットは次の FixedUpdate で）
@@ -1311,27 +1320,26 @@ public class MotionInternal : AxisMotionBase
             var vb = Back(b);
             lo = Mathf.Min(va, vb);
             hi = Mathf.Max(va, vb);
-            range = $"可動範囲 {lo:0.#}〜{hi:0.#}{u} の中で動かせます（{StrokeSource}）";
+            range = $"可動範囲 {lo:0.#}〜{hi:0.#}{u}（{StrokeSource}）";
         }
         else if (rotary)
         {
             lo = Mathf.Min(-180f, pmin);
             hi = Mathf.Max(180f, pmax);
-            range = $"可動範囲が無いので {lo:0.#}〜{hi:0.#}{u} で動かせます"
-                + (string.IsNullOrEmpty(StrokeSource) ? "" : $"（{StrokeSource}）");
+            range = $"範囲 {lo:0.#}〜{hi:0.#}{u}（{(string.IsNullOrEmpty(StrokeSource) ? "可動範囲なし" : StrokeSource)}）";
         }
         else
         {
             lo = pmin;
             hi = pmax;
-            range = $"可動範囲が無いので、タイムチャートの範囲 {lo:0.#}〜{hi:0.#}{u} で動かせます";
+            range = $"範囲 {lo:0.#}〜{hi:0.#}{u}（タイムチャートの範囲）";
         }
         if (!(hi > lo))
         {
             lo = float.NegativeInfinity;
             hi = float.PositiveInfinity;
         }
-        var note = $"{range}\nタイムチャートの位置：{string.Join("・", names)}"
+        var note = $"{range}\n位置：{string.Join("・", names)}"
             + (string.IsNullOrEmpty(StrokeWarning) ? "" : $"\n注意：{StrokeWarning}");
         return new List<ManualAxis>
         {

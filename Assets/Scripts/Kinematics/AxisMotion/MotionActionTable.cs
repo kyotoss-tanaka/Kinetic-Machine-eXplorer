@@ -128,7 +128,7 @@ public class MotionActionTable : AxisMotionBase
             }
         }
         var u = isRotate ? "°" : "mm";
-        var table = (hi >= lo) ? $"テーブルの位置：{lo:0.#}〜{hi:0.#}{u}" : "";
+        var table = (hi >= lo) ? $"位置：{lo:0.#}〜{hi:0.#}{u}" : "";
         string note;
         var s = unitSetting?.actionSetting;
         if ((s != null) && s.useStroke && (s.strokeMax > s.strokeMin))
@@ -136,18 +136,18 @@ public class MotionActionTable : AxisMotionBase
             // 可動範囲の中だけ
             lo = s.strokeMin;
             hi = s.strokeMax;
-            note = $"可動範囲 {lo:0.#}〜{hi:0.#}{u} の中で動かせます（KMXTool で入れた値）";
+            note = $"可動範囲 {lo:0.#}〜{hi:0.#}{u}（KMXTool の値）";
         }
         else if (isRotate)
         {
             // 可動範囲が無い回転は、角度を確かめられるように ±180°（テーブルの位置がそれより外なら、そこまで）
             lo = (hi >= lo) ? Mathf.Min(-180f, lo) : -180f;
             hi = Mathf.Max(180f, hi);
-            note = $"可動範囲が無いので {lo:0.#}〜{hi:0.#}{u} で動かせます";
+            note = $"範囲 {lo:0.#}〜{hi:0.#}{u}（可動範囲なし）";
         }
         else
         {
-            note = $"可動範囲が無いので、テーブルの範囲で動かせます";
+            note = "範囲＝テーブルの範囲（可動範囲なし）";
         }
         if (!(hi > lo))
         {
@@ -231,6 +231,12 @@ public class MotionActionTable : AxisMotionBase
 
     /// <summary>テーブルで動かす物（MyFixedUpdate と同じ物）</summary>
     public Transform MovingTransform => (moveObject != null) ? moveObject.transform : null;
+
+    /// <summary>マニュアルを入れた時：今の位置をマニュアルの位置にして、そこで止める</summary>
+    protected override void OnManualStart()
+    {
+        manualPos = ValueToShow(value);
+    }
 
     protected override void MyFixedUpdate()
     {

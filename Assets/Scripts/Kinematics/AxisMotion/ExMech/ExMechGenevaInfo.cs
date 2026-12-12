@@ -56,7 +56,7 @@ public class ExMechGenevaInfo : ExMechInfo
         }
         catch (Exception e)
         {
-            Debug.LogWarning($"ゼネバ: [{DiagUnitName}] 診断で例外（動きには関係なし）：{e.Message}");
+            Debug.LogWarning($"ゼネバ機構: [{DiagUnitName}] 診断で例外（動きには関係なし）：{e.Message}");
         }
     }
 
@@ -122,7 +122,7 @@ public class ExMechGenevaInfo : ExMechInfo
         {
             report.Warn("駆動を 1 回転しても送られる側が回りません");
         }
-        report.Finish($"ゼネバ {name}", $"駆動の軸 {ExMechLog.WorldAxis(drive)}（{lDrive}）、1 回転の送り {total:0.0}°", true);
+        report.Finish($"ゼネバ機構 {name}", $"駆動の軸 {ExMechLog.WorldAxis(drive)}（{lDrive}）、1 回転の送り {total:0.0}°", true);
     }
 
     /// <summary>

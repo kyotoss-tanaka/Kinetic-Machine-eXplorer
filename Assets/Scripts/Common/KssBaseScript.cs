@@ -117,7 +117,23 @@ public class KssBaseScript : BaseBehaviour
     public bool ManualMode
     {
         get { return isManual; }
-        set { isManual = value; }
+        set
+        {
+            var start = value && !isManual;
+            isManual = value;
+            if (start)
+            {
+                OnManualStart();
+            }
+        }
+    }
+
+    /// <summary>
+    /// マニュアルを入れた時に呼ぶ。マニュアルの値をその時の位置にして、そこで止める
+    /// （値を入れるまでタイムチャート・タグのとおりに動き続けないように）。対応するユニットで上書きする
+    /// </summary>
+    protected virtual void OnManualStart()
+    {
     }
 
     /// <summary>
