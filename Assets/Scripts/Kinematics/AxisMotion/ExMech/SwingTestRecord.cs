@@ -8,7 +8,7 @@ using Kmx.Core.Mechanisms;
 using UnityEngine;
 
 /// <summary>
-/// 揺動機構の試験に使う数字（入力と答え）を書き出す。Editor で「Kyotoss/揺動機構の数字を書き出す…」で出す所を選んだ時だけ。
+/// 揺動機構の試験に使う数字（入力と答え）を書き出す。Editor で「Kyotoss/機構の試験の数字を書き出す…」で出す所を選んだ時だけ。
 /// 1 ユニット 1 ファイル（swing_&lt;ユニット&gt;.json）。Core の試験（CoreTests）がこの入力で SwingSolver を解き、答えと比べる
 /// </summary>
 public static class SwingTestRecord
@@ -31,7 +31,7 @@ public static class SwingTestRecord
     }
 
     public static void Write(string unit, Vector3 a, Vector3 c, Vector3 j0, Vector3 dir0, float lo, float hi,
-        List<SwingSolver.PartFrame> frames, SwingSolver.AxisChoice choice)
+        List<PartFrame> frames, SwingSolver.AxisChoice choice)
     {
         var dir = Dir;
         if (string.IsNullOrEmpty(dir))
@@ -90,11 +90,11 @@ public static class SwingTestRecord
         }
     }
 
-    static string F(float f) => float.IsNaN(f) || float.IsInfinity(f) ? "null" : f.ToString("R", CultureInfo.InvariantCulture);
-    static string V(Vec3 v) => $"[{F(v.x)}, {F(v.y)}, {F(v.z)}]";
-    static string Q(Quat q) => $"[{F(q.x)}, {F(q.y)}, {F(q.z)}, {F(q.w)}]";
+    internal static string F(float f) => float.IsNaN(f) || float.IsInfinity(f) ? "null" : f.ToString("R", CultureInfo.InvariantCulture);
+    internal static string V(Vec3 v) => $"[{F(v.x)}, {F(v.y)}, {F(v.z)}]";
+    internal static string Q(Quat q) => $"[{F(q.x)}, {F(q.y)}, {F(q.z)}, {F(q.w)}]";
 
-    static string Str(string s)
+    internal static string Str(string s)
     {
         var sb = new StringBuilder("\"");
         foreach (var ch in s)
