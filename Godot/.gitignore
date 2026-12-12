@@ -1,0 +1,23 @@
+# Godot が作るもの
+.godot/
+.import/
+*.translation
+/android/
+# 取り込んだ 3D（客先のデータはリポジトリの外から読む）
+*.glb
+*.gltf
+*.bin
+*.fbx
+*.obj
+*.blend
+*.import
+# 測った数字
+/EvalResults/
+# C# のビルド
+.vs/
+bin/
+obj/
+*.user
+# 上の .gitignore（Unity 用）が外している C# のプロジェクトをここでは入れる
+!*.csproj
+!*.sln

@@ -1,0 +1,25 @@
+; Engine configuration file.
+; KMX の Godot 版（評価の段）。
+
+config_version=5
+
+[application]
+
+config/name="KMX Godot"
+config/description="Kinetic Machine eXplorer の Godot 版（評価）"
+run/main_scene="res://Eval/EvalScene.tscn"
+config/features=PackedStringArray("4.8", "C#", "Forward Plus")
+
+[display]
+
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/vsync/vsync_mode=0
+
+[dotnet]
+
+project/assembly_name="KmxGodot"
+
+[rendering]
+
+renderer/rendering_method="forward_plus"
