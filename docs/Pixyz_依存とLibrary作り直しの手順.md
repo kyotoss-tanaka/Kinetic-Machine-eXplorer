@@ -57,6 +57,19 @@
   - Toolkit のある PC で、`DEV_PC` を足して PrefabImporter がコンパイルエラーになったら、Toolkit の中の asmdef の名前に合わせて直してください。
   - 無い名前の参照は、Unity が無視します。Asset Transformer の asmdef も、同じように無い Plugin4Unity を参照したままで通っています。
 
+## 2.1 DEV_PC の運用（12/12 田中さん）
+
+- **DEV_PC は、Pixyz のライセンス（Industry Toolkit）のある PC でだけ定義します。** それ以外の PC では外した形（`_DEV_PC_`）のままにします。
+- ライセンスのある PC で変換（PrefabImporter）を使う時：
+  1. Edit → Project Settings → Player → Other Settings → Scripting Define Symbols（Windows, Mac, Linux）を開く。
+  2. `_DEV_PC_` を `DEV_PC` に書き換えて Apply を押す。
+  3. Industry Toolkit も入っていれば `KMX_PIXYZ_TOOLKIT` が立つので、PrefabImporter がコンパイルされます。
+- 共有のリポジトリには、外した形（`_DEV_PC_`）のままコミットします。
+  - 書き換えると `ProjectSettings/ProjectSettings.asset` が変わります。**このファイルはうっかりコミットしないでください。**
+  - コミットの前に `git status` で ProjectSettings.asset が入っていないかを見ます。入っていたら、`git restore --staged ProjectSettings/ProjectSettings.asset` で外します。
+  - ほかの設定を変えるために ProjectSettings.asset をコミットしたい時は、`DEV_PC` を `_DEV_PC_` に戻してからにします。
+- DEV_PC を定義しても、Industry Toolkit が無い PC なら PrefabImporter は中身ごと外れます。コンパイルエラーにはなりません（2 章の asmdef の守り）。
+
 ## 3. 実行時の Metadata（今はそのまま）
 
 - unity-sdk はライセンスなしで取れるので、そのまま使います。
