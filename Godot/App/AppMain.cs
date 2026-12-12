@@ -949,7 +949,6 @@ namespace Kmx.App
             GD.PushError(msg);
         }
 
-
         /// <summary>--shot-splash：今の画面を app_splash_<tag>_<時刻>.png に書く</summary>
         void SaveSplashShot(string tag)
         {
@@ -1036,9 +1035,8 @@ namespace Kmx.App
             {
                 var masters = TimeController.LoadMasterCycles(_s.TimeChart);
                 cycle = TimeController.DefaultCycleOf(_actions, masters);
-                // 論理の刻みは引数（既定は今の KMX の約 20 ms。1 ms でも回せる）
-                _clock = _s.ClockStepMs > 0 ? new TimelineClock(_s.ClockStepMs / 1000f) : new TimelineClock();
-                if (_s.ClockStepMs > 0) _clock.LogicStep = _ => { };   // 重さを測る口（論理が来たらここで回す）
+                // 論理の刻みは KMX と同じ Fixed Timestep（約 20 ms）
+                _clock = new TimelineClock();
                 if (_build != null)
                 {
                     // 内部の時計で動くユニット（KMX の ComInner → MotionInternal）。刻みは時計と同じ、順は ComInner が先、数え方は既定で形 C（予定の時刻から）
@@ -1061,23 +1059,6 @@ namespace Kmx.App
                 };
             }
             GD.Print($"[KMX] 時間のメニュー: 内部処理 {(inner ? $"あり（初めの表示サイクル {cycle} ms）" : "なし（BtnTime は押せない）")}");
-        }
-
-        // 論理の重さの集計（--clock-step-ms の時だけ）
-        double _clkSpan; int _clkFrames, _clkSteps, _clkMaxSteps; double _clkLogicMs, _clkMaxLogicMs;
-
-        void MeasureClock(double delta)
-        {
-            _clkSpan += delta;
-            _clkFrames++;
-            _clkSteps += _clock.LastSteps;
-            _clkMaxSteps = Math.Max(_clkMaxSteps, _clock.LastSteps);
-            _clkLogicMs += _clock.LastLogicMs;
-            _clkMaxLogicMs = Math.Max(_clkMaxLogicMs, _clock.LastLogicMs);
-            if (_clkSpan < 2.0) return;
-            GD.Print($"[KMX] 時計の刻み {_s.ClockStepMs:0.###} ms: {_clkFrames} フレーム、1 フレームの刻み 平均 {(double)_clkSteps / _clkFrames:0.0}・最大 {_clkMaxSteps}、" +
-                     $"論理 平均 {_clkLogicMs / _clkFrames:0.000} ms・最大 {_clkMaxLogicMs:0.000} ms、時刻 {_clock.TimeInt} ms");
-            _clkSpan = 0; _clkFrames = _clkSteps = _clkMaxSteps = 0; _clkLogicMs = _clkMaxLogicMs = 0;
         }
 
         /// <summary>BtnTime（btnInner_onClick）</summary>
@@ -1132,7 +1113,6 @@ namespace Kmx.App
                 _clock.Advance(delta);
                 // ユニットの可動部とチャックの子へ書くのは、フレームの最後に 1 回（機構の Renew はこの後）
                 _runner?.Write();
-                if (_s.ClockStepMs > 0) MeasureClock(delta);
             }
             // 選んだ部品が替わったら、手で動かすユニットを選び直す
             var sel = _selection?.Selected != null && IsInstanceValid(_selection.Selected) ? _selection.Selected : null;

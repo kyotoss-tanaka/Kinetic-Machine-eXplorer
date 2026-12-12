@@ -26,7 +26,6 @@ namespace Kmx.App
     ///   --test-manual=1     機構のあるユニットの主軸を手で動かす所で端から端（回転で 360° の幅なら半分）まで動かし、機構の部品が付いて動いたかを書き出す（確かめ用。最後の機構の部品を選んだ形で残す）
     ///   --test-time-menu=1  読み終えたら時間のメニュー（Time Controller）を開いた形で始める（確かめ用）
     ///   --timeline-base=step  内部の時計で動かす時の曲線の経過時間の数え方（既定 due＝予定の時刻から＝KMX の形 C。step＝見つけたステップの時刻から＝前の形。--check-timeline の比べにも使う）
-    ///   --clock-step-ms=1  内部処理の時計の論理の刻み [ms]（既定は今の KMX と同じ約 20 ms）。1 フレームで回した刻みの数と論理の重さを 2 秒ごとに書き出す
     /// </summary>
     public sealed class AppSettings
     {
@@ -48,8 +47,6 @@ namespace Kmx.App
         public bool TimelineDue = true;
         /// <summary>--test-time-menu=1：読み終えたら時間のメニューを開いた形で始める（確かめ用）</summary>
         public bool TestTimeMenu;
-        /// <summary>--clock-step-ms：内部処理の時計の論理の刻み [ms]（0 以下は既定＝今の KMX の Fixed Timestep）</summary>
-        public float ClockStepMs;
         public string CheckHidden = "";
         public string CheckLoose = "";
         /// <summary>--check-timeline=パス：時刻ごとの動きの答え（timeline_機番.json）の物を全部引けるか確かめる（確かめ用）</summary>
@@ -95,7 +92,6 @@ namespace Kmx.App
                     case "test-manual": s.TestManual = val == "" || val == "1"; break;
                     case "shot-splash": s.ShotSplash = val == "" || val == "1"; break;
                     case "test-time-menu": s.TestTimeMenu = val == "" || val == "1"; break;
-                    case "clock-step-ms": s.ClockStepMs = float.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
                     case "test-click": s.TestClick.AddRange(Points(val)); break;
                     case "test-hide-at": s.TestHideAt.AddRange(Points(val)); break;
                     case "test-hide": s.TestHide.AddRange(val.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;

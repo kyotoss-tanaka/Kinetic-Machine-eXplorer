@@ -43,22 +43,18 @@ namespace Kmx.CoreTests.App
         }
 
         [Fact]
-        public void 一ms刻みでは一フレームの中で刻みの数だけ論理を回す()
+        public void 刻みを渡すと一フレームの中で刻みの数だけ論理を回す()
         {
-            var c = new TimelineClock(TimelineClock.OneMsStep);
+            var c = new TimelineClock(0.005f);
             c.Play();
             var seen = new List<double>();
             c.LogicStep = t => seen.Add(t);
-            var n = c.Advance(1.0 / 60.0);   // 60fps の 1 フレーム：16 刻み（端数は次へ持ち越す）
-            Assert.Equal(16, n);
-            Assert.Equal(16, c.LastSteps);
-            Assert.Equal(16, c.TimeInt);
-            Assert.Equal(16, seen.Count);
-            for (int i = 0; i < seen.Count; i++) Assert.Equal(i + 1, seen[i]);   // 刻みごとに 1 ms ずつ
+            var n = c.Advance(1.0 / 60.0);   // 60fps の 1 フレーム：5 ms の刻みが 3 回（端数は次へ持ち越す）
+            Assert.Equal(3, n);
+            Assert.Equal(3, c.LastSteps);
+            Assert.Equal(15, c.TimeInt);
+            Assert.Equal(new double[] { 5, 10, 15 }, seen);   // 刻みごとに時刻を進めてから呼ぶ
             Assert.True(c.LastLogicMs >= 0);
-            c.Advance(1.0 / 60.0);
-            Assert.Equal(33, c.TimeInt);     // 持ち越した端数で 17 刻み
-            Assert.Equal(17, c.LastSteps);
         }
 
         [Fact]

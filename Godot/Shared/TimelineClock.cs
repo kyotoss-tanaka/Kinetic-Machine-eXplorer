@@ -45,12 +45,9 @@ namespace Kmx.Shared
         /// <summary>1 フレームで物理を回す時間の上限 [s]（TimeManager.asset の Maximum Allowed Timestep 0.06）</summary>
         public const float MaximumDeltaTime = 0.06f;
 
-        /// <summary>1 ms 刻みで回す時の刻み [s]</summary>
-        public const float OneMsStep = 0.001f;
-
         /// <summary>
         /// 論理の 1 刻みの実時間 [s]。既定は今の KMX と同じ FixedDeltaTime（約 20 ms）。
-        /// 1 ms で回す時は OneMsStep を渡す。表示のフレームとは別で、1 フレームの中で刻みの数だけ論理を回す
+        /// 表示のフレームとは別で、1 フレームの中で刻みの数だけ論理を回す（KMX の形 C は 20 ms のまま。1 ms は要らない）
         /// </summary>
         public float StepSec { get; }
 
