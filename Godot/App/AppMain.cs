@@ -276,6 +276,7 @@ namespace Kmx.App
             var roots = new HashSet<Node3D>(_movables.Select(m => m.node).Concat(childNodes).Concat(builtRoots));
             _childParts = childNodes.Distinct().Count();
             roots = new HashSet<Node3D>(roots.Where(r => !roots.Any(o => o != r && o.IsAncestorOf(r))));
+            if (_build != null) CheckMovableLikeKmx(roots);
             // くっつけた部品は、頂点に部品の番号を入れ、材質を部品の状態を見るシェーダーに替える（部品ごとに隠す・選んだ色にするため）
             _partShader = new PartShader(CadScene.Walk(_modelRoot).OfType<MeshInstance3D>().Count());
             _merger = new Merger { PartIds = true, MaterialMap = _partShader.Convert };
@@ -321,6 +322,25 @@ namespace Kmx.App
         /// KmxUnitBuild で入れ物・拡張機構の親子を組む（動作設定がある時だけ）。くっつけずに部品のまま残す根（入れ物を付けたユニットの入れ物）を返す。
         /// 入れ物などの新しいノードは Model の直下に作る（KMX の new GameObject は場面の根。Model は原点・回転なし）
         /// </summary>
+        /// <summary>
+        /// 可動部（くっつけない物）が KMX と同じかを見る。KMX は可動部の整理（Organize Units）で、ユニットの入れ物（MovableObject_機番 を持つ物）の
+        /// 一番上の物をプレハブの外へ移し、プレハブに残った物を静的にする。なので「どれかのユニットの入れ物の下にある動作モデル」が KMX の可動部。
+        /// チャックの子は、チャックの軸の組み直しで入れ物の下に入るので可動部（くっつける塊に入らない）
+        /// </summary>
+        void CheckMovableLikeKmx(HashSet<Node3D> roots)
+        {
+            var containers = _build.Units.Where(u => !u.destroyed && u.unitObject is NodeFrame nf && IsInstanceValid(nf.Node) && nf.Node.IsInsideTree())
+                .Select(u => ((NodeFrame)u.unitObject).Node).ToList();
+            bool InContainer(Node n) => containers.Any(c => c.IsAncestorOf(n));
+            bool Kept(Node n) => roots.Any(r => r == n || r.IsAncestorOf(n));
+            int ours = _movables.Count, kmxStatic = _movables.Count(m => !InContainer(m.node));
+            var chuckMoves = _build.Units.SelectMany(u => u.chuckChildren).Select(c => c.setting?.moveObject).OfType<NodeFrame>().Select(f => f.Node)
+                .Where(n => IsInstanceValid(n) && n.IsInsideTree()).ToList();
+            int chuckKept = chuckMoves.Count(Kept), chuckInContainer = chuckMoves.Count(InContainer);
+            GD.Print($"[KMX] 可動部の確かめ：可動部 {ours} のうち KMX で入れ物の外（静的）になる物 {kmxStatic}・" +
+                     $"チャックの子の動作モデル {chuckMoves.Count}（くっつけない {chuckKept}・入れ物の下 {chuckInContainer}）");
+        }
+
         async System.Threading.Tasks.Task<List<Node3D>> BuildUnits()
         {
             var roots = new List<Node3D>();
