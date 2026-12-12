@@ -201,12 +201,14 @@ namespace Kmx.CoreTests.Mechanisms
         [Theory]
         [InlineData("")]
         [InlineData(TestRecords.Mech7603BeforeCore)]
+        [InlineData(TestRecords.Mech7603AfterCore)]        // CAD/Test/7603_after_core
         public void ピストンクランクの部品を置く所がUnityと同じ(string sub) =>
             Run("piston", sub, f => (ComparePiston(f, out var m), m));
 
         [Theory]
         [InlineData("")]
         [InlineData(TestRecords.Mech7603BeforeCore)]
+        [InlineData(TestRecords.Mech7603AfterCore)]        // CAD/Test/7603_after_core
         public void 揺動の部品を置く所がUnityと同じ(string sub) =>
             Run("swing", sub, f => (CompareSwing(f, out var m), m));
     }

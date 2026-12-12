@@ -382,6 +382,7 @@ namespace Kmx.CoreTests.Mechanisms
         [InlineData("")]                                // CAD/Test の直下（Core に移した後の答え）
         [InlineData(TestRecords.D974BeforeCore)]        // CAD/Test/d974_before_core
         [InlineData(TestRecords.Mech7603BeforeCore)]       // CAD/Test/7603_before_core
+        [InlineData(TestRecords.Mech7603AfterCore)]        // CAD/Test/7603_after_core
         public void Unityの答えと同じ(string sub)
         {
             var files = TestRecords.Find("parallel_*.json", sub, out var skip);
@@ -398,6 +399,7 @@ namespace Kmx.CoreTests.Mechanisms
         [InlineData("")]
         [InlineData(TestRecords.D974BeforeCore)]
         [InlineData(TestRecords.Mech7603BeforeCore)]       // CAD/Test/7603_before_core
+        [InlineData(TestRecords.Mech7603AfterCore)]        // CAD/Test/7603_after_core
         public void アプリの汎用のRigでもUnityの答えと同じ(string sub)
         {
             var files = TestRecords.Find("parallel_*.json", sub, out var skip);
@@ -414,6 +416,7 @@ namespace Kmx.CoreTests.Mechanisms
         [InlineData("")]
         [InlineData(TestRecords.D974BeforeCore)]
         [InlineData(TestRecords.Mech7603BeforeCore)]       // CAD/Test/7603_before_core
+        [InlineData(TestRecords.Mech7603AfterCore)]        // CAD/Test/7603_after_core
         public void 書き出しのparentSlotsと推した親が同じ(string sub)
         {
             var files = TestRecords.Find("parallel_*.json", sub, out var skip);

@@ -24,6 +24,7 @@
     <Compile Include="..\Godot\Shared\TimelineTargets.cs" Link="Shared\TimelineTargets.cs" />
     <Compile Include="..\Godot\Shared\TimelinePose.cs" Link="Shared\TimelinePose.cs" />
     <Compile Include="..\Godot\Shared\TimelineClock.cs" Link="Shared\TimelineClock.cs" />
+    <Compile Include="..\Godot\Shared\TimelineRecord.cs" Link="Shared\TimelineRecord.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.2" />

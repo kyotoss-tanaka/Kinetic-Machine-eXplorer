@@ -108,6 +108,7 @@ namespace Kmx.CoreTests.Motion
         [Theory]
         [InlineData("")]
         [InlineData(TestRecords.Mech7603BeforeCore)]
+        [InlineData(TestRecords.Mech7603AfterCore)]        // CAD/Test/7603_after_core
         public void Unityの答えと同じ(string sub)
         {
             var files = TestRecords.Find("motion_internal_*.json", sub, out var skip);

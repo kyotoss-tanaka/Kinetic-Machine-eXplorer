@@ -113,6 +113,7 @@ namespace Kmx.CoreTests.Mechanisms
         [InlineData("")]                                // CAD/Test の直下
         [InlineData(TestRecords.D974BeforeCore)]        // CAD/Test/d974_before_core
         [InlineData(TestRecords.Mech7603BeforeCore)]       // CAD/Test/7603_before_core
+        [InlineData(TestRecords.Mech7603AfterCore)]        // CAD/Test/7603_after_core
         public void Unityの答えと同じ(string sub)
         {
             var files = TestRecords.Find("piston_*.json", sub, out var skip);

@@ -18,6 +18,8 @@ namespace Kmx.CoreTests.Mechanisms
         public const string D974AfterSliderFix = "d974_after_slider_fix";
         /// <summary>7603 の、ピストン・揺動を Core に移す前の答え（12/12 23:16 の再生。piston・swing は pose 付き、parallel・motion_internal も）</summary>
         public const string Mech7603BeforeCore = "7603_before_core";
+        /// <summary>7603 の、新しい Core（f35b227）での答え（12/13 の再生。motion_internal・piston・swing・parallel・loose・timeline）</summary>
+        public const string Mech7603AfterCore = "7603_after_core";
 
         /// <summary>客先の名前（ファイル名・部品名）を出してよいか（KMX_TEST_VERBOSE=1 の時だけ）</summary>
         public static bool Verbose => Environment.GetEnvironmentVariable("KMX_TEST_VERBOSE") == "1";

@@ -88,12 +88,14 @@ namespace Kmx.CoreTests.Mechanisms
         [Theory]
         [InlineData("")]
         [InlineData(TestRecords.Mech7603BeforeCore)]
+        [InlineData(TestRecords.Mech7603AfterCore)]        // CAD/Test/7603_after_core
         public void ピストンクランクのposeを読める(string sub) =>
             Run("piston", "ExMechPistonCrankInfo", sub, f => { var p = PistonRecord.Load(f); return (p.Lo, p.Hi); });
 
         [Theory]
         [InlineData("")]
         [InlineData(TestRecords.Mech7603BeforeCore)]
+        [InlineData(TestRecords.Mech7603AfterCore)]        // CAD/Test/7603_after_core
         public void 揺動のposeを読める(string sub) =>
             Run("swing", "ExMechSwingInfo", sub, f => { var s = SwingRecord.Load(f); return (s.Lo, s.Hi); });
     }

@@ -132,6 +132,9 @@ namespace Kmx.Shared
         public Func<IFrame, string> PathOf;
         /// <summary>付け替えの文に出す名前（KMX の GameObject の名前。null なら IFrame.name）</summary>
         public Func<IFrame, string> NameOf;
+
+        /// <summary>物の名前（KMX の GameObject の名前＝CAD の元の名前。NameOf が無ければ frame の名前）。KMX が作る _Pivot・_Command の名前はこれから作る</summary>
+        public string NameOfFrame(IFrame f) => NameOf?.Invoke(f) ?? f.name;
         /// <summary>写していない所を使っていた時などの知らせ</summary>
         public readonly List<string> Notes = new();
 
@@ -563,7 +566,7 @@ namespace Kmx.Shared
             if (mainPivot != null)
             {
                 var center = Obj(mainPivot).position;
-                var pivotGo = create(u.moveObject.name + "_Pivot");
+                var pivotGo = create(NameOfFrame(u.moveObject) + "_Pivot");
                 SetParentLocal(pivotGo, u.moveObject.parent);
                 pivotGo.localRotation = u.moveObject.localRotation;
                 pivotGo.localScale = Vec3.one;
@@ -586,7 +589,7 @@ namespace Kmx.Shared
             if (es.type == 4)
             {
                 var rod = u.moveObject;
-                var command = create(rod.name + "_Command");
+                var command = create(NameOfFrame(rod) + "_Command");
                 SetParentLocal(command, rod.parent);
                 command.localPosition = rod.localPosition;
                 command.localRotation = rod.localRotation;
@@ -750,7 +753,7 @@ namespace Kmx.Shared
         {
             if (axis == null || axis.model == null || axis.pivotSource == null || axis.pivot != null) return;
             var center = axis.pivotSource.position;
-            var pivotGo = create(axis.model.name + "_Pivot");
+            var pivotGo = create(NameOfFrame(axis.model) + "_Pivot");
             SetParentLocal(pivotGo, axis.model.parent);
             pivotGo.localRotation = axis.model.localRotation;
             pivotGo.localScale = Vec3.one;
