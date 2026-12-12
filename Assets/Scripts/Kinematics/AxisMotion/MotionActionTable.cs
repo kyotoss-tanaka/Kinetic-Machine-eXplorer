@@ -3,8 +3,13 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using Kmx.Core.Motion;
 using UnityEngine;
 
+/// <summary>
+/// 動作表で動かす軸。表の計算（点の間の直線・位置・表示の値）は Core の ActionTable（2026-12-12 動きを変えずに移した）。
+/// ここはサイクルのタグを読み、Core の答えを moveObject の localPosition／localEulerAngles に書く
+/// </summary>
 public class MotionActionTable : AxisMotionBase
 {
     /// <summary>
@@ -53,6 +58,9 @@ public class MotionActionTable : AxisMotionBase
     [SerializeField]
     protected ActionTableData actionTableData;
 
+    /// <summary>表の計算（Core）。RenewMoveDir で作る</summary>
+    private ActionTable table;
+
     // Start is called before the first frame update
     protected override void Start()
     {
@@ -73,10 +81,6 @@ public class MotionActionTable : AxisMotionBase
         var tag = GlobalScript.callbackTags.Find(d => d.database == unitSetting.Database);
         cycleTag = tag == null ? null : tag.cycle;
 
-        rate = (float)unitSetting.actionSetting.rate;
-
-        offset = isRotate ? unitSetting.actionSetting.offset : unitSetting.actionSetting.offset / 1000f;
-
         // テーブル取得
         actionTableData = GlobalScript.actionTableDatas.Find(d => (d.mechId == unitSetting.mechId) && (d.name == unitSetting.name));
         if (actionTableData == null)
@@ -88,6 +92,12 @@ public class MotionActionTable : AxisMotionBase
             // 時間ごとにソート
             actionTableData.datas = actionTableData.datas.OrderBy(d => d.time).ToList();
         }
+
+        // 表の計算（Core）。倍率・オフセットは表示（Inspector）にも出す
+        var s = unitSetting.actionSetting;
+        table = new ActionTable(actionTableData.datas.Select(d => new TablePoint(d.time, d.value)), s.rate, s.offset, s.dir, moveDir.ToCore(), isRotate, s.cycle);
+        rate = table.rate;
+        offset = table.offset;
 
         // 試験の数字（書き出す所を選んだ時だけ。動きには触らない）
         if (MotionTestRecord.Enabled && HasTable)
@@ -148,11 +158,11 @@ public class MotionActionTable : AxisMotionBase
     /// </summary>
     private float manualPos = float.NaN;
 
-    /// <summary>テーブルの値 → 位置の表示（直動 mm・回転 °。テーブルの値を倍率で割った物。オフセット・向きは掛けない）</summary>
-    private float ValueToShow(decimal v) => (float)v / (rate == 0 ? 1000f : rate) * (isRotate ? 1f : 1000f);
+    /// <summary>テーブルの値 → 位置の表示（直動 mm・回転 °。Core の ActionTable.ValueToShow）</summary>
+    private float ValueToShow(decimal v) => table.ValueToShow(v);
 
     /// <summary>位置の表示 → テーブルの値</summary>
-    private decimal ShowToValue(float p) => (decimal)(p / (isRotate ? 1f : 1000f) * (rate == 0 ? 1000f : rate));
+    private decimal ShowToValue(float p) => table.ShowToValue(p);
 
     /// <summary>
     /// マニュアルで動かせる軸（位置。直動 mm・回転 °）。範囲は、直動はテーブルの位置の最小〜最大、回転は ±180°。
@@ -162,15 +172,7 @@ public class MotionActionTable : AxisMotionBase
     {
         var lo = float.PositiveInfinity;
         var hi = float.NegativeInfinity;
-        if (actionTableData?.datas != null)
-        {
-            foreach (var d in actionTableData.datas)
-            {
-                var p = ValueToShow(d.value);
-                lo = Mathf.Min(lo, p);
-                hi = Mathf.Max(hi, p);
-            }
-        }
+        this.table?.ShowRange(out lo, out hi);
         var u = isRotate ? "°" : "mm";
         var table = (hi >= lo) ? $"位置：{lo:0.#}〜{hi:0.#}{u}" : "";
         string note;
@@ -224,54 +226,15 @@ public class MotionActionTable : AxisMotionBase
     /// テーブルの点の間隔 [ms]（間隔の中央値。同じ時刻の点は除く）。
     /// 点の間を直線でつなぐので、速度は点ごとに折れる（加速度を出す時は、この幅でならす）
     /// </summary>
-    public int TableStepMs
-    {
-        get
-        {
-            var d = actionTableData?.datas;
-            if ((d == null) || (d.Count < 2))
-            {
-                return 1;
-            }
-            var gaps = new List<decimal>();
-            for (var i = 1; i < d.Count; i++)
-            {
-                var g = d[i].time - d[i - 1].time;
-                if (g > 0)
-                {
-                    gaps.Add(g);
-                }
-            }
-            if (gaps.Count == 0)
-            {
-                return 1;
-            }
-            gaps.Sort();
-            return Mathf.Max(1, (int)System.Math.Round(gaps[gaps.Count / 2]));
-        }
-    }
+    public int TableStepMs => (table != null) ? table.StepMs : 1;
 
     /// <summary>動作テーブルを持っているか</summary>
-    public bool HasTable => (actionTableData != null) && (actionTableData.datas.Count > 0);
+    public bool HasTable => (table != null) && table.HasTable;
 
     /// <summary>
     /// サイクルの中の時刻 [ms] での、動作オブジェクトのローカルの位置（直動）か角度（回転）（MyFixedUpdate と同じ計算）
     /// </summary>
-    public Vector3 LocalAt(int t, ref int index)
-    {
-        decimal v = 0;
-        CommonFunction.FindActionSpan(actionTableData.datas, t, ref index, out var before, out var after);
-        if (before != null && after != null && before.time != after.time)
-        {
-            v = before.value + (after.value - before.value) * (t - before.time) / (after.time - before.time);
-        }
-        else
-        {
-            v = before != null ? before.value : (after != null ? after.value : v);
-        }
-        var p = ((float)v / (rate == 0 ? 1000f : rate) + offset) * unitSetting.actionSetting.dir;
-        return moveDir * p;
-    }
+    public Vector3 LocalAt(int t, ref int index) => table.LocalAt(t, ref index).ToUnity();
 
     /// <summary>テーブルで動かす物（MyFixedUpdate と同じ物）</summary>
     public Transform MovingTransform => (moveObject != null) ? moveObject.transform : null;
@@ -295,7 +258,7 @@ public class MotionActionTable : AxisMotionBase
         {
             // マニュアルで入れた位置（テーブルの時刻ではなく位置で動かす）
             value = ShowToValue(manualPos);
-            position = ((float)value / (rate == 0 ? 1000f : rate) + offset) * unitSetting.actionSetting.dir;
+            position = table.PositionOf(value);
             if (isRotate)
             {
                 moveObject.transform.localEulerAngles = moveDir * position;
@@ -305,19 +268,11 @@ public class MotionActionTable : AxisMotionBase
                 moveObject.transform.localPosition = moveDir * position;
             }
         }
-        else if ((actionTableData != null) && (actionTableData.datas.Count > 0))
+        else if (HasTable)
         {
-            value = 0;
-            CommonFunction.FindActionSpan(actionTableData.datas, cycle, ref tableIndex, out var before, out var after);
-            if (before != null && after != null && before.time != after.time)
-            {
-                value = before.value + (after.value - before.value) * (cycle - before.time) / (after.time - before.time);
-            }
-            else
-            {
-                value = before != null ? before.value : (after != null ? after.value : value);
-            }
-            position = ((float)value / (rate == 0 ? 1000f : rate) + offset) * unitSetting.actionSetting.dir;
+            // サイクルの中の時刻の表の値と位置（Core）
+            value = table.ValueAt(cycle, ref tableIndex);
+            position = table.PositionOf(value);
             if (isRotate)
             {
                 moveObject.transform.localEulerAngles = moveDir * position;
