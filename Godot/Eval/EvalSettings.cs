@@ -30,6 +30,9 @@ namespace Kmx.Eval
     ///   --kmx-json=PATH   KMX のプロジェクトの JSON。ユニットの動作モデルを可動部にする（無い・引けない時は仮に約 2 割を可動部にする）
     ///   --kmx-hidden=PATH KMX の HiddenUnitInfo.json。KMX と同じ決め方で非表示のモデルを見えなくする（ユニットの動作モデルは隠さない）
     ///   --hidden-list=PATH 隠す部品の経路の一覧（1 行 1 経路。Unity 版で非表示の部品）。当たった部品を場面から外す
+    ///   --merge-static=a|b 固定部を材質ごとに 1 つのメッシュにくっつける（a：場面全体で 1 つ、b：--merge-cell の格子ごと）。可動部はノードのまま
+    ///   --merge-cell=N    b の格子の大きさ（m。既定 1）
+    ///   --free-gltf       読み込みだけに使ったデータ（GltfDocument・GltfState）を手放し、GC をかけてからメモリを測る
     /// </summary>
     public sealed class EvalSettings
     {
@@ -54,6 +57,9 @@ namespace Kmx.Eval
         public string KmxJson = "";
         public string KmxHidden = "";
         public string HiddenList = "";
+        public string MergeStatic = "none";
+        public float MergeCell = 1f;
+        public bool FreeGltf;
         public bool Shadow;  // 既定は切（KMX・KMXTool の画面に影が無いため。--shadow で入れる）
 
         public static EvalSettings Load()
@@ -125,6 +131,9 @@ namespace Kmx.Eval
                 case "kmx-json": KmxJson = val; break;
                 case "kmx-hidden": KmxHidden = val; break;
                 case "hidden-list": HiddenList = val; break;
+                case "merge-static": MergeStatic = val is "a" or "b" ? val : "none"; break;
+                case "merge-cell": MergeCell = ParseF(val, MergeCell); break;
+                case "free-gltf": FreeGltf = ParseB(val); break;
                 case "no-lines": Lines = !ParseB(val); break;
             }
         }

@@ -335,6 +335,7 @@ namespace Kmx.Eval
 
                 var sw = Stopwatch.StartNew();
                 var doc = new GltfDocument();
+                _docs.Add(doc);
                 var state = new GltfState();
                 var err = doc.AppendFromFile(path, state);
                 fl.AppendMs = sw.Elapsed.TotalMilliseconds;
@@ -428,9 +429,29 @@ namespace Kmx.Eval
             _memAfterLoad = MemSnap.Take();
             CountScene();
             foreach (var st in _statesToCount) _gltf.Add(st);
-            _statesToCount.Clear();
             Probe();
             FindOutliers();
+
+            // --free-gltf：読み込みだけに使った物（GltfDocument・GltfState と、その中の ImporterMesh・GLB のバッファ）を手放し、
+            // GC をかけてからメモリを測る。場面のメッシュ（ArrayMesh）は別に持っているので、描くのには要らない
+            if (_s.FreeGltf)
+            {
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                _memBeforeFree = MemSnap.Take();
+                foreach (var st in _statesToCount) st.Dispose();
+                foreach (var d in _docs) d.Dispose();
+                _statesToCount.Clear();
+                _docs.Clear();
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                await ToSignal(GetTree(), SceneTree.SignalName.ProcessFrame);
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                _memAfterFree = MemSnap.Take();
+            }
+            _statesToCount.Clear();
+            _docs.Clear();
 
             if (_loads.All(l => l.Error != null))
             {
@@ -631,6 +652,14 @@ namespace Kmx.Eval
                 _lastError = "KMXTool の GLB ではまとめて描く試しはしません（--batch=none にしました）";
                 _batchMode = "none";
             }
+            _mergeMode = _s.MergeStatic;
+            if (_mergeMode != "none" && look == "kmxtool")
+            {
+                _lastError = "KMXTool の GLB ではくっつける試しはしません（--merge-static=none にしました）";
+                _mergeMode = "none";
+            }
+            // くっつける時は MultiMesh にはしない（固定部はくっつけ、可動部はノードのまま）
+            if (_mergeMode != "none") _batchMode = "none";
             bool move = _s.Move || _batchMode == "all";
 
             // 引けた動作モデルのうち、隠した（場面から外した）物は可動部から外す
@@ -642,7 +671,7 @@ namespace Kmx.Eval
             }
 
             if (_movableRoots.Count > 0) _movableSource = "kmx-json";
-            else if (_batchMode != "none" || move)
+            else if (_batchMode != "none" || move || _mergeMode != "none")
             {
                 // JSON から引けなかった時は、仮に決める：ノードが 20 以上ある最初の深さのノードを、5 つに 1 つ（約 2 割）親ごと可動部にする
                 _movableSource = "assumed";
@@ -662,8 +691,23 @@ namespace Kmx.Eval
             _batcher.Build(_modelRoot, new HashSet<Node3D>(roots), _batchMode);
             _batchBuildMs = sw.Elapsed.TotalMilliseconds;
 
+            if (_mergeMode != "none")
+            {
+                sw.Restart();
+                _merger = new Merger();
+                _merger.Build(_modelRoot, new HashSet<Node3D>(roots), _mergeMode, _s.MergeCell);
+                _mergeMs = sw.Elapsed.TotalMilliseconds;
+            }
+
             if (move) _mover = new Mover(roots);
         }
+
+        readonly List<GltfDocument> _docs = new();
+        MemSnap? _memBeforeFree, _memAfterFree;
+
+        string _mergeMode = "none";
+        Merger _merger;
+        double _mergeMs;
 
         int _movableNodes;
         int _matchedRemoved;   // 引けたが、隠した部品の中だったので可動部にしなかったユニット
@@ -962,6 +1006,12 @@ namespace Kmx.Eval
                 if (_hidden != null)
                     sb.AppendLine($"KMX の非表示: 隠した {_hidden.HiddenNodes:N0}（行 {_hidden.RowsUsed}/{_hidden.RowsTotal}・動作モデルなので残した {_hidden.KeptMotionModels}）" +
                                   $"   見えている部品 {_visibleInstances:N0}（固有のメッシュ {_visibleUniqueMeshes:N0}）・三角形 {_visibleTriangles:N0}");
+                if (_merger != null)
+                    sb.AppendLine($"固定部をくっつける: {_mergeMode}   メッシュ {_merger.MergedMeshes:N0}（面 {_merger.MergedSurfaces:N0}）・頂点 {_merger.MergedVertices:N0}" +
+                                  $"（元の使い回しの頂点 {_merger.SourceUniqueVertices:N0}）   元の部品 {_merger.SourceInstances:N0}   作る時間 {_mergeMs:0} ms");
+                if (_memAfterFree.HasValue && _memBeforeFree.HasValue)
+                    sb.AppendLine($"読み込みのデータを捨てた: プロセス {Mb(_memBeforeFree.Value.ProcessPrivate)} → {Mb(_memAfterFree.Value.ProcessPrivate)}" +
+                                  $"   Godot 静的 {Mb((long)_memBeforeFree.Value.GodotStatic)} → {Mb((long)_memAfterFree.Value.GodotStatic)}");
                 if (_batcher != null)
                     sb.AppendLine($"まとめて描く: {_batchMode}   MultiMesh {_batcher.MultiMeshes:N0}（インスタンス {_batcher.BatchedInstances:N0}）・1 つずつ {_batcher.SingleInstances:N0}" +
                                   $"   可動部: {MovableSourceText()} 根 {_mover?.Count ?? _movableRoots.Count:N0}・ノード {_movableNodes:N0}・部品 {_batcher.MovableInstances:N0}" +
@@ -1124,6 +1174,20 @@ namespace Kmx.Eval
                 ["visible_instances"] = _visibleInstances,
                 ["visible_unique_meshes"] = _visibleUniqueMeshes,
                 ["visible_triangles"] = _visibleTriangles,
+                ["free_gltf"] = _s.FreeGltf,
+                ["mem_before_free"] = _memBeforeFree.HasValue ? MemDict(_memBeforeFree.Value) : null,
+                ["mem_after_free"] = _memAfterFree.HasValue ? MemDict(_memAfterFree.Value) : null,
+                ["merge_static"] = _mergeMode,
+                ["merge_cell_m"] = _s.MergeCell,
+                ["merge_ms"] = Math.Round(_mergeMs, 1),
+                ["merged_meshes"] = _merger?.MergedMeshes ?? 0,
+                ["merged_surfaces"] = _merger?.MergedSurfaces ?? 0,
+                ["merged_vertices"] = _merger?.MergedVertices ?? 0,
+                ["merged_triangles"] = _merger?.MergedTriangles ?? 0,
+                ["merged_line_segments"] = _merger?.MergedLineSegments ?? 0,
+                ["merge_source_instances"] = _merger?.SourceInstances ?? 0,
+                ["merge_source_surfaces"] = _merger?.SourceSurfaces ?? 0,
+                ["merge_source_unique_vertices"] = _merger?.SourceUniqueVertices ?? 0,
                 ["batch"] = _batchMode,
                 ["move"] = _mover != null,
                 ["multimeshes"] = _batcher?.MultiMeshes ?? 0,
@@ -1170,6 +1234,8 @@ namespace Kmx.Eval
                 "proc_private_mb_after_load,proc_private_delta_mb,godot_static_mb,godot_static_peak_mb,video_mb," +
                 "fps_avg,fps_1pct_low,frame_ms_max,cpu_render_ms_avg,cpu_render_ms_1pct,gpu_ms_avg,gpu_ms_1pct,script_ms_avg,script_ms_1pct," +
                 "draw_calls_avg,drawn_triangles_avg,kmx_hidden_nodes,visible_instances,visible_unique_meshes,visible_triangles," +
+                "free_gltf,proc_private_mb_before_free,proc_private_mb_after_free,godot_static_mb_before_free,godot_static_mb_after_free,video_mb_after_free," +
+                "merge_static,merge_ms,merged_meshes,merged_surfaces,merged_vertices," +
                 "batch,move,multimeshes,batched_instances,single_instances,batch_build_ms," +
                 "movable_source,movable_roots,movable_instances,move_ms_avg,move_ms_1pct,first_file";
             // 列が変わった古い CSV は名前を変えて残し、新しく書き始める
@@ -1204,6 +1270,14 @@ namespace Kmx.Eval
                     F(MsStats(_procMs).avg, "0.000"), F(MsStats(_procMs).worst1, "0.000"),
                     Avg(_drawCalls).ToString("0.0", inv), Avg(_primitives).ToString("0", inv),
                     (_hidden?.HiddenNodes ?? 0).ToString(inv), _visibleInstances.ToString(inv), _visibleUniqueMeshes.ToString(inv), _visibleTriangles.ToString(inv),
+                    _s.FreeGltf ? "1" : "0",
+                    _memBeforeFree.HasValue ? F(_memBeforeFree.Value.ProcessPrivate / 1048576.0, "0.0") : "",
+                    _memAfterFree.HasValue ? F(_memAfterFree.Value.ProcessPrivate / 1048576.0, "0.0") : "",
+                    _memBeforeFree.HasValue ? F(_memBeforeFree.Value.GodotStatic / 1048576.0, "0.0") : "",
+                    _memAfterFree.HasValue ? F(_memAfterFree.Value.GodotStatic / 1048576.0, "0.0") : "",
+                    _memAfterFree.HasValue ? F(_memAfterFree.Value.VideoMem / 1048576.0, "0.0") : "",
+                    _mergeMode, F(_mergeMs, "0.0"), (_merger?.MergedMeshes ?? 0).ToString(inv), (_merger?.MergedSurfaces ?? 0).ToString(inv),
+                    (_merger?.MergedVertices ?? 0).ToString(inv),
                     _batchMode, _mover != null ? "1" : "0",
                     (_batcher?.MultiMeshes ?? 0).ToString(inv), (_batcher?.BatchedInstances ?? 0).ToString(inv),
                     (_batcher?.SingleInstances ?? 0).ToString(inv), F(_batchBuildMs, "0.0"),
