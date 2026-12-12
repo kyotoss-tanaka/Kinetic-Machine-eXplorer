@@ -32,11 +32,18 @@ Kinetic-Machine-eXplorer/
 2. **最初の Core**：揺動機構の解き方（`ExMechSwingInfo`）を Core に移し、Unity 版と Godot 版で同じ結果か試験で確かめる。
 3. その後、機構・通信・モータ負荷・タイムチャートの順に移す（順は田中さんと決める）。
 
+### 今どこまで（2026-12-12）
+
+- 1. の評価は済んだ。結果は `docs/Godot移植_評価結果.md`。表示の速さは移す妨げにならない。
+- 決まったこと：Godot 版の描画は Mobile（M3 の組み合わせ。田中さんが触って確認）。普段は 60fps 上限・VSync 切り（Unity と同じ）。カメラの操作は KMX の CameraController・InputManager の写し。
+- 次は 2. の最初の Core。分担：順番と時期は unity-プランちゃん、Assets から Core へ動かすのは unity-コーダ君、Core の試験と Godot 側で使う所は godot-コーダ君。
+- まだ決まっていないこと：Core を置くブランチ（案：refine-URP で作り、godot-port はそれを取り込む。Core の中身を直すのは refine-URP だけにする）。
+
 ## 4. 決まり
 
 - **Unity 版の作業とぶつからないように：** Unity 版は `refine-URP`（元の作業フォルダ。Unity Editor が開いている）。この worktree を Unity で開かない。`Assets` の中のファイルを Core へ動かすのは、計画の担当（KMX の計画のセッション）と順番を決めてから。KMXTool は触らない。
 - **客先のデータはコミットしない：** プレハブ・GLB・プロジェクトの JSON・.sldasm は、リポジトリの外（D:\Work など）から読む。`Godot/.godot/` と取り込んだ 3D は `.gitignore` で外す。D:\Work に書いてよいのは田中さんが許した所だけ（`D:\Work\7603 リニューアルKTB初号機_オプション\CAD\Test`）。
-- **コミット・push：** コミットはこの変更のファイルだけ。push は田中さんの指示があってから。コミットの最後に `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`。
+- **コミット・push：** コミットはこの変更のファイルだけ。push は田中さんの指示があってから。コミットの最後に `Co-Authored-By: Claude <そのセッションを動かしている本当のモデル名> <noreply@anthropic.com>`（例：`Claude Opus 5.5`、`Claude Fable 5.1`。12/12 に固定の名前をやめた）。
 - **ソフトを入れる時は先に聞く**（Godot .NET 版は田中さんが入れる。.NET SDK 9.0・10.0 はこの PC にある）。
 - **画面の言葉は現場の用語**（可動部・固定部・動作モデル・子モデル・取付先。「動く物」は使わない）。機構の種類は正式な名前だけ（スライダークランク機構・ピストンクランク機構・ゼネバ機構・レバー機構・並行リンク機構・揺動機構）。
 - 返事は日本語。
