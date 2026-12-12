@@ -1484,7 +1484,8 @@ namespace Kmx.Eval
                 "merge_static,merge_ms,merged_meshes,merged_surfaces,merged_vertices," +
                 "batch,move,multimeshes,batched_instances,single_instances,batch_build_ms," +
                 "movable_source,movable_roots,movable_instances,move_ms_avg,move_ms_1pct," +
-                "renderer,depth_prepass,line_mode,hud,proc_private_mb_end,sky_light_only,optimize_indices,optimize_indices_ms,pipeline_compilations_measuring,first_file";
+                "renderer,depth_prepass,line_mode,hud,proc_private_mb_end,sky_light_only,optimize_indices,optimize_indices_ms,pipeline_compilations_measuring," +
+                "small_cull,small_cull_hidden_parts_avg,small_cull_total_parts,small_cull_drawn_triangles_avg,small_cull_drawn_line_segments_avg,first_file";
             // 列が変わった古い CSV は名前を変えて残し、新しく書き始める
             if (File.Exists(csvPath))
             {
