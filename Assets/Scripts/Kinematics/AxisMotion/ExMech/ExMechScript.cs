@@ -10,6 +10,11 @@ using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
 using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
 using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
 
+/// <summary>
+/// 拡張機構。FixedUpdate は主軸を動かすユニット（MotionInternal など順位 0 の物）の後に回す（2026-12-14。主軸を 1 ステップ遅れて読まないように）。
+/// 7603 の記録では、もともとユニットの後に回っていた（この順にしても動きは変わらない）。モータ負荷・DANMEN（10000）・干渉の見張り（10001）はこれより後
+/// </summary>
+[DefaultExecutionOrder(100)]
 public class ExMechScript : UseTagBaseScript
 {
     /// <summary>
