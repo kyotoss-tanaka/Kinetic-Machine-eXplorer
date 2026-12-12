@@ -412,7 +412,7 @@ public class ExMechInfo
 /// 機構を計算のために仮に動かす（干渉チェック・モータ負荷の 1 ms 計算）前に、機構が覚えている値を取っておき、終わったら戻す。
 /// 四節リンクの「前回の解に近い方を選ぶ」ための前回の連結点（lastJ2）や板の角度のように、RenewPos が次の解き方に使う値が
 /// 仮に動かした最後の姿勢のまま残ると、次に本当に動かした時に反対側の解を選んで腕が裏返る。
-/// 機構（ExMechInfo とその派生）と ExMechScript の、値の型（数・ベクトル・回転・構造体）と文字列のフィールドを全部取っておく
+/// 機構（ExMechInfo とその派生）と ExMechScript の、値の型（数・ベクトル・回転・構造体）と文字列のフィールドを全部取っておく（Core の解き方のオブジェクトの中も）
 /// </summary>
 public sealed class ExMechState
 {
@@ -452,6 +452,13 @@ public sealed class ExMechState
             {
                 if (f.IsInitOnly || f.IsLiteral)
                 {
+                    continue;
+                }
+                if (!f.FieldType.IsValueType && (f.FieldType != typeof(string)) && f.FieldType.IsClass && !f.FieldType.IsArray &&
+                    (f.FieldType.Namespace == "Kmx.Core.Mechanisms"))
+                {
+                    // Core の解き方（ParallelLinkSolver など）が覚えている値も取っておく（2026-12-12 Core に移した分）
+                    Add(f.GetValue(o), typeof(object));
                     continue;
                 }
                 if (f.FieldType.IsValueType || (f.FieldType == typeof(string)))
