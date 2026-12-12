@@ -25,6 +25,11 @@ namespace Kmx.Eval
     ///   --probe=NAME      この名前（または "親/子" の経路の終わり）の部品のワールドの位置・向きを出す（";" で区切って複数。同じ物が複数なら最初の 1 つ）
     ///   --lines=0|1       線（輪郭線）を描く／描かない（既定 1。--no-lines でも描かない）
     ///   --shadow          影を入れる（既定は切。--no-shadow でも切る）
+    ///   --batch=MODE      同じメッシュを MultiMesh にまとめて描く：none（既定。まとめない）・static（固定部だけ）・all（全部。可動部は毎フレーム書き直す）
+    ///   --move=0|1        可動部を小さく回す（既定 0。--batch=all の時はいつも回す）
+    ///   --kmx-json=PATH   KMX のプロジェクトの JSON。ユニットの動作モデルを可動部にする（無い・引けない時は仮に約 2 割を可動部にする）
+    ///   --kmx-hidden=PATH KMX の HiddenUnitInfo.json。KMX と同じ決め方で非表示のモデルを見えなくする（ユニットの動作モデルは隠さない）
+    ///   --hidden-list=PATH 隠す部品の経路の一覧（1 行 1 経路。Unity 版で非表示の部品）。当たった部品を場面から外す
     /// </summary>
     public sealed class EvalSettings
     {
@@ -44,6 +49,11 @@ namespace Kmx.Eval
         public bool QuitWhenDone;
         public List<string> Probes = new();
         public bool Lines = true;  // 線（輪郭線）を描く。--lines=0 か --no-lines で描かない（線の面をメッシュから外す）
+        public string Batch = "none";
+        public bool Move;
+        public string KmxJson = "";
+        public string KmxHidden = "";
+        public string HiddenList = "";
         public bool Shadow;  // 既定は切（KMX・KMXTool の画面に影が無いため。--shadow で入れる）
 
         public static EvalSettings Load()
@@ -110,6 +120,11 @@ namespace Kmx.Eval
                 case "shadow": Shadow = ParseB(val); break;
                 case "probe": Probes.AddRange(SplitList(val)); break;
                 case "lines": Lines = ParseB(val); break;
+                case "batch": Batch = val is "static" or "all" ? val : "none"; break;
+                case "move": Move = ParseB(val); break;
+                case "kmx-json": KmxJson = val; break;
+                case "kmx-hidden": KmxHidden = val; break;
+                case "hidden-list": HiddenList = val; break;
                 case "no-lines": Lines = !ParseB(val); break;
             }
         }

@@ -308,6 +308,24 @@ namespace Kmx.Eval
             GC.WaitForPendingFinalizers();
             _memBefore = MemSnap.Take();
 
+            // KMX のプロジェクトの JSON（可動部を決めるため）。読み込み時間には入れない
+            if (!string.IsNullOrEmpty(_s.KmxJson))
+            {
+                _kmx = KmxMovable.Load(_s.KmxJson);
+                if (_kmx.Error != null) GD.PushError("KMX の JSON を読めませんでした: " + _kmx.Error);
+            }
+
+            if (!string.IsNullOrEmpty(_s.HiddenList))
+            {
+                _hiddenList = HiddenList.Load(_s.HiddenList);
+                if (_hiddenList.Error != null) GD.PushError("隠す部品の一覧を読めませんでした: " + _hiddenList.Error);
+            }
+            if (!string.IsNullOrEmpty(_s.KmxHidden))
+            {
+                _hidden = KmxHidden.Load(_s.KmxHidden);
+                if (_hidden.Error != null) GD.PushError("KMX の非表示の JSON を読めませんでした: " + _hidden.Error);
+            }
+
             var total = Stopwatch.StartNew();
             foreach (var path in _files)
             {
@@ -365,10 +383,40 @@ namespace Kmx.Eval
                     fl.GenerateMs += sw.Elapsed.TotalMilliseconds;
                 }
                 _modelRoot.AddChild(node);
+
+                // 可動部（KMX のプロジェクトの JSON のユニットの動作モデル）を、この GLB のノードから引く
+                if (_kmx != null)
+                {
+                    sw.Restart();
+                    foreach (var (u, n) in _kmx.Match(state))
+                        _matchedPairs.Add(($"{u.Name}（{u.Acts}）→ {_modelRoot.GetPathTo(n)}", n));
+                    _matchMs += sw.Elapsed.TotalMilliseconds;
+                }
+
+                // KMX の非表示モデルを隠す（ユニットの動作モデルは隠さない）
+                if (_hidden != null)
+                {
+                    sw.Restart();
+                    var keep = _kmx == null ? new HashSet<Node3D>() : new HashSet<Node3D>(_kmx.Match(state, _kmx.AllUnits).Select(x => x.node));
+                    _hidden.Apply(state, keep);
+                    _hideMs += sw.Elapsed.TotalMilliseconds;
+                }
+
+                // Unity 版で非表示の部品の一覧（--hidden-list）に当たる部品を、場面から外す
+                if (_hiddenList != null)
+                {
+                    sw.Restart();
+                    _hiddenList.Apply(state, SurfaceTriangles, SurfaceLineSegments);
+                    _hideMs += sw.Elapsed.TotalMilliseconds;
+                }
             }
 
             // 背景・光は読んだ GLB で決める（混ざっていたら最初の GLB に合わせる）
-            ApplyWorld(_loads.FirstOrDefault(l => l.Look != null)?.Look ?? "gltf");
+            var look = _loads.FirstOrDefault(l => l.Look != null)?.Look ?? "gltf";
+            ApplyWorld(look);
+
+            // まとめて描く（--batch）・可動部を動かす（--move）の用意。時間は別に測る（最初に描けるまでの時間には入る）
+            PrepareBatchAndMove(look);
 
             // 全体が入る距離にカメラを置いてから、最初のフレームを待つ
             ComputeBounds();
@@ -456,6 +504,7 @@ namespace Kmx.Eval
         void CountScene()
         {
             var meshes = new HashSet<Mesh>();
+            var visibleMeshes = new HashSet<Mesh>();
             var mats = new HashSet<Material>();
             _sceneNodes = Walk(_modelRoot).Count() - 1;
             foreach (var mi in Walk(_modelRoot).OfType<MeshInstance3D>())
@@ -464,19 +513,26 @@ namespace Kmx.Eval
                 if (mesh == null) continue;
                 _meshInstances++;
                 meshes.Add(mesh);
+                bool visible = mi.IsVisibleInTree();   // KMX の非表示で隠した物を除いた数も出す（Unity の数と比べるため）
+                if (visible) { _visibleInstances++; visibleMeshes.Add(mesh); }
                 int n = mesh.GetSurfaceCount();
                 _surfaces += n;
                 for (int i = 0; i < n; i++)
                 {
-                    _sceneTriangles += SurfaceTriangles(mesh, i);
+                    long tri = SurfaceTriangles(mesh, i);
+                    _sceneTriangles += tri;
+                    if (visible) _visibleTriangles += tri;
                     _sceneLineSegments += SurfaceLineSegments(mesh, i);
                     var m = mi.GetActiveMaterial(i);
                     if (m != null) mats.Add(m);
                 }
             }
             _uniqueMeshes = meshes.Count;
+            _visibleUniqueMeshes = visibleMeshes.Count;
             _materials = mats.Count;
         }
+
+        int _visibleUniqueMeshes;
 
         // GLB の中身（Godot が読んだ glTF）を数える。線を外す前の数で、GLB を作った側の数と比べるため。
         // 「メッシュごと」は glTF のメッシュ 1 つずつ、「延べ」はメッシュを使うノードの数だけ足した物
@@ -545,6 +601,79 @@ namespace Kmx.Eval
                 ["vertices_instanced"] = VertInst,
             };
         }
+
+        // ───────── まとめて描く・可動部を動かす ─────────
+
+        KmxMovable _kmx;
+        KmxHidden _hidden;
+        HiddenList _hiddenList;
+        readonly List<(string text, Node3D node)> _matchedPairs = new();
+        double _hideMs;
+        int _visibleInstances;
+        long _visibleTriangles;
+        readonly HashSet<Node3D> _movableRoots = new();
+        readonly List<string> _matchedUnits = new();
+        double _matchMs, _batchBuildMs;
+        string _movableSource = "none";   // kmx-json（JSON から引いた）・assumed（仮に決めた）・none
+        string _batchMode = "none";
+        Batcher _batcher;
+        Mover _mover;
+        double _animTime;
+        readonly List<double> _moveMs = new();
+        readonly Stopwatch _moveClock = new();
+
+        void PrepareBatchAndMove(string look)
+        {
+            _batchMode = _s.Batch;
+            if (_batchMode != "none" && look == "kmxtool")
+            {
+                // KMXTool の GLB は部品ごとに材質を上書きしているので、MultiMesh にすると色が消える
+                _lastError = "KMXTool の GLB ではまとめて描く試しはしません（--batch=none にしました）";
+                _batchMode = "none";
+            }
+            bool move = _s.Move || _batchMode == "all";
+
+            // 引けた動作モデルのうち、隠した（場面から外した）物は可動部から外す
+            foreach (var (text, node) in _matchedPairs)
+            {
+                if (!IsInstanceValid(node) || !node.IsInsideTree()) { _matchedRemoved++; continue; }
+                _movableRoots.Add(node);
+                _matchedUnits.Add(text);
+            }
+
+            if (_movableRoots.Count > 0) _movableSource = "kmx-json";
+            else if (_batchMode != "none" || move)
+            {
+                // JSON から引けなかった時は、仮に決める：ノードが 20 以上ある最初の深さのノードを、5 つに 1 つ（約 2 割）親ごと可動部にする
+                _movableSource = "assumed";
+                var levels = new List<List<Node3D>> { _modelRoot.GetChildren().OfType<Node3D>().ToList() };
+                while (levels[^1].Count < 20 && levels[^1].Count > 0)
+                    levels.Add(levels[^1].SelectMany(n => n.GetChildren().OfType<Node3D>()).ToList());
+                var level = levels[^1];
+                for (int i = 0; i < level.Count; i += 5) _movableRoots.Add(level[i]);
+            }
+
+            // 根の下にほかの根がある時は、外側だけを動かす根にする（中は外側と一緒に動く）
+            var roots = _movableRoots.Where(r => !_movableRoots.Any(o => o != r && o.IsAncestorOf(r))).ToList();
+            _movableNodes = roots.Sum(r => Walk(r).Count());
+
+            var sw = Stopwatch.StartNew();
+            _batcher = new Batcher();
+            _batcher.Build(_modelRoot, new HashSet<Node3D>(roots), _batchMode);
+            _batchBuildMs = sw.Elapsed.TotalMilliseconds;
+
+            if (move) _mover = new Mover(roots);
+        }
+
+        int _movableNodes;
+        int _matchedRemoved;   // 引けたが、隠した部品の中だったので可動部にしなかったユニット
+
+        string MovableSourceText() => _movableSource switch
+        {
+            "kmx-json" => $"KMX の JSON から（動くユニット {_kmx?.MovingUnits.Count ?? 0} のうち {_matchedUnits.Count} を引けた）",
+            "assumed" => "仮に決めた（約 2 割）",
+            _ => "なし",
+        };
 
         readonly GltfCounts _gltf = new();
         readonly List<GltfState> _statesToCount = new();
@@ -648,6 +777,8 @@ namespace Kmx.Eval
             _cpuMs.Clear();
             _gpuMs.Clear();
             _procMs.Clear();
+            _moveMs.Clear();
+            _animTime = 0;   // 測り直す時も同じ動きから
             _frameClock.Restart();
         }
 
@@ -661,6 +792,16 @@ namespace Kmx.Eval
             {
                 if (_auto) _yawDeg += _s.OrbitDegPerSec * (float)delta;
                 PlaceCamera();
+
+                // 可動部を動かす（all の時は MultiMesh の位置も書き直す）。かかった時間を測る
+                if (_mover != null)
+                {
+                    _animTime += delta;
+                    _moveClock.Restart();
+                    _mover.Update(_animTime);
+                    if (_batchMode == "all") _batcher.SyncMoving(_modelRoot);
+                    if (_phase == Phase.Measuring) _moveMs.Add(_moveClock.Elapsed.TotalMilliseconds);
+                }
             }
 
             double frameMs = _frameClock.Elapsed.TotalMilliseconds;
@@ -815,6 +956,16 @@ namespace Kmx.Eval
                 var ft = FrameTimes();
                 sb.AppendLine($"1 フレーム  CPU（描画）: {ft.cpu:0.00} ms   GPU: {ft.gpu:0.00} ms" +
                               $"   メッシュの使い回し: {(MeshShared ? "できている" : "できていない")}（固有 {_uniqueMeshes:N0}／GLB {_gltf.Meshes:N0}）");
+                if (_hiddenList != null)
+                    sb.AppendLine($"隠す部品の一覧: 当たった行 {_hiddenList.MatchedPaths.Count:N0}/{_hiddenList.Lines:N0}   外した 部品 {_hiddenList.RemovedInstances:N0}・三角形 {_hiddenList.RemovedTriangles:N0}・線分 {_hiddenList.RemovedLineSegments:N0}" +
+                                  $"   残り 部品 {_meshInstances:N0}・三角形 {_sceneTriangles:N0}・線分 {_sceneLineSegments:N0}");
+                if (_hidden != null)
+                    sb.AppendLine($"KMX の非表示: 隠した {_hidden.HiddenNodes:N0}（行 {_hidden.RowsUsed}/{_hidden.RowsTotal}・動作モデルなので残した {_hidden.KeptMotionModels}）" +
+                                  $"   見えている部品 {_visibleInstances:N0}（固有のメッシュ {_visibleUniqueMeshes:N0}）・三角形 {_visibleTriangles:N0}");
+                if (_batcher != null)
+                    sb.AppendLine($"まとめて描く: {_batchMode}   MultiMesh {_batcher.MultiMeshes:N0}（インスタンス {_batcher.BatchedInstances:N0}）・1 つずつ {_batcher.SingleInstances:N0}" +
+                                  $"   可動部: {MovableSourceText()} 根 {_mover?.Count ?? _movableRoots.Count:N0}・ノード {_movableNodes:N0}・部品 {_batcher.MovableInstances:N0}" +
+                                  $"   動かす: {(_mover != null ? "する" : "しない")}   作る時間 {_batchBuildMs:0} ms");
             }
 
             switch (_phase)
@@ -955,6 +1106,46 @@ namespace Kmx.Eval
                 ["gpu_ms_1pct"] = Math.Round(MsStats(_gpuMs).worst1, 3),
                 ["script_ms_avg"] = Math.Round(MsStats(_procMs).avg, 3),
                 ["script_ms_1pct"] = Math.Round(MsStats(_procMs).worst1, 3),
+                ["hidden_list"] = _s.HiddenList,
+                ["hidden_list_lines"] = _hiddenList?.Lines ?? 0,
+                ["hidden_list_matched_lines"] = _hiddenList?.MatchedPaths.Count ?? 0,
+                ["hidden_removed_roots"] = _hiddenList?.RemovedRoots ?? 0,
+                ["hidden_removed_nodes"] = _hiddenList?.RemovedNodes ?? 0,
+                ["hidden_removed_instances"] = _hiddenList?.RemovedInstances ?? 0,
+                ["hidden_removed_triangles"] = _hiddenList?.RemovedTriangles ?? 0,
+                ["hidden_removed_line_segments"] = _hiddenList?.RemovedLineSegments ?? 0,
+                ["kmx_moving_units_removed_by_hidden"] = _matchedRemoved,
+                ["kmx_hidden"] = _s.KmxHidden,
+                ["kmx_hidden_rows_total"] = _hidden?.RowsTotal ?? 0,
+                ["kmx_hidden_rows_used"] = _hidden?.RowsUsed ?? 0,
+                ["kmx_hidden_nodes"] = _hidden?.HiddenNodes ?? 0,
+                ["kmx_hidden_kept_motion_models"] = _hidden?.KeptMotionModels ?? 0,
+                ["kmx_hide_ms"] = Math.Round(_hideMs, 1),
+                ["visible_instances"] = _visibleInstances,
+                ["visible_unique_meshes"] = _visibleUniqueMeshes,
+                ["visible_triangles"] = _visibleTriangles,
+                ["batch"] = _batchMode,
+                ["move"] = _mover != null,
+                ["multimeshes"] = _batcher?.MultiMeshes ?? 0,
+                ["batched_instances"] = _batcher?.BatchedInstances ?? 0,
+                ["single_instances"] = _batcher?.SingleInstances ?? 0,
+                ["batch_build_ms"] = Math.Round(_batchBuildMs, 1),
+                ["movable_source"] = _movableSource,
+                ["kmx_json"] = _s.KmxJson,
+                ["kmx_units_total"] = _kmx?.UnitsTotal ?? 0,
+                ["kmx_moving_units"] = _kmx?.MovingUnits.Count ?? 0,
+                ["kmx_moving_units_matched"] = _matchedUnits.Count,
+                ["kmx_match_ms"] = Math.Round(_matchMs, 1),
+                ["movable_roots"] = _mover?.Count ?? _movableRoots.Count,
+                ["movable_nodes"] = _movableNodes,
+                ["movable_instances"] = _batcher?.MovableInstances ?? 0,
+                ["movable_in_batches"] = _batcher?.MovableInBatches ?? 0,
+                ["move_ms_avg"] = Math.Round(MsStats(_moveMs).avg, 3),
+                ["move_ms_1pct"] = Math.Round(MsStats(_moveMs).worst1, 3),
+                ["matched_units"] = _matchedUnits,
+                ["kmx_moving_units_unmatched"] = _kmx == null ? new List<string>() :
+                    _kmx.MovingUnits.Select(u => $"{u.Name}（{u.Acts}）group={u.Group} model={u.Model}")
+                        .Where(t => !_matchedUnits.Any(m => m.StartsWith(t.Substring(0, t.IndexOf('）') + 1)))).ToList(),
                 ["mesh_shared"] = MeshShared,
                 ["mesh_instances_per_unique"] = _uniqueMeshes == 0 ? 0 : Math.Round((double)_meshInstances / _uniqueMeshes, 2),
                 ["max_fps"] = Engine.MaxFps,
@@ -978,7 +1169,9 @@ namespace Kmx.Eval
                 "mesh_instances,unique_meshes,gltf_meshes,mesh_shared,materials,scene_triangles,scene_line_segments," +
                 "proc_private_mb_after_load,proc_private_delta_mb,godot_static_mb,godot_static_peak_mb,video_mb," +
                 "fps_avg,fps_1pct_low,frame_ms_max,cpu_render_ms_avg,cpu_render_ms_1pct,gpu_ms_avg,gpu_ms_1pct,script_ms_avg,script_ms_1pct," +
-                "draw_calls_avg,drawn_triangles_avg,first_file";
+                "draw_calls_avg,drawn_triangles_avg,kmx_hidden_nodes,visible_instances,visible_unique_meshes,visible_triangles," +
+                "batch,move,multimeshes,batched_instances,single_instances,batch_build_ms," +
+                "movable_source,movable_roots,movable_instances,move_ms_avg,move_ms_1pct,first_file";
             // 列が変わった古い CSV は名前を変えて残し、新しく書き始める
             if (File.Exists(csvPath))
             {
@@ -1010,6 +1203,12 @@ namespace Kmx.Eval
                     F(MsStats(_gpuMs).avg, "0.000"), F(MsStats(_gpuMs).worst1, "0.000"),
                     F(MsStats(_procMs).avg, "0.000"), F(MsStats(_procMs).worst1, "0.000"),
                     Avg(_drawCalls).ToString("0.0", inv), Avg(_primitives).ToString("0", inv),
+                    (_hidden?.HiddenNodes ?? 0).ToString(inv), _visibleInstances.ToString(inv), _visibleUniqueMeshes.ToString(inv), _visibleTriangles.ToString(inv),
+                    _batchMode, _mover != null ? "1" : "0",
+                    (_batcher?.MultiMeshes ?? 0).ToString(inv), (_batcher?.BatchedInstances ?? 0).ToString(inv),
+                    (_batcher?.SingleInstances ?? 0).ToString(inv), F(_batchBuildMs, "0.0"),
+                    _movableSource, (_mover?.Count ?? _movableRoots.Count).ToString(inv), (_batcher?.MovableInstances ?? 0).ToString(inv),
+                    F(MsStats(_moveMs).avg, "0.000"), F(MsStats(_moveMs).worst1, "0.000"),
                     Csv(_files.FirstOrDefault() ?? ""),
                 };
                 w.WriteLine(string.Join(",", cols));
