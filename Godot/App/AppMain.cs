@@ -33,6 +33,9 @@ namespace Kmx.App
         Floor _floor;
         Label _hud;
         PanelContainer _hudPanel;
+        KmxLoadingScreen _loading;
+        uint _cullMask;   // 読み込み中は 3D を描かない（KMX の BeginLoadCulling）。元の値
+        bool _splashMidShot;
         bool _ready;
         string _error = "";
 
@@ -76,6 +79,9 @@ namespace Kmx.App
 
         public override void _Ready()
         {
+            // 読み込み画面は場面が始まった時から出す（KMX の KmxLoadingScreen は場面を読んだ直後に作られ、作った時から出ている）
+            _loading = new KmxLoadingScreen();
+            AddChild(_loading);
             MeshQuantizationExtension.Register();
             _s = AppSettings.Load();
             CadScene.SetupViewport(GetViewport());
@@ -144,6 +150,9 @@ namespace Kmx.App
             {
                 Fail("読み込みで止まりました: " + e.Message);
                 GD.PushError(e.ToString());
+                // 止まっても読み込み画面のままにしない（KMX は止まると画面のままになるので、メニューの例外でも最後まで進める）
+                KmxLoad.End();
+                EndLoadCulling();
                 _ready = true;
                 UpdateHud();
                 if (_s.Shot) GetTree().Quit(1);
@@ -154,8 +163,13 @@ namespace Kmx.App
         {
             var files = _s.GlbFiles();
             _hud.Text = $"読み込み中…（GLB {files.Count} 個）";
-            // 「読み込み中」を一度描いてから読み始める
-            await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            // KMX の LoadParameter の始め：isLoading・棒は段 0・一言・読み込み中はカメラが 3D を描かない（BeginLoadCulling）
+            KmxLoad.Begin();
+            KmxLoad.SetProgress(0, LoadStages, 0);
+            KmxLoad.SetLabel("Loading Prefab Files");
+            BeginLoadCulling();
+            // 読み込み画面を一度描いてから読み始める
+            await NextFrame();
 
             var sw = Stopwatch.StartNew();
             if (!string.IsNullOrEmpty(_s.Units))
@@ -194,6 +208,8 @@ namespace Kmx.App
             var lineMat = CadScene.OpaqueLineMaterial(AppSettings.LineGray);
             foreach (var path in files)
             {
+                // 段 0：モデルを 1 つ読むごとに進める（KMX の LoadAddressablePrefabs。読む間はフレームが回る）
+                if (KmxLoad.SetProgress(0, LoadStages, (float)_glbCount / Math.Max(1, files.Count))) await NextFrame();
                 _glbCount++;
                 var doc = new GltfDocument();
                 var state = new GltfState();
@@ -224,8 +240,11 @@ namespace Kmx.App
             if (_hidden != null && _units != null)
                 foreach (var c in _units.Units.Where(u => u.Move != null).SelectMany(u => u.Children).Where(IsInstanceValid).Distinct())
                     if (_hidden.UnderPending(c, out var self)) childUnderHidden.Add((c, self));
-            var builtRoots = BuildUnits();
+            var builtRoots = await BuildUnits();
+            await OrganizeUnits();
+            // KMX の可動部の整理の後：非表示を当てる（SetActive(false)）。当てた後、隠れた機構は動かさない
             _hidden?.RemovePending(MechKeepNodes());
+            _mechs?.ApplyHidden();
             foreach (var (c, self) in childUnderHidden)
                 GD.Print($"[KMX] 非表示の下にあった子のモデル: {(_units.OriginalNames.TryGetValue(c, out var on) ? on : "?")}（{(self ? "自分が非表示" : "親が非表示")}）→ " +
                          (IsInstanceValid(c) && c.IsInsideTree() ? (c.IsVisibleInTree() ? "残った（付け替えで外へ出た）" : "見えなくした") : "外した") +
@@ -233,7 +252,6 @@ namespace Kmx.App
             builtRoots = builtRoots.Where(n => IsInstanceValid(n) && n.IsInsideTree() && n.IsVisibleInTree()).ToList();
             if (_build != null)
             {
-                _mechs = new ExMechRuntime(_build);
                 // 選んだ部品から動作ユニットを引く（入れ物のノード → ユニット）
                 foreach (var u in _build.Units.Where(u => u.hasMotion && !u.destroyed))
                     if (u.unitObject is NodeFrame nf && IsInstanceValid(nf.Node) && nf.Node.IsInsideTree()) _unitByNode[nf.Node] = u;
@@ -282,6 +300,11 @@ namespace Kmx.App
             if (_units != null) WriteUnmatched();
             ApplyTests();
 
+            // KMX の LoadParameter の終わり：棒を 100%（変わったら 1 フレーム返す）→ isLoaded → 3D を描き始める（EndLoadCulling）
+            if (KmxLoad.SetProgress(LoadStages, LoadStages, 0)) await NextFrame();
+            KmxLoad.End();
+            EndLoadCulling();
+            // 最初に描けるまで：3D を描いた最初のフレーム（今までと同じ測り方。読み込み画面の退場はこの後）
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             _loadMs = sw.Elapsed.TotalMilliseconds;
             GC.Collect();
@@ -296,7 +319,7 @@ namespace Kmx.App
         /// KmxUnitBuild で入れ物・拡張機構の親子を組む（動作設定がある時だけ）。くっつけずに部品のまま残す根（入れ物を付けたユニットの入れ物）を返す。
         /// 入れ物などの新しいノードは Model の直下に作る（KMX の new GameObject は場面の根。Model は原点・回転なし）
         /// </summary>
-        List<Node3D> BuildUnits()
+        async System.Threading.Tasks.Task<List<Node3D>> BuildUnits()
         {
             var roots = new List<Node3D>();
             if (_unitDefs == null) return roots;
@@ -316,13 +339,70 @@ namespace Kmx.App
                 MeshBounds = f => f is NodeFrame { Node: MeshInstance3D { Mesh: { } mesh } } ? UnityBox(mesh.GetAabb()) : null,
                 PathOf = f => f is NodeFrame nf ? _units.PathOf(nf.Node) : ExMechLooseParts.FullPath(f),
             };
-            _build.Build();
+            // KMX の LoadParameter のユニットの繰り返し（段 2）：1 ユニットずつ組み、棒が 3% 以上進んだら 1 フレーム返す。
+            // 拡張機構の Start（ApplyPivot・機構の Initialize）は、Unity と同じく、付けた後の最初のフレームの区切りで行う。
+            // 繰り返しの後、取付先へ付け替えてから必ず 1 フレーム返す（KMX の「下のオブジェクト取得時に NULL にならないように」）
+            _mechs = new ExMechRuntime();
+            foreach (var step in _build.Steps())
+            {
+                bool frame;
+                if (step.Attached) frame = true;
+                else
+                {
+                    KmxLoad.SetLabel($"Loading Unit : {step.UnitName}");
+                    frame = KmxLoad.SetProgress(2, LoadStages, (float)step.Index / step.Count);
+                }
+                if (!frame) continue;
+                await NextFrame();
+                // --shot-splash：ユニットを組む段の半ばで 1 回撮る（読み込み画面の途中）
+                if (_s.ShotSplash && !_splashMidShot && !step.Attached && step.Index * 2 >= step.Count) { SaveSplashShot("mid"); _splashMidShot = true; }
+                foreach (var u in _build.TakePendingStarts())
+                {
+                    _build.StartExMech(u);
+                    _mechs.Init(u);
+                }
+            }
             foreach (var u in _build.Units.Where(u => u.hasMotion && !u.destroyed))
                 roots.Add(((NodeFrame)u.unitObject).Node);
             foreach (var n in _build.Notes.Distinct()) GD.Print("[KMX] 組み方: " + n);
             foreach (var u in _build.Units.Where(u => u.ex != null))
                 foreach (var d in u.ex.details) GD.Print($"[KMX] 拡張機構 {u.Def.name}: {d}");
             return roots;
+        }
+
+        /// <summary>
+        /// KMX の可動部の整理（段 3）：入れ物の MovableObject を入れ物の名前の順に並べ、1 つずつ「Organize Unit : 入れ物の名前」と棒を進める。
+        /// Godot 版は可動部を入れ物の木へ移す所を写していないので、棒と一言だけ（画面の見え方を KMX と同じにする）
+        /// </summary>
+        async System.Threading.Tasks.Task OrganizeUnits()
+        {
+            if (_build == null) return;
+            var names = _build.Units.Where(u => !u.destroyed && u.unitObject != null).Select(u => u.Def.name).ToList();
+            names.Sort((a, b) => a.CompareTo(b));
+            for (int i = 0; i < names.Count; i++)
+            {
+                KmxLoad.SetLabel($"Organize Unit : {names[i]}");
+                if (KmxLoad.SetProgress(3, LoadStages, (float)i / names.Count)) await NextFrame();
+            }
+        }
+
+        /// <summary>KMX の ParameterLoader の棒の段の数（devMax）</summary>
+        const int LoadStages = 4;
+
+        /// <summary>1 フレーム返す（KMX の yield return null）</summary>
+        SignalAwaiter NextFrame() => ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+
+        /// <summary>読み込み中はカメラが 3D を描かない（KMX の BeginLoadCulling。読み込み画面は 2D なので映る）</summary>
+        void BeginLoadCulling()
+        {
+            if (_camera.CullMask != 0) _cullMask = _camera.CullMask;
+            _camera.CullMask = 0;
+        }
+
+        /// <summary>止めた 3D の描画を戻す（KMX の EndLoadCulling）</summary>
+        void EndLoadCulling()
+        {
+            if (_cullMask != 0) _camera.CullMask = _cullMask;
         }
 
         /// <summary>Godot の AABB（ノードの座標）→ Unity の座標の箱（角を直して取り直す。鏡写しなので軸に沿ったまま）</summary>
@@ -526,8 +606,30 @@ namespace Kmx.App
             GD.PushError(msg);
         }
 
+
+        /// <summary>--shot-splash：今の画面を app_splash_<tag>_<時刻>.png に書く</summary>
+        void SaveSplashShot(string tag)
+        {
+            var dir = _s.OutDirAbsolute;
+            Directory.CreateDirectory(dir);
+            var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            var path = Path.Combine(dir, $"app_splash_{tag}_{stamp}.png");
+            GetViewport().GetTexture().GetImage()?.SavePng(path);
+            GD.Print($"[KMX] 読み込み画面を撮った（{tag}）: {path}");
+        }
         async System.Threading.Tasks.Task ShotAsync()
         {
+            // 読み込み画面の退場を待つ（--shot-splash の時は、退場の途中を撮る）
+            bool exitShot = false;
+            while (_loading.Showing)
+            {
+                if (_s.ShotSplash && !exitShot && _loading.ExitElapsed >= 0.45f)
+                {
+                    SaveSplashShot("exit");
+                    exitShot = true;
+                }
+                await NextFrame();
+            }
             for (int i = 0; i < 30; i++) await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             // 読み込み直後の 1 秒（fps の数字は 1 秒の平均）を外して、2 秒の間の本当の fps を測る。--test-manual の時は、選んだ機構を往復させながら測る
             _testSweep = _s.TestManual ? 1 : 0;

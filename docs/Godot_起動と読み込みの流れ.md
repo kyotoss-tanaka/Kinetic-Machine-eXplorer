@@ -86,3 +86,14 @@ KMX は refine-URP（読むだけ）のコードから。2026-12-13 時点。
 - 進み具合は KMX と同じ `loadProgress`・`loadLabel`・`isLoading`・`isLoaded` を持ち、`LoadCore()` の段で同じ値・同じ一言を入れる（GLB 1 本ごと＝段 0、ユニットの組み方＝段 2、可動部の整理＝段 3）。
 - 重い所で 1 フレーム返す（GLB 1 本ごと・組む所・くっつける所の前後）。読み込み中は 3D を描かない（カメラの cull_mask を 0 に。KMX の BeginLoadCulling）。
 - 最初に描けるまでの時間は今と同じ測り方（最初の 3D のフレーム）。退場の 1 秒はその後。
+
+## 5. 作った結果（12/13）
+
+- `Godot/App/KmxLoadingScreen.cs`：`KmxLoad`（`IsLoading`・`IsLoaded`・`Progress`・`Label`、`SetProgress(段, 段の数, 値)` は KMX と同じく 3% を超えて変わった時だけ true＝1 フレーム返す）と、画面（`KmxLoadingScreen`）。見た目・鼓動・棒・%・一言・最低 1 秒・カーテン分割の退場（中身 0.35 秒・継ぎ目の光 0.9 秒・開き 0.8 秒、計 1.0 秒）は KMX の数字のまま。大きさは KMX の CanvasScaler（1920×1080・match 0.5）と同じ計算。
+- `LoadCore()`：段 0「Loading Prefab Files」（GLB 1 本ごと）、段 2「Loading Unit : {名前}」（ユニット 1 つごと・腕に付け替えた後は必ず 1 フレーム返す）、段 3「Organize Unit : {名前}」、最後に段 4。読み込み中はカメラの cull_mask を 0（KMX の BeginLoadCulling）。例外の時も画面を閉じて cull_mask を戻す。
+- 3 の 8（順の違い）：機構の Initialize をユニットの繰り返しの中へ移した。KMX の `ExMechScript.Start` と同じく、AddComponent した次の 1 フレーム（繰り返しの yield の後）、非表示を外す前に行う（`KmxUnitBuild.Steps()` → `StartExMech` → `ExMechRuntime.Init`）。非表示の部品に入った機構は外した後で止める（`ApplyHidden`）。
+- boot_splash：背景 #0b0e15・ロゴなし。
+- 読み直し（F5・動作設定）は、`KmxLoad.Begin()` から同じ流れを呼べば同じ画面が出る（画面は消さずに持っている）。
+- 7603 で数は変わらない：非表示 7,783・可動部 44・子のモデル 34・機構 6・付け替え 18。fps 60。
+- 最初に描けるまで：5.5 秒 → 6.2 秒（約 0.7 秒増）。1 フレーム返す所が約 50 回あり、読み込み中は 60fps に合わせるため。KMX も読み込み中は `LoadingFrameRate = 60`・vSync 0 で同じ返し方をしているので、KMX と同じ形にした結果。軽く速くする作業で見直す。
+- 見比べ：`CAD\Test\app\splash_compare.png`（KMX と Godot の、読み込みの途中と退場の途中）。撮り方は `--shot-splash=1`（Godot）、KMX.exe は窓を 0.25 秒ごとに写し取り。

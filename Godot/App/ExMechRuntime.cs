@@ -23,7 +23,9 @@ namespace Kmx.App
             /// <summary>ピストンクランク・揺動の毎フレームの置き直し（Core の Renew）</summary>
             public System.Action Renew;
             /// <summary>機構を動かしている（解けてつないだ）。false の時は Status が動かない理由</summary>
-            public bool Running => (Parallel?.linkSolverReady ?? false) || Renew != null;
+            public bool Running => !Inactive && ((Parallel?.linkSolverReady ?? false) || Renew != null);
+            /// <summary>非表示で場面から外れた（動かさない）</summary>
+            public bool Inactive;
             public string Status = "";
         }
 
@@ -31,26 +33,36 @@ namespace Kmx.App
 
         public Mech Of(KmxUnitBuild.Unit u) => Mechs.FirstOrDefault(m => m.Unit == u);
 
-        public ExMechRuntime(KmxUnitBuild build)
+        /// <summary>
+        /// 機構 1 つを Core の解き方につなぐ（KMX の ExMechScript.Start → Initialize の後半）。
+        /// KMX と同じく、組む途中（ユニットの繰り返しの区切り）で呼ぶ。非表示はまだ当てていないので、隠れる部品の位置も読める
+        /// </summary>
+        public Mech Init(KmxUnitBuild.Unit u)
         {
-            foreach (var u in build.Units.Where(u => u.ex != null))
+            var m = new Mech { Unit = u };
+            Mechs.Add(m);
+            switch (u.ex.type)
             {
-                var m = new Mech { Unit = u };
-                Mechs.Add(m);
-                // 非表示で外れた機構（入れ物か腕の入れ物が場面に無い）は動かさない（KMX でも無効の物は FixedUpdate が回らない）
-                if (!InScene(u.unitObject) || !InScene(u.ex.exObj))
-                {
-                    m.Status = "非表示で場面から外れたので動かさない";
-                    GD.Print($"[KMX] 機構 {u.Def.name}: {m.Status}");
-                    continue;
-                }
-                switch (u.ex.type)
-                {
-                    case 3: InitParallel(m); break;
-                    case 4: InitSwing(m); break;
-                    case 5: InitPiston(m); break;
-                    default: m.Status = $"種類 {u.ex.type}：まだつないでいない"; break;
-                }
+                case 3: InitParallel(m); break;
+                case 4: InitSwing(m); break;
+                case 5: InitPiston(m); break;
+                default: m.Status = $"種類 {u.ex.type}：まだつないでいない"; break;
+            }
+            GD.Print($"[KMX] 機構 {u.Def.name}: {m.Status}");
+            return m;
+        }
+
+        /// <summary>
+        /// 非表示を当てた後：入れ物か腕の入れ物が場面から外れた（見えなくなった）機構は動かさない（KMX でも無効の物は FixedUpdate が回らない）
+        /// </summary>
+        public void ApplyHidden()
+        {
+            foreach (var m in Mechs)
+            {
+                var u = m.Unit;
+                if (InScene(u.unitObject) && InScene(u.ex.exObj)) continue;
+                m.Inactive = true;
+                m.Status = "非表示で場面から外れたので動かさない";
                 GD.Print($"[KMX] 機構 {u.Def.name}: {m.Status}");
             }
         }
@@ -188,6 +200,7 @@ namespace Kmx.App
         {
             foreach (var m in Mechs)
             {
+                if (m.Inactive) continue;
                 m.Parallel?.Renew();
                 m.Renew?.Invoke();
             }

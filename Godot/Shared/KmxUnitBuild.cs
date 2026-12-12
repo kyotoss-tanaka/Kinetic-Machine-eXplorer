@@ -161,15 +161,49 @@ namespace Kmx.Shared
         IFrame Find(string path) => string.IsNullOrEmpty(path) ? null : find(path);
 
         /// <summary>1〜4 を KMX と同じ順で行う</summary>
+        /// <summary>まとめて組む（試験など。拡張機構の Start は全部の後にまとめて行う）</summary>
         public void Build()
         {
+            foreach (var _ in Steps()) { }
+            foreach (var u in TakePendingStarts()) StartExMech(u);
+        }
+
+        /// <summary>組む途中の区切り（KMX の ParameterLoader.LoadParameter のユニットの繰り返しの 1 回と、取付先の付け替えの後）</summary>
+        public readonly record struct Step(int Index, int Count, string UnitName, bool Attached);
+
+        /// <summary>
+        /// 1 段ずつ組む（KMX の LoadParameter と同じ順）：ユニットごとに入れ物・動作・拡張機構（SetUnitSettings）を組んで区切り、
+        /// 全部の後で取付先へ付け替えて区切る。呼ぶ側は区切りで 1 フレーム返し（KMX の yield return null）、
+        /// その時までに付けた拡張機構の Start（ApplyPivot と機構の Initialize）を行う（TakePendingStarts・StartExMech。Unity の Start は次のフレームに走るため）
+        /// </summary>
+        public IEnumerable<Step> Steps()
+        {
             CreateUnitObject();
-            foreach (var u in Units) LoadUnit(u);
+            for (int i = 0; i < Units.Count; i++)
+            {
+                var u = Units[i];
+                LoadUnit(u);
+                if (u.ex != null) pendingStarts.Add(u);
+                yield return new Step(i, Units.Count, u.Def.name, false);
+            }
             foreach (var u in Units)
                 if (u.attachObject != null && u.unitObject != null && !u.destroyed)
                     u.unitObject.parent = u.attachObject;
-            foreach (var u in Units.Where(u => u.ex != null)) StartExMech(u.ex);
+            yield return new Step(Units.Count, Units.Count, "", true);
         }
+
+        readonly List<Unit> pendingStarts = new();
+
+        /// <summary>まだ Start していない拡張機構のユニット（付けた順）を取り出す</summary>
+        public List<Unit> TakePendingStarts()
+        {
+            var list = pendingStarts.ToList();
+            pendingStarts.Clear();
+            return list;
+        }
+
+        /// <summary>拡張機構の Start の前半（ExMechScript.Initialize の ApplyPivot）。機構の Initialize は呼ぶ側（Core の解き方につなぐ所）</summary>
+        public void StartExMech(Unit u) => StartExMech(u.ex);
 
         // ───────── 1. ParameterLoader.CreateUnitObject ─────────
 
