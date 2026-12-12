@@ -21,7 +21,7 @@ namespace Kmx.CoreTests.Mechanisms
         public string Unit = "";
         public Vec3 A, C, J0, Dir0;
         public float Lo, Hi;
-        public List<SwingSolver.PartFrame> Frames = new();
+        public List<PartFrame> Frames = new();
 
         public string Fail;
         public Vec3 Axis;
@@ -54,7 +54,7 @@ namespace Kmx.CoreTests.Mechanisms
             r.Lo = F(input.GetProperty("lo"));
             r.Hi = F(input.GetProperty("hi"));
             foreach (var f in input.GetProperty("frames").EnumerateArray())
-                r.Frames.Add(new SwingSolver.PartFrame(f.GetProperty("part").GetInt32(), Q(f.GetProperty("rot")), f.GetProperty("isPivot").GetBoolean()));
+                r.Frames.Add(new PartFrame(f.GetProperty("part").GetInt32(), Q(f.GetProperty("rot")), f.GetProperty("isPivot").GetBoolean()));
 
             var answer = root.GetProperty("answer");
             if (answer.TryGetProperty("fail", out var fail))
@@ -83,15 +83,15 @@ namespace Kmx.CoreTests.Mechanisms
             return r;
         }
 
-        static float F(JsonElement e) => e.ValueKind == JsonValueKind.Null ? float.NaN : e.GetSingle();
+        internal static float F(JsonElement e) => e.ValueKind == JsonValueKind.Null ? float.NaN : e.GetSingle();
 
-        static Vec3 V(JsonElement e)
+        internal static Vec3 V(JsonElement e)
         {
             var a = Arr(e, 3);
             return new Vec3(a[0], a[1], a[2]);
         }
 
-        static Quat Q(JsonElement e)
+        internal static Quat Q(JsonElement e)
         {
             var a = Arr(e, 4);
             return new Quat(a[0], a[1], a[2], a[3]);

@@ -1,14 +1,14 @@
 using System;
 using Kmx.Core.Math3D;
+using Kmx.Core.Mechanisms;
 using Xunit;
 
 namespace Kmx.CoreTests.Mechanisms
 {
     /// <summary>
     /// ピストンクランク機構の試験（手で解ける形）。
-    /// 解く物は PistonCrank（下）を通して呼ぶ。Core に PistonCrankSolver が入るまでは、Unity の ExMechPistonCrankInfo の写し
-    /// （PistonCrankUnityCopy）を指している。Core に入ったら、PistonCrank を Core の物に向け替え、写しは消す。
-    /// Unity が書き出す答え（piston_*.json）と比べる試験は、書き出しの形が決まってから足す。
+    /// 解く物は Core の PistonCrankSolver（refine-URP 822349f で Unity の ExMechPistonCrankInfo から移った）。
+    /// Unity が書き出した答え（piston_*.json）との比べは PistonCrankRecordTests。
     /// </summary>
     public class PistonCrankTests
     {
@@ -48,7 +48,7 @@ namespace Kmx.CoreTests.Mechanisms
         public void 手の形_ストロークからクランク角を解く(double thDeg)
         {
             float s = (float)StrokeFor(thDeg);
-            var g = new PistonCrank.Geom(J0, C, K0, Vec3.forward, D);
+            var g = new PistonCrankSolver.Geom(J0, C, K0, Vec3.forward, D);
             float th = g.SolveFromStart(s, out bool ok);
             Assert.True(ok);
             Assert.InRange(th, (float)thDeg - 0.01f, (float)thDeg + 0.01f);
@@ -66,12 +66,12 @@ namespace Kmx.CoreTests.Mechanisms
         {
             // J が一番遠いのは K が +X の上（θ = −90°。外の死点）：x = r + l。一番近いのは θ = +90°（内の死点）：x = l − r
             double sOut = Rr + Ll - X0, sIn = Ll - Rr - X0;
-            var t = PistonCrank.TryAxis(J0, C, K0, Vec3.forward, D, (float)(sIn * 0.9), (float)(sOut * 0.9));
+            var t = PistonCrankSolver.TryAxis(J0, C, K0, Vec3.forward, D, (float)(sIn * 0.9), (float)(sOut * 0.9));
             Assert.True(t.pass, t.reason);
             Assert.True(t.thHi < 0 && t.thLo > 0, $"thLo = {t.thLo}・thHi = {t.thHi}");
-            Assert.True(t.maxDev < PistonCrank.TipTolerance);
+            Assert.True(t.maxDev < PistonCrankSolver.TipTolerance);
 
-            var far = PistonCrank.TryAxis(J0, C, K0, Vec3.forward, D, (float)(sIn * 0.9), (float)(sOut + 0.01));
+            var far = PistonCrankSolver.TryAxis(J0, C, K0, Vec3.forward, D, (float)(sIn * 0.9), (float)(sOut + 0.01));
             Assert.False(far.pass);
             Assert.Contains("届かない", far.reason);
         }
@@ -81,7 +81,7 @@ namespace Kmx.CoreTests.Mechanisms
         {
             // 外の死点（θ = −90°）の手前まで引くと、2 つの解の間の半分（half）が小さくなる
             double sOut = Rr + Ll - X0;
-            var t = PistonCrank.TryAxis(J0, C, K0, Vec3.forward, D, 0f, (float)(sOut * 0.999));
+            var t = PistonCrankSolver.TryAxis(J0, C, K0, Vec3.forward, D, 0f, (float)(sOut * 0.999));
             Assert.True(t.pass, t.reason);
             Assert.True(t.NearDead, $"minHalf = {t.minHalf}");
             Assert.InRange(t.thHi, -90f, -80f);
@@ -91,8 +91,8 @@ namespace Kmx.CoreTests.Mechanisms
         public void 手の形_全体を回しても角度は同じ()
         {
             var rot = Quat.Euler(20f, 35f, 50f);
-            var g0 = new PistonCrank.Geom(J0, C, K0, Vec3.forward, D);
-            var g1 = new PistonCrank.Geom(rot * J0, rot * C, rot * K0, rot * Vec3.forward, rot * D);
+            var g0 = new PistonCrankSolver.Geom(J0, C, K0, Vec3.forward, D);
+            var g1 = new PistonCrankSolver.Geom(rot * J0, rot * C, rot * K0, rot * Vec3.forward, rot * D);
             foreach (var thDeg in new[] { -60.0, -30.0, 0.0, 30.0, 45.0 })
             {
                 float s = (float)StrokeFor(thDeg);

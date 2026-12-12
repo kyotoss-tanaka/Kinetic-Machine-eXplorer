@@ -212,19 +212,23 @@ KMX の写しで足した（`Godot/App/Floor.cs`）。
   - 直す前の答えは `CAD/Test/swing_before_atan2/` にある（その時の maxDev は Unity 5.1µm・.NET 84.7µm で、合わなかった）。
 - **読む形の試験**: 書き出しと同じ形で手の形の答えを書き、読んで比べると違いが 0 になる。答えをずらすと違いとして出る。
 
-## Core の試験：ピストンクランク機構（用意）
+## Core の試験：ピストンクランク機構（PistonCrankSolver）
 
-Core に PistonCrankSolver が入る前に、手で解ける形の試験を先に作った（`CoreTests/Mechanisms/PistonCrankTests.cs`）。
+`CoreTests/Mechanisms/` に置いた。解く物は Core の PistonCrankSolver（refine-URP 822349f で Unity の ExMechPistonCrankInfo から移った。回る軸の決め方は揺動と共通の AxisSearch）。
+Core に入る前に、Unity の写し（`PistonCrankUnityCopy.cs`）で手の形の試験を先に作っておき、Core が入った時に向け替えて写しを消した。
 
-- **手の形**: クランクの長さ 0.05 m、コンロッド 0.2 m、ロッドは +X へ動く、回る軸 Z。初めのクランクは真上。
+- **手の形**（`PistonCrankTests.cs`）: クランクの長さ 0.05 m、コンロッド 0.2 m、ロッドは +X へ動く、回る軸 Z。初めのクランクは真上。
   - クランク角 −60°・−30°・30°・45° になるストロークを、倍精度で手の式から出し、角度・連結ピンの位置・コンロッドの角度・長さを確かめる。
   - 届く範囲は死点まで（外の死点 θ = −90°、内の死点 θ = +90°）。外へ出ると「届かない」で不合格。
   - 外の死点の手前まで引くと、2 つの解が近い（NearDead）。
   - 全体を回しても角度は同じ。
-- **解く物**: 試験は `PistonCrank` という口を通して呼ぶ。
-  - 今は、Unity の ExMechPistonCrankInfo の Geom・TryAxis と ExMechBranch の写し（`PistonCrankUnityCopy.cs`。式は変えず、型だけ Core にした物）を指している。
-  - Core に入ったら Core の物に向け替え、写しは消す。
-- **Unity の答え（piston_*.json）と比べる試験**: 書き出しの形が決まってから足す。揺動と同じく、`KMX_TEST_WORK_DIR` の下の `CAD/Test` から読み、無い時は飛ばす。
+  - 7 つとも、写しの時と同じく Core で通った。
+- **Unity の答えと比べる**（`PistonCrankRecordTests.cs`・`PistonRecord.cs`）: Unity の PistonTestRecord が書き出す `piston_<ユニット>.json` を読み、同じ入力で解き直して比べる。揺動と同じ形・同じ許し。
+  - 比べる物: 軸・軸の名前・合格・thLo／thHi・maxDev・radial・minHalf・minGap・minGapAt・コンロッドの長さ・クランク半径、11 の刻みの θ・コンロッドの角度・連結点・ロッドの先・解けたか。
+  - ログ: Core が作る行（回る軸の試し・知らせ・警告）が Unity のログの全部にあるか、1 行の中ほど（軸・範囲・長さ）が同じか、コンロッドが短すぎる警告のあるなし。頭と終わり（機構の名前・ユニット・OK/NG）と部品の名前の行は Unity 側で作るので見ない。
+  - 置き場は `KMX_TEST_WORK_DIR` の下の `CAD/Test/piston_*.json`。無い時は飛ばす。
+- **7603 の結果**（ジョーゴ 4 ユニット、822349f の Unity で書き出し直した物）: 4 ファイル・44 の刻みが、上の許しで全部一致し、ログの違いも 0。揺動（swing_*.json、書き出し直した物）も違い 0 のまま。
+- **読む形の試験**: 書き出しと同じ形で手の形の答えを書き、読んで比べると違いが 0 になる。答えをずらすと違いとして出る。
 
 ## 可動部を KMX と同じに引く準備（UnitInfo.json と Transform.Find の写し）
 

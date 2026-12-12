@@ -42,13 +42,13 @@ namespace Kmx.CoreTests.Mechanisms
         // 届く範囲：|A→J| は |C−A| − r 〜 |C−A| + r（|C−A| = √(r² + L²)）。その中で
         const float HLo = -0.05f, HHi = 0.1f;
 
-        static List<SwingSolver.PartFrame> AlignedFrames(Quat rot)
+        static List<PartFrame> AlignedFrames(Quat rot)
         {
-            var f = new List<SwingSolver.PartFrame>();
+            var f = new List<PartFrame>();
             for (int part = 0; part < 3; part++)
             {
-                f.Add(new SwingSolver.PartFrame(part, rot, false));
-                f.Add(new SwingSolver.PartFrame(part, rot, true));
+                f.Add(new PartFrame(part, rot, false));
+                f.Add(new PartFrame(part, rot, true));
             }
             return f;
         }
@@ -266,7 +266,7 @@ namespace Kmx.CoreTests.Mechanisms
         }
 
         // SwingTestRecord.Write の写し（数の書き方も同じ "R"・null）
-        static string WriteLikeUnity(string unit, Vec3 a, Vec3 c, Vec3 j0, Vec3 dir0, float lo, float hi, List<SwingSolver.PartFrame> frames, SwingSolver.AxisChoice choice)
+        static string WriteLikeUnity(string unit, Vec3 a, Vec3 c, Vec3 j0, Vec3 dir0, float lo, float hi, List<PartFrame> frames, SwingSolver.AxisChoice choice)
         {
             static string F(float f) => float.IsNaN(f) || float.IsInfinity(f) ? "null" : f.ToString("R", CultureInfo.InvariantCulture);
             static string V(Vec3 v) => $"[{F(v.x)}, {F(v.y)}, {F(v.z)}]";
