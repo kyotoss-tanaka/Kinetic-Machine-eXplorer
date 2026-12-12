@@ -56,7 +56,7 @@ namespace Kmx.CoreTests.Mechanisms
         static string LogNorm(string s) => Regex.Replace(NoMinusZero(s), @"(0\.00(?:mm|°))（-?[0-9.]+°）", "$1（…）");
 
         /// <summary>
-        /// リンク（スロット 2・5）の root の親：記録には親が書かれていないので、答えの角度ごとの姿勢から推す。
+        /// リンク（スロット 2・5）の root の親：parentSlots の無い古い書き出しだけ、答えの角度ごとの姿勢から推す（新しい書き出しでは、推した物と parentSlots が同じかを確かめる）。
         /// リンクは解き方が回さない（位置だけ置く）ので、向きは親に付いて回る。角度ごとに「リンクの向き ÷ 候補の向き」が初めと同じ（0.001° 以内）候補の中で、
         /// 一番よく合う物を親とする。リンクが回らない時・合う候補が無い時は動かない親（null）
         /// </summary>
@@ -75,6 +75,21 @@ namespace Kmx.CoreTests.Mechanisms
                 if (dev < bestDev) { bestDev = dev; best = c; }
             }
             return best;
+        }
+
+        /// <summary>
+        /// スロットの root の親（試験の親子の番号：−1＝主軸、0〜＝スロット、null＝動かない親）。
+        /// 書き出しの parentSlots（−2＝主軸、−1＝親なし）を使う。parentSlots の無い古い書き出し（移す前の答え）だけ、リンク（2・5）を InferParentSlot で推す
+        /// </summary>
+        public static int? ParentOf(ParallelRecord rec, int slot)
+        {
+            if (rec.ParentSlots != null)
+            {
+                if (slot >= rec.ParentSlots.Count) return null;
+                var p = rec.ParentSlots[slot];
+                return p == -2 ? -1 : p < 0 ? null : p;
+            }
+            return slot == 2 || slot == 5 ? InferParentSlot(rec, slot) : null;
         }
 
         /// <summary>
@@ -137,14 +152,12 @@ namespace Kmx.CoreTests.Mechanisms
             };
             var run = new Run();
             var defs = rec.Slots.Select(Def).ToList();
-            foreach (var link in new[] { 2, 5 })
+            for (int i = 0; i < defs.Count; i++)
             {
-                if (link < defs.Count && defs[link].Has)
-                {
-                    var d = defs[link];
-                    d.ParentSlot = InferParentSlot(rec, link);
-                    defs[link] = d;
-                }
+                if (!defs[i].Has) continue;
+                var d = defs[i];
+                d.ParentSlot = ParentOf(rec, i);
+                defs[i] = d;
             }
             run.Rig = new TestParallelLinkRig(Def(rec.Main), defs, rec.MainDir, rec.IsDouble);
             var s0 = run.Solver = new ParallelLinkSolver(run.Rig, rec.IsDouble, rec.MainDir, rec.Slots.Count);
@@ -317,6 +330,32 @@ namespace Kmx.CoreTests.Mechanisms
             }
             Report("", files, true, out var bad);
             Assert.Equal(0, bad);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData(TestRecords.D974BeforeCore)]
+        public void 書き出しのparentSlotsと推した親が同じ(string sub)
+        {
+            var files = TestRecords.Find("parallel_*.json", sub, out var skip);
+            if (files == null)
+            {
+                _out.WriteLine(skip);
+                return;
+            }
+            foreach (var f in files)
+            {
+                var rec = ParallelRecord.Load(f);
+                if (rec.ParentSlots == null)
+                {
+                    _out.WriteLine("parentSlots の無い書き出し（飛ばす）");
+                    continue;
+                }
+                _out.WriteLine($"parentSlots [{string.Join(",", rec.ParentSlots)}]");
+                foreach (var link in new[] { 2, 5 })
+                    if (link < rec.Slots.Count && rec.Slots[link].HasModel)
+                        Assert.Equal(ParentOf(rec, link), InferParentSlot(rec, link));
+            }
         }
 
         [Fact]

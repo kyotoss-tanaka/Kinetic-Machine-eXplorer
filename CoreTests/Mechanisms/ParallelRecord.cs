@@ -13,7 +13,7 @@ namespace Kmx.CoreTests.Mechanisms
     ///               "frames": [ { "part": 部位の名前, "pivot", "rot": [x,y,z,w] } ] },
     ///     スロット＝{ "name", "hasModel", "rootIsModel", "root": 姿勢, "model": 姿勢 }、姿勢＝{ "pos", "rot", "localRot", "localEuler", "parentRot" } か null
     ///   "answer": { "solver": "fourBar"/"legacy"/"sameAngle", "lo", "hi", "rangeNote", "linkN", "linkU", "linkV", "linkR", "rodLenInPlane",
-    ///               "initJ2": [x,y], "initDir1", "initDir3", "dirs": [..], "offsets": [..], "tableStep", "tableJ": [[x,y]..], "tablePlate": [..],
+    ///               "initJ2": [x,y], "initDir1", "initDir3", "dirs": [..], "offsets": [..], "tableStep", "tableJ": [[x,y]..], "tablePlate": [..], "parentSlots": [..]（新しい書き出しだけ）,
     ///               "samples": [ { "angle", "ok", "dev1", "dev2", "roots": [姿勢（スロット 0〜）] } ], "logLine", "logFull" } }
     /// 値は Unity の座標（左手系）のまま。数が無い所は null で書かれるので、NaN にする。
     /// </summary>
@@ -56,6 +56,11 @@ namespace Kmx.CoreTests.Mechanisms
         public List<Vec3> Dirs = new(), Offsets = new();
         public List<(float x, float y)> TableJ = new();
         public List<float> TablePlate = new();
+        /// <summary>
+        /// スロットごとの、初期化の後の root の親（スロットの番号。−2＝主軸、−1＝スロットではない・親なし）。
+        /// refine-URP の 2026-12-12 22:15 の書き出しから。無い古い書き出しは null
+        /// </summary>
+        public List<int> ParentSlots;
         public List<Sample> Samples = new();
         public string LogLine = "", LogFull = "";
 
@@ -95,6 +100,11 @@ namespace Kmx.CoreTests.Mechanisms
             r.TableStep = F(a.GetProperty("tableStep"));
             foreach (var v in a.GetProperty("tableJ").EnumerateArray()) r.TableJ.Add((F(v[0]), F(v[1])));
             foreach (var v in a.GetProperty("tablePlate").EnumerateArray()) r.TablePlate.Add(F(v));
+            if (a.TryGetProperty("parentSlots", out var ps))
+            {
+                r.ParentSlots = new List<int>();
+                foreach (var v in ps.EnumerateArray()) r.ParentSlots.Add(v.GetInt32());
+            }
             foreach (var s in a.GetProperty("samples").EnumerateArray())
             {
                 var smp = new Sample
