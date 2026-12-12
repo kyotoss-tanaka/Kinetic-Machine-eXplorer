@@ -182,38 +182,8 @@ namespace Kmx.Eval
         // 空＝Unity 既定の Procedural Sky に近い ProceduralSkyMaterial、環境光は空から・強さ 1、トーンマップ Linear、
         // ポストプロセス（グロー・SSAO・SSR・SSIL・SDFGI・ボリュメトリックフォグ・フォグ）はすべて切。
         // 光は平行光源 2 つで影なし：場面に固定の 0.3（Unity の既定の向き (50, -30, 0)）と、カメラの子のヘッドライト 0.2
-        void BuildUnityWorld()
-        {
-            var env = new Godot.Environment
-            {
-                BackgroundMode = Godot.Environment.BGMode.Sky,
-                Sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() },
-                AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-                AmbientLightEnergy = 1.0f,
-                ReflectedLightSource = Godot.Environment.ReflectionSource.Sky,
-                TonemapMode = Godot.Environment.ToneMapper.Linear,
-                GlowEnabled = false,
-                SsaoEnabled = false,
-                SsrEnabled = false,
-                SsilEnabled = false,
-                SdfgiEnabled = false,
-                FogEnabled = false,
-                VolumetricFogEnabled = false,
-            };
-            _worldNodes.AddChild(new WorldEnvironment { Environment = env });
-
-            // Unity の向き (50, -30, 0) の前方は Unity で (-0.321, -0.766, 0.557)。glTF（Z を反転）では (-0.321, -0.766, -0.557)
-            var dir = new Vector3(-0.3214f, -0.7660f, -0.5567f).Normalized();
-            var sun = new DirectionalLight3D { Name = "Sun", LightEnergy = 0.3f, ShadowEnabled = _s.Shadow };
-            _worldNodes.AddChild(sun);
-            sun.LookAtFromPosition(-dir, Vector3.Zero, Vector3.Up);
-
-            // ヘッドライト：カメラの子で、カメラの向き（-Z）を照らす
-            var head = new DirectionalLight3D { Name = "Headlight", LightEnergy = 0.2f, ShadowEnabled = false };
-            // --sky-light-only：カメラと一緒に回る光を空に入れない（空の光の向きが毎フレーム変わり、空を描き直すのを避ける）
-            if (_s.SkyLightOnly) head.SkyMode = DirectionalLight3D.SkyModeEnum.LightOnly;
-            _camera.AddChild(head);
-        }
+        // --sky-light-only：カメラと一緒に回る光を空に入れない（空の光の向きが毎フレーム変わり、空を描き直すのを避ける）
+        void BuildUnityWorld() => Kmx.Shared.CadScene.BuildUnityWorld(_worldNodes, _camera, _s.Shadow, _s.SkyLightOnly);
 
         // KMXTool の GLB（look＝kmxtool）：KMXTool の画面に合わせる
         void BuildKmxToolWorld()
@@ -249,41 +219,14 @@ namespace Kmx.Eval
 
         // 本番の GLB の線（Lines・LineStrip）の材質を、Unity 版と同じ unshaded・黒・アルファ 0.5 にする（1 ピクセル）。
         // GLB の "Default Line Material" を置き換える。メッシュのリソースの材質を替えるので、使い回しは崩さない
-        static readonly StandardMaterial3D UnityLineMat = new()
-        {
-            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = new Color(0, 0, 0, 0.5f),
-            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
-            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-        };
-
         // --line-mode=opaque：不透明の暗い灰。不透明なので並べ替えがなく、同じメッシュの線は自動でまとめて描ける
         StandardMaterial3D _opaqueLineMat;
 
         void SetLineMaterial(Node root)
         {
-            Material mat = UnityLineMat;
-            if (_s.LineMode == "opaque")
-            {
-                var g = _s.LineGray;
-                mat = _opaqueLineMat ??= new StandardMaterial3D
-                {
-                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-                    AlbedoColor = new Color(g, g, g),
-                    Transparency = BaseMaterial3D.TransparencyEnum.Disabled,
-                    CullMode = BaseMaterial3D.CullModeEnum.Disabled,
-                };
-            }
-            var done = new HashSet<Mesh>();
-            foreach (var mi in Walk(root).OfType<MeshInstance3D>())
-            {
-                if (mi.Mesh is not ArrayMesh am || !done.Add(am)) continue;
-                for (int i = 0; i < am.GetSurfaceCount(); i++)
-                {
-                    var prim = am.SurfaceGetPrimitiveType(i);
-                    if (prim is Mesh.PrimitiveType.Lines or Mesh.PrimitiveType.LineStrip) am.SurfaceSetMaterial(i, mat);
-                }
-            }
+            Material mat = Kmx.Shared.CadScene.AlphaLineMaterial;
+            if (_s.LineMode == "opaque") mat = _opaqueLineMat ??= Kmx.Shared.CadScene.OpaqueLineMaterial(_s.LineGray);
+            Kmx.Shared.CadScene.SetLineMaterial(root, mat);
         }
 
         void BuildUi()
@@ -708,49 +651,7 @@ namespace Kmx.Eval
 
         // --optimize-indices：三角の面の索引を頂点キャッシュ向けに並べ替える（GenerateScene の前に ImporterMesh で）。
         // 頂点の並びは変えず、索引だけを替える。線の面・索引のない面はそのまま戻す（材質・名前・圧縮の印も戻す）
-        void OptimizeIndices(GltfState state)
-        {
-            foreach (var gm in state.GetMeshes())
-            {
-                var im = gm.Mesh;
-                if (im == null) continue;
-                int n = im.GetSurfaceCount();
-                var surfs = new List<(Mesh.PrimitiveType prim, Godot.Collections.Array arr, Godot.Collections.Array<Godot.Collections.Array> blend, Material mat, string name, Mesh.ArrayFormat flags)>();
-                bool any = false;
-                for (int i = 0; i < n; i++)
-                {
-                    var prim = im.GetSurfacePrimitiveType(i);
-                    var arr = im.GetSurfaceArrays(i);
-                    var blend = new Godot.Collections.Array<Godot.Collections.Array>();
-                    for (int b = 0; b < im.GetBlendShapeCount(); b++) blend.Add(im.GetSurfaceBlendShapeArrays(i, b));
-                    var flags = (Mesh.ArrayFormat)im.GetSurfaceFormat(i) & Mesh.ArrayFormat.FlagCompressAttributes;
-                    if (prim == Mesh.PrimitiveType.Triangles && arr[(int)Mesh.ArrayType.Index].VariantType != Variant.Type.Nil
-                        && arr[(int)Mesh.ArrayType.Index].AsInt32Array().Length > 0)
-                    {
-                        var st = new SurfaceTool();
-                        st.CreateFromArrays(arr, prim);
-                        st.OptimizeIndicesForCache();
-                        var opt = st.CommitToArrays();
-                        var idx = opt[(int)Mesh.ArrayType.Index].AsInt32Array();
-                        if (idx.Length == arr[(int)Mesh.ArrayType.Index].AsInt32Array().Length
-                            && opt[(int)Mesh.ArrayType.Vertex].AsVector3Array().Length == arr[(int)Mesh.ArrayType.Vertex].AsVector3Array().Length)
-                        {
-                            arr[(int)Mesh.ArrayType.Index] = idx;
-                            any = true;
-                            _optimizedSurfaces++;
-                        }
-                    }
-                    surfs.Add((prim, arr, blend, im.GetSurfaceMaterial(i), im.GetSurfaceName(i), flags));
-                }
-                if (!any) continue;
-                var blendNames = Enumerable.Range(0, im.GetBlendShapeCount()).Select(b => im.GetBlendShapeName(b)).ToList();
-                var blendMode = im.GetBlendShapeMode();
-                im.Clear();
-                foreach (var bn in blendNames) im.AddBlendShape(bn);
-                im.SetBlendShapeMode(blendMode);
-                foreach (var s in surfs) im.AddSurface(s.prim, s.arr, s.blend, null, s.mat, s.name, (ulong)s.flags);
-            }
-        }
+        void OptimizeIndices(GltfState state) => _optimizedSurfaces += Kmx.Shared.CadScene.OptimizeIndices(state);
         int _visibleInstances;
         long _visibleTriangles;
         readonly HashSet<Node3D> _movableRoots = new();

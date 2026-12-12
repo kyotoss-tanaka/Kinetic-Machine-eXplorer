@@ -57,7 +57,7 @@ namespace Kmx.Eval
                 var p = PathOf(i);
                 if (!_paths.Contains(p)) continue;
                 MatchedPaths.Add(p);
-                if (state.GetSceneNode(i) is Node n) hit.Add(n);
+                if (Kmx.Shared.CadScene.SceneNode(state, i) is Node n) hit.Add(n);
             }
 
             // 外側から外す（外した物の下に当たった物は、外側と一緒に消える）

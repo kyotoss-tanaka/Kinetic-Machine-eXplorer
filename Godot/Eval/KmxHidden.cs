@@ -76,7 +76,7 @@ namespace Kmx.Eval
                     };
                     if (!match) continue;
                     if (!string.IsNullOrEmpty(r.parent) && !PathOf(i).Contains(r.parent, StringComparison.Ordinal)) continue;
-                    if (state.GetSceneNode(i) is not Node3D sn) break;
+                    if (Kmx.Shared.CadScene.SceneNode(state, i) is not Node3D sn) break;
                     if (keep.Contains(sn)) { KeptMotionModels++; break; }
                     if (sn.Visible) { sn.Visible = false; HiddenNodes++; }
                     break;

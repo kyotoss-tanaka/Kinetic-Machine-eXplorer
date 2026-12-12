@@ -115,7 +115,7 @@ namespace Kmx.Eval
                     hit = cands.FirstOrDefault(c => groups.Any(g => g == c || Under(c, g)), -1);
                 }
                 if (hit < 0) continue;
-                if (state.GetSceneNode(hit) is Node3D sn) found.Add((u, sn));
+                if (Kmx.Shared.CadScene.SceneNode(state, hit) is Node3D sn) found.Add((u, sn));
             }
             return found;
         }
