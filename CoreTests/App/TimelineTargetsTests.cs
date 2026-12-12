@@ -71,46 +71,51 @@ namespace Kmx.CoreTests.App
         }
 
         [Fact]
-        public void ユニットは動作部を返し_pathが違えば知らせる()
+        public void ユニットは動作部を返し_cadPathは設定のpath()
         {
             var (b, ex) = Build();
             var t = new TimelineTargets(b, ex);
             var l = b.Units.Single(u => u.Def.name == "L");
-            // 主軸に回転中心があるので動作部はピボット
-            var hit = t.Unit("M", "L", ExMechLooseParts.FullPath(l.moveObject));
+            // 主軸に回転中心があるので動作部はピボット。cadPath は包んだ動作モデルの path（UnitInfo の path）
+            var hit = t.Unit("M", "L");
             Assert.Same(l.moveObject, hit.Frame);
             Assert.Equal("Main_Pivot", hit.Frame.name);
-            Assert.Null(hit.Warn);
-            var bad = t.Unit("M", "L", "P/Base/Main");
-            Assert.Same(l.moveObject, bad.Frame);
-            Assert.StartsWith("ユニット L の動作部 の path が違う", bad.Warn);
-            Assert.False(t.Unit("M", "X", null).Found);
-            Assert.False(t.Unit("Z", "L", null).Found);
+            Assert.Equal("P/Base/Main", b.CadPathOf(hit.Frame));
+            Assert.Null(t.CheckPath(hit.Frame, "P/Base/Main", ExMechLooseParts.FullPath(hit.Frame), "L"));
+            // cadPath も livePath も違えば両方を書く
+            var w = t.CheckPath(hit.Frame, "P/Base/Other", "X/Y", "L");
+            Assert.StartsWith("L の path が違う：cadPath（記録 P/Base/Other・こちら P/Base/Main）・livePath（記録 X/Y・", w);
+            // 記録に無い path は比べない
+            Assert.Null(t.CheckPath(hit.Frame, null, "", "L"));
+            Assert.False(t.Unit("M", "X").Found);
+            Assert.False(t.Unit("Z", "L").Found);
         }
 
         [Fact]
-        public void 機構の部品は_mechIndexとslotで引く()
+        public void 機構の部品は_mechIndexとslotでrootとモデルを引く()
         {
             var (b, ex) = Build();
             var t = new TimelineTargets(b, ex);
             var m = b.Units.Single(u => u.Def.name == "L").ex;
-            // main：ピボット（root）
-            var main = t.MechPart(0, "L", "main", null);
-            Assert.Same(m.mainAxis.root, main.Frame);
-            // axis0：回転中心のピボット。path がモデルならモデル
-            var a0 = t.MechPart(0, "L", "axis0", ExMechLooseParts.FullPath(m.axisInfos[0].pivot));
-            Assert.Same(m.axisInfos[0].pivot, a0.Frame);
+            var main = t.MechPart(0, "L", "main");
+            Assert.Same(m.mainAxis.root, main.Root);
+            Assert.Same(m.mainAxis.model, main.Model);
+            // axis0：root は回転中心のピボット、モデルは元の部品。cadPath はどちらも設定の path
+            var a0 = t.MechPart(0, "L", "axis0");
+            Assert.Same(m.axisInfos[0].pivot, a0.Root);
+            Assert.Same(byPath["P/Base/Arm1"], a0.Model);
+            Assert.Equal("P/Base/Arm1", b.CadPathOf(a0.Root));
+            Assert.Equal("P/Base/Arm1", b.CadPathOf(a0.Model));
             Assert.Null(a0.Warn);
-            var a0m = t.MechPart(0, "L", "axis0", ExMechLooseParts.FullPath(m.axisInfos[0].model));
-            Assert.Same(m.axisInfos[0].model, a0m.Frame);
-            Assert.Null(a0m.Warn);
-            // axis1：ピボットなし＝モデル
-            Assert.Same(m.axisInfos[1].model, t.MechPart(0, "L", "axis1", null).Frame);
+            // axis1：ピボットなし＝root とモデルが同じ
+            var a1 = t.MechPart(0, "L", "axis1");
+            Assert.Same(a1.Model, a1.Root);
+            Assert.Equal("P/Base/Arm2", b.CadPathOf(a1.Root));
             // 名前の違いは知らせる。無いスロット・番号は見つからない
-            Assert.StartsWith("機構 0 番のユニットの名前が違う", t.MechPart(0, "Y", "axis1", null).Warn);
-            Assert.False(t.MechPart(0, "L", "axis3", null).Found);
-            Assert.False(t.MechPart(0, "L", "guide", null).Found);
-            Assert.False(t.MechPart(1, "L", "main", null).Found);
+            Assert.StartsWith("機構 0 番のユニットの名前が違う", t.MechPart(0, "Y", "axis1").Warn);
+            Assert.False(t.MechPart(0, "L", "axis3").Found);
+            Assert.False(t.MechPart(0, "L", "guide").Found);
+            Assert.False(t.MechPart(1, "L", "main").Found);
         }
 
         [Fact]
@@ -119,11 +124,12 @@ namespace Kmx.CoreTests.App
             var (b, ex) = Build();
             var t = new TimelineTargets(b, ex);
             var claw = byPath["P/Base/Claw"];
-            var hit = t.ChuckChild("K", ExMechLooseParts.FullPath(claw), "C");
+            var hit = t.ChuckChild("K", "C");
             Assert.Same(claw, hit.Frame);
             Assert.Null(hit.Warn);
-            Assert.StartsWith("チャックの子 K の親が違う", t.ChuckChild("K", null, "Q").Warn);
-            Assert.False(t.ChuckChild("Z", null, "C").Found);
+            Assert.Null(t.CheckPath(hit.Frame, "P/Base/Claw", null, "K"));
+            Assert.StartsWith("チャックの子 K の親が違う", t.ChuckChild("K", "Q").Warn);
+            Assert.False(t.ChuckChild("Z", "C").Found);
         }
     }
 }

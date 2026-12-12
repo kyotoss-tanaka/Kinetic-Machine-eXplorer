@@ -163,7 +163,27 @@ namespace Kmx.Shared
             foreach (var d in units) Units.Add(new Unit { Def = d });
         }
 
-        IFrame Find(string path) => string.IsNullOrEmpty(path) ? null : find(path);
+        IFrame Find(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return null;
+            var f = find(path);
+            if (f != null && !cadPaths.ContainsKey(f)) cadPaths[f] = path;
+            return f;
+        }
+
+        readonly Dictionary<IFrame, string> cadPaths = new();
+
+        /// <summary>
+        /// 読み込んだ時の CAD の path（設定の JSON に書いてある path。UnitInfo・ExMechInfo で引いた物）。
+        /// 組む時に作ったピボット・指令のダミーは、その代わりをしているモデルの path。どれでもなければ null
+        /// </summary>
+        public string CadPathOf(IFrame f) => f != null && cadPaths.TryGetValue(f, out var p) ? p : null;
+
+        void SameCadPath(IFrame made, IFrame of)
+        {
+            var p = CadPathOf(of);
+            if (p != null) cadPaths[made] = p;
+        }
 
         /// <summary>1〜4 を KMX と同じ順で行う</summary>
         /// <summary>まとめて組む（試験など。拡張機構の Start は全部の後にまとめて行う）</summary>
@@ -470,6 +490,7 @@ namespace Kmx.Shared
                 pivotGo.localRotation = u.moveObject.localRotation;
                 pivotGo.localScale = Vec3.one;
                 pivotGo.position = center;
+                SameCadPath(pivotGo, u.moveObject);
                 u.moveObject.parent = pivotGo;
                 ex.details.Add($"主軸の回転中心を {Obj(mainPivot).name} の原点 {center} に設定");
                 u.moveObject = pivotGo;
@@ -492,6 +513,7 @@ namespace Kmx.Shared
                 command.localPosition = rod.localPosition;
                 command.localRotation = rod.localRotation;
                 command.localScale = Vec3.one;
+                SameCadPath(command, rod);
                 u.moveObject = command;
                 ex.driveObject = command;
                 ex.commandModel = command;
@@ -655,6 +677,7 @@ namespace Kmx.Shared
             pivotGo.localRotation = axis.model.localRotation;
             pivotGo.localScale = Vec3.one;
             pivotGo.position = center;
+            SameCadPath(pivotGo, axis.model);
             axis.model.parent = pivotGo;
             axis.pivot = pivotGo;
             ex.details.Add($"{axis.model.name} の回転中心を {axis.pivotSource.name} の原点 {center} に設定");
