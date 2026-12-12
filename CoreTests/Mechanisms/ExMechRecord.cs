@@ -13,7 +13,7 @@ namespace Kmx.CoreTests.Mechanisms
     ///   "input":  { "slots": [スロット（main・guide・pntA・slider・axis0〜）], "workSpace": 姿勢, "fields": 値（初期化の前） },
     ///   "answer": { "inputKind": "angle"/"stroke", "lo", "hi", "fields": 値（初期化の後）,
     ///               "samples": [ { "value", "ok", "nowPos", "nowAngle", "slots": [..], "fields": {..} } ], "logLine", "logFull" } }
-    /// スロット＝{ "slot", "hasModel", "rootIsModel", "root": 姿勢, "model": 姿勢 }。
+    /// スロット＝{ "slot", "hasModel", "rootIsModel", "root": 姿勢, "model": 姿勢 }（b27a393 からは "parentSlot"・"children": [{ "name", "localPos", "localRot" }] も）。
     /// 姿勢＝{ "name", "pos", "rot", "localPos", "localRot", "localEuler", "parent": 親の名前, "parentRot" } か null。
     /// 値＝"型.名前" ごとに、数・向き [x,y,z]・姿勢 [x,y,z,w]・文字・真偽・数の並び、GameObject は姿勢。型は値から決めず、そのまま持つ。
     /// 値は Unity の座標（左手系）のまま。数が無い所は null で書かれる。
@@ -28,11 +28,24 @@ namespace Kmx.CoreTests.Mechanisms
             public Quat Rot, LocalRot, ParentRot;
         }
 
+        /// <summary>モデルのすぐ下の子（名前・ローカルの位置・姿勢）</summary>
+        public struct Child
+        {
+            public string Name;
+            public Vec3 LocalPos;
+            public Quat LocalRot;
+        }
+
         public struct Slot
         {
             public string Name;
             public bool HasModel, RootIsModel;
             public Pose Root, Model;
+            /// <summary>root の親になっているスロットの名前（無ければ null）</summary>
+            public string ParentSlot;
+            /// <summary>parentSlot・children が書かれているか（b27a393 からの書き出しだけ。d974_before_core には無い）</summary>
+            public bool HasChildren;
+            public List<Child> Children;
         }
 
         public sealed class Sample
@@ -115,6 +128,15 @@ namespace Kmx.CoreTests.Mechanisms
             s.RootIsModel = e.GetProperty("rootIsModel").GetBoolean();
             s.Root = PoseOf(e.GetProperty("root"));
             s.Model = PoseOf(e.GetProperty("model"));
+            if (e.TryGetProperty("children", out var kids))
+            {
+                s.HasChildren = true;
+                s.Children = new List<Child>();
+                foreach (var c in kids.EnumerateArray())
+                    s.Children.Add(new Child { Name = c.GetProperty("name").GetString() ?? "", LocalPos = V(c.GetProperty("localPos")), LocalRot = Q(c.GetProperty("localRot")) });
+                var ps = e.GetProperty("parentSlot");
+                s.ParentSlot = ps.ValueKind == JsonValueKind.Null ? null : ps.GetString();
+            }
             return s;
         }
 

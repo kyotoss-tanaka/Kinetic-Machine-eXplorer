@@ -15,6 +15,9 @@ namespace Kmx.CoreTests.Mechanisms
         /// <summary>直下と、名前で指定して読むフォルダ（試験の InlineData に並べる物）</summary>
         public const string D974BeforeCore = "d974_before_core";
 
+        /// <summary>客先の名前（ファイル名・部品名）を出してよいか（KMX_TEST_VERBOSE=1 の時だけ）</summary>
+        public static bool Verbose => Environment.GetEnvironmentVariable("KMX_TEST_VERBOSE") == "1";
+
         /// <summary>見つかったファイル（名前の順）。読めない時は null と、飛ばす理由</summary>
         public static List<string> Find(string pattern, string sub, out string skip)
         {
