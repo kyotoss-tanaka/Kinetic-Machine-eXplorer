@@ -60,6 +60,7 @@ namespace Kmx.Eval
         public bool SmallCull;      // --small-cull=1 小さく映る部品を描かない（Unity の Small-Mesh Screen-Percentage に合わせる）
         public float SmallCullPct = 1f; // --small-cull-pct=N 画面の高さの何 % より小さく映ったら描かないか（Unity の KMX は 1）
         public bool Explore;        // --explore=1 測らずに、手で回して見る形で起動する（自動で回さない・結果を書かない）
+        public bool ExploreShot;    // --explore-shot=1 触る形を開いて少し待ち、画面を eval_explore_<時刻>.png に撮る（--quit-when-done なら閉じる。確かめ用）
         public bool FrameLog;       // --frame-log で 1 フレームごとの記録を eval_<時刻>_frames.csv に出す
         public List<string> Probes = new();
         public bool Lines = true;  // 線（輪郭線）を描く。--lines=0 か --no-lines で描かない（線の面をメッシュから外す）
@@ -143,6 +144,7 @@ namespace Kmx.Eval
                 case "small-cull": SmallCull = ParseB(val); break;
                 case "small-cull-pct": SmallCullPct = ParseF(val, SmallCullPct); break;
                 case "explore": Explore = ParseB(val); break;
+                case "explore-shot": ExploreShot = ParseB(val); break;
                 case "frame-log": FrameLog = ParseB(val); break;
                 case "no-shadow": Shadow = !ParseB(val); break;
                 case "shadow": Shadow = ParseB(val); break;

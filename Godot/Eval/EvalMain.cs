@@ -160,6 +160,8 @@ namespace Kmx.Eval
 
             _camera = new Camera3D { Fov = 60, Current = true };
             AddChild(_camera);
+            // 触って確かめる形は、KMX のカメラ（画角・初期位置・手の操作）を写した物を使う
+            if (_s.Explore) _kmxCam = new KmxCamera(_camera);
         }
 
         Node _worldNodes;
@@ -287,7 +289,8 @@ namespace Kmx.Eval
             var layer = new CanvasLayer();
             AddChild(layer);
 
-            var panel = new PanelContainer { Position = new Vector2(8, 8) };
+            // 数字の窓の上でもカメラを動かせるように、マウスを受けない
+            var panel = new PanelContainer { Position = new Vector2(8, 8), MouseFilter = Control.MouseFilterEnum.Ignore };
             var style = new StyleBoxFlat { BgColor = new Color(0, 0, 0, 0.6f) };
             style.SetContentMarginAll(8);
             panel.AddThemeStyleboxOverride("panel", style);
@@ -821,6 +824,7 @@ namespace Kmx.Eval
 
         // 小さい部品を描かない仕組み（--small-cull。--explore の時は C キーで入・切できるように、いつも作る）
         SmallCuller _culler;
+        KmxCamera _kmxCam;   // 触って確かめる形（--explore）だけ
         readonly List<double> _cullHidden = new(), _cullTris = new(), _cullLines = new();
 
         void BuildSmallCuller()
@@ -958,11 +962,23 @@ namespace Kmx.Eval
         {
             _phase = Phase.Done;
             _auto = false;
-            _distance = _fitDistance * _s.Zoom;
-            _pitchDeg = _s.PitchDeg;
             if (_hudPanel != null) _hudPanel.Visible = true;
-            PlaceCamera();
+            _kmxCam?.SetInitPosition();   // KMX の Main Camera の最初の位置・向き
             UpdateHud();
+            if (_s.ExploreShot) _ = ExploreShotAsync();
+        }
+
+        // 触る形の最初の画面を撮る（確かめ用）。数字の窓は隠して撮る
+        async System.Threading.Tasks.Task ExploreShotAsync()
+        {
+            if (_hudPanel != null) _hudPanel.Visible = false;
+            for (int i = 0; i < 30; i++) await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            var dir = _s.OutDirAbsolute;
+            Directory.CreateDirectory(dir);
+            var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            GetViewport().GetTexture().GetImage()?.SavePng(Path.Combine(dir, $"eval_explore_{stamp}.png"));
+            if (_hudPanel != null) _hudPanel.Visible = true;
+            if (_s.QuitWhenDone) GetTree().Quit();
         }
 
         void BeginWarmup()
@@ -998,8 +1014,16 @@ namespace Kmx.Eval
             bool measuring = _phase == Phase.Measuring;
             if (_phase == Phase.Warmup || _phase == Phase.Measuring || _phase == Phase.Done)
             {
-                if (_auto) _yawDeg += _s.OrbitDegPerSec * (float)delta;
-                PlaceCamera();
+                if (_kmxCam != null)
+                {
+                    // 触って確かめる形：カメラは KMX の操作で動かす。Space の自動で回すは、回転中心の周りに水平に回す
+                    if (_auto) _kmxCam.AutoRotate(_s.OrbitDegPerSec * (float)delta);
+                }
+                else
+                {
+                    if (_auto) _yawDeg += _s.OrbitDegPerSec * (float)delta;
+                    PlaceCamera();
+                }
 
                 // 可動部を動かす（all の時は MultiMesh の位置も書き直す）。かかった時間を測る
                 if (_mover != null)
@@ -1121,6 +1145,26 @@ namespace Kmx.Eval
         public override void _UnhandledInput(InputEvent e)
         {
             if (_phase is Phase.Choosing or Phase.Loading) return;
+
+            // 触って確かめる形：KMX と同じ操作。評価用のキーは KMX で使っていない Space・C・H だけ
+            if (_kmxCam != null)
+            {
+                if (e is InputEventKey { Pressed: true, Echo: false } ek)
+                {
+                    switch (ek.Keycode)
+                    {
+                        case Key.Space: _auto = !_auto; return;
+                        case Key.C:
+                            if (_culler != null) { _culler.Apply(!_culler.On); UpdateHud(); }
+                            return;
+                        case Key.H:
+                            if (_hudPanel != null) _hudPanel.Visible = !_hudPanel.Visible;
+                            return;
+                    }
+                }
+                _kmxCam.HandleInput(e);
+                return;
+            }
 
             if (e is InputEventMouseButton mb)
             {
@@ -1255,9 +1299,12 @@ namespace Kmx.Eval
                               $"   今 描かない部品 {h:N0} / {_culler.TotalParts:N0}   描く三角形 {t:N0}・線分 {l:N0}");
             }
             if (_lastError != "") sb.AppendLine(_lastError);
-            sb.Append("左ドラッグ＝回す  ホイール＝寄る  Space＝自動で回す 入/切  F＝全体" +
-                      (_culler != null ? "  C＝小さい部品を描かない 入/切" : "") + "  H＝この表示 入/切" +
-                      (_s.Explore ? "" : "  R＝測り直す"));
+            if (_kmxCam != null)
+                sb.Append("KMX と同じ操作: 右ドラッグ＝回す  中ドラッグ・2 本指＝平行に動かす  ホイール・ピンチ＝前後  R＝最初の位置  O＝回転中心を最初のカメラの位置に  F＝回転中心へ寄る" +
+                          "\n評価用: Space＝自動で回す 入/切" + (_culler != null ? "  C＝小さい部品を描かない 入/切" : "") + "  H＝この表示 入/切");
+            else
+                sb.Append("左ドラッグ＝回す  ホイール＝寄る  Space＝自動で回す 入/切  F＝全体" +
+                          (_culler != null ? "  C＝小さい部品を描かない 入/切" : "") + "  H＝この表示 入/切  R＝測り直す");
             _hud.Text = sb.ToString().Replace("\r\n", "\n");
         }
 
