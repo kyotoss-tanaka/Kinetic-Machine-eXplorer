@@ -39,6 +39,12 @@ public static class ExMechLooseParts
         public readonly List<string> Undecided = new();
         /// <summary>付けた部品の、腕ごとの点の数（ログ用）</summary>
         public readonly Dictionary<Transform, string> Detail = new();
+        /// <summary>
+        /// 試験の数字用（書き出す所を選んだ時だけ入れる）：付け替える部品・付け先の腕の、付け替える前の path
+        /// （PrefabObjects からの path。ExMechInfo.json の path と同じ見方）と、付け先の腕のスロット（main・datas[i]・childUnit）
+        /// </summary>
+        public readonly Dictionary<Transform, string> RecPath = new();
+        public readonly Dictionary<Transform, string> RecSlot = new();
     }
 
     /// <summary>メッシュの箱（部品の座標）と、ワールド → その座標の行列</summary>
@@ -221,6 +227,14 @@ public static class ExMechLooseParts
                 {
                     plan.Attach.Add((c, link));
                     plan.Detail[c] = notes[c];
+                    if (!string.IsNullOrEmpty(SwingTestRecord.Dir))
+                    {
+                        plan.RecPath[c] = PrefabPath(c);
+                        plan.RecPath[link] = PrefabPath(link);
+                        plan.RecSlot[link] = (link == mainModel) ? "main"
+                            : es.datas.FindIndex(d => d?.gameObject != null && d.gameObject.transform == link) is var di && di >= 0 ? $"datas[{di}]"
+                            : "childUnit";
+                    }
                 }
                 else if (notes.TryGetValue(c, out var why))
                 {
@@ -236,6 +250,7 @@ public static class ExMechLooseParts
     {
         if ((plan == null) || ((plan.Attach.Count == 0) && (plan.Undecided.Count == 0)))
         {
+            WriteTestRecord(us, plan);
             return;
         }
         foreach (var (part, link) in plan.Attach)
@@ -245,6 +260,7 @@ public static class ExMechLooseParts
                 part.SetParent(link, true);
             }
         }
+        WriteTestRecord(us, plan);
         var msg = $"組立の直下で腕に入っていない部品 {plan.Attach.Count} 個を、付いている腕に付けました";
         if (plan.Attach.Count > 0)
         {
@@ -262,6 +278,75 @@ public static class ExMechLooseParts
         else
         {
             ExMechLog.Detail($"拡張機構: {us.name} {msg}");
+        }
+    }
+
+    /// <summary>PrefabObjects（ParameterLoader がプレハブを置く入れ物）からの path。無ければ一番上からの path の頭に「?/」を付ける</summary>
+    private static string PrefabPath(Transform t)
+    {
+        var names = new List<string>();
+        for (var p = t; p != null; p = p.parent)
+        {
+            if (p.name == "PrefabObjects")
+            {
+                names.Reverse();
+                return string.Join("/", names);
+            }
+            names.Add(p.name);
+        }
+        names.Reverse();
+        return "?/" + string.Join("/", names);
+    }
+
+    /// <summary>
+    /// 試験の数字を書き出す（2026-12-12 godot から。Editor のメニュー「Kyotoss/機構の試験の数字を書き出す…」で出す所を選んだ時だけ）。
+    /// loose_&lt;ユニット&gt;.json：付け替えた部品ごとに、部品と付け先の腕の付け替える前の path（PrefabObjects から）、付け先のスロット、
+    /// 付け替えた後の腕のローカルの位置・姿勢と、付けなかった物（ログと同じ文）
+    /// </summary>
+    private static void WriteTestRecord(UnitSetting us, Plan plan)
+    {
+        var dir = SwingTestRecord.Dir;
+        if (string.IsNullOrEmpty(dir) || (us == null))
+        {
+            return;
+        }
+        try
+        {
+            string F(float f) => SwingTestRecord.F(f);
+            string S(string s) => SwingTestRecord.Str(s ?? "");
+            var rows = new List<string>();
+            foreach (var (part, link) in plan?.Attach ?? new List<(Transform, Transform)>())
+            {
+                if ((part == null) || (link == null))
+                {
+                    continue;
+                }
+                var lp = part.localPosition;
+                var lr = part.localRotation;
+                rows.Add($"{{ \"part\": {S(part.name)}, \"path\": {S(plan.RecPath.TryGetValue(part, out var pp) ? pp : null)}, " +
+                    $"\"link\": {S(link.name)}, \"linkPath\": {S(plan.RecPath.TryGetValue(link, out var lpth) ? lpth : null)}, " +
+                    $"\"slot\": {S(plan.RecSlot.TryGetValue(link, out var sl) ? sl : null)}, " +
+                    $"\"localPos\": [{F(lp.x)}, {F(lp.y)}, {F(lp.z)}], \"localRot\": [{F(lr.x)}, {F(lr.y)}, {F(lr.z)}, {F(lr.w)}], " +
+                    $"\"detail\": {S(plan.Detail.TryGetValue(part, out var d) ? d : null)} }}");
+            }
+            var undecided = (plan?.Undecided ?? new List<string>()).ConvertAll(S);
+            var sb = new System.Text.StringBuilder();
+            sb.Append("{\n");
+            sb.Append($"  \"unit\": {S(us.name)},\n");
+            sb.Append("  \"kind\": \"組立の直下の部品の付け替え\",\n");
+            sb.Append("  \"answer\": {\n");
+            sb.Append("    \"attach\": [\n      " + string.Join(",\n      ", rows) + "\n    ],\n");
+            sb.Append("    \"undecided\": [" + string.Join(", ", undecided) + "]\n");
+            sb.Append("  }\n}\n");
+            System.IO.Directory.CreateDirectory(dir);
+            var safe = string.Concat(us.name.Split(System.IO.Path.GetInvalidFileNameChars()));
+            var path = System.IO.Path.Combine(dir, $"loose_{safe}.json");
+            System.IO.File.WriteAllText(path, sb.ToString(), new System.Text.UTF8Encoding(false));
+            Debug.Log($"[拡張機構] 組立の直下の部品の付け替えの試験の数字を書き出しました：{path}");
+        }
+        catch (System.Exception ex)
+        {
+            Debug.LogWarning($"[拡張機構] 組立の直下の部品の付け替えの試験の数字を書き出せません：{ex.Message}");
         }
     }
 
