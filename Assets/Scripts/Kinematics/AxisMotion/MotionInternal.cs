@@ -10,6 +10,8 @@ using Kmx.Core.Motion;
 using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
 using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
 using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
+using ChuckUnitSetting = Kmx.Core.Settings.ChuckUnitSetting<Parameters.UnitSetting>;
+using ChuckUnit = Kmx.Core.Settings.ChuckUnit<Parameters.UnitSetting>;
 
 public class MotionInternal : AxisMotionBase
 {
@@ -1229,6 +1231,8 @@ public class MotionInternal : AxisMotionBase
 //    protected override void MyFixedUpdate()
     protected override void FixedUpdate()
     {
+        // 時刻ごとの動きの試験の数字（書き出す所が決まっている時だけ）
+        TimelineTestRecord.Ensure();
         if (moveObject == null)
         {
             return;
@@ -1339,6 +1343,12 @@ public class MotionInternal : AxisMotionBase
         prvTime = nowTime;
         prvPos = nowPos;
     }
+
+    /// <summary>時刻ごとの動きの試験の数字（TimelineTestRecord）が読む所</summary>
+    internal Vector3 RecInner => innerPosition;
+    internal UnitSetting RecUnit => unitSetting;
+    internal GameObject RecMoveObject => moveObject;
+    internal ChuckUnitSetting RecChuck => chuckSetting;
 
     /// <summary>動かせないチャックの子ユニットを知らせたか（1 回だけ出す）</summary>
     private bool chuckChildWarned;

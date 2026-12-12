@@ -2,6 +2,8 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using ChuckUnitSetting = Kmx.Core.Settings.ChuckUnitSetting<Parameters.UnitSetting>;
+using ChuckUnit = Kmx.Core.Settings.ChuckUnit<Parameters.UnitSetting>;
 
 public class MotionChangeOver : AxisMotionBase
 {

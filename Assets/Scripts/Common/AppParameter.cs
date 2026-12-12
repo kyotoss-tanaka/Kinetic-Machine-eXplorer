@@ -518,36 +518,7 @@ namespace Parameters
         public List<string> tags { get; set; } = new();
     }
 
-    [Serializable]
-    public class ChuckUnitSetting
-    {
-        /// <summary>
-        /// 機番
-        /// </summary>
-        public string mechId { get; set; }
-        /// <summary>
-        /// ユニット名
-        /// </summary>
-        public string name { get; set; }
-        /// <summary>
-        /// チャックユニット名
-        /// </summary>
-        public List<ChuckUnit> children { get; set; }
-
-    }
-
-    [Serializable]
-    public class ChuckUnit
-    {
-        public string name { get; set; }
-        public int offset { get; set; }
-        public float rate { get; set; }
-        public int dir { get; set; }
-        [JsonIgnore]
-        public UnitSetting setting { get; set; }
-        [JsonIgnore]
-        public Vector3 startPos { get; set; }
-    }
+    // ChuckUnitSetting・ChuckUnit は Core（Kmx.Core.Settings）へ移した（2026-12-13。JSON は同じ）
 
     /// <summary>
     /// ROS2 経路計画の1ステップ（ロボをタイムチャートに載せる）。RobotSetting.robotSteps に列で持つ。

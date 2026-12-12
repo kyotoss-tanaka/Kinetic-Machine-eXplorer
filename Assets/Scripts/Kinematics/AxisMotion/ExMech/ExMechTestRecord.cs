@@ -35,7 +35,7 @@ public static class ExMechTestRecord
     }
 
     /// <summary>スロットの名前と軸（主軸・ガイド・カムフォロア/コンロッド・スライダー・axisInfos の順）</summary>
-    private static List<(string name, ExMechAxisInfo ax)> SlotList(ExMechInfo info)
+    internal static List<(string name, ExMechAxisInfo ax)> SlotList(ExMechInfo info)
     {
         var list = new List<(string, ExMechAxisInfo)>
         {

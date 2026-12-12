@@ -8,6 +8,7 @@ namespace Kmx.Core.Settings
     // 2026-12-13 Unity の AppParameter（Parameters）から、機構と主軸の動かし方の設定の型を移した（Unity と Godot で同じ型を使うため）。
     // JSON の名前と中身（Datas の ActionInfo.json・ExMechInfo.json）は変えない。読むのは System.Text.Json の既定（プロパティの名前どおり）。
     // 読み込みの後に作る値（[JsonIgnore]）は、エンジンに依らない型（Vec3）か、エンジンのノードの型（TNode。Unity は GameObject）にする。
+    // 2026-12-13 同期ユニット（チャック）の設定（ChuckUnitInfo.json）も移した。結ぶユニットの設定は TUnit（Unity は Parameters.UnitSetting）。
 
     /// <summary>主軸の動かし方の設定（ActionInfo.json の 1 ユニット）</summary>
     [Serializable]
@@ -285,5 +286,42 @@ namespace Kmx.Core.Settings
         public TNode gameObject { get; set; }
         [JsonIgnore]
         public bool isChild { get; set; }
+    }
+
+    /// <summary>
+    /// 同期ユニット（チャック）の設定（ChuckUnitInfo.json の 1 ユニット）。この軸に合わせて children のユニットが動く。
+    /// TUnit＝読み込みの後に結ぶユニットの設定（Unity は Parameters.UnitSetting）
+    /// </summary>
+    [Serializable]
+    public class ChuckUnitSetting<TUnit> where TUnit : class
+    {
+        /// <summary>
+        /// 機番
+        /// </summary>
+        public string mechId { get; set; }
+        /// <summary>
+        /// ユニット名
+        /// </summary>
+        public string name { get; set; }
+        /// <summary>
+        /// チャックユニット名
+        /// </summary>
+        public List<ChuckUnit<TUnit>> children { get; set; }
+    }
+
+    /// <summary>同期ユニット（チャック）の子 1 つ。子の位置＝親の位置 × dir × rate ＋ offset</summary>
+    [Serializable]
+    public class ChuckUnit<TUnit> where TUnit : class
+    {
+        public string name { get; set; }
+        public int offset { get; set; }
+        public float rate { get; set; }
+        public int dir { get; set; }
+        /// <summary>読み込みの後に結ぶ、name のユニットの設定</summary>
+        [JsonIgnore]
+        public TUnit setting { get; set; }
+        /// <summary>使っていない（もとの型にあった欄。読み書きしない）</summary>
+        [JsonIgnore]
+        public Vec3 startPos { get; set; }
     }
 }
