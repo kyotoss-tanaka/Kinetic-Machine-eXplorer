@@ -66,7 +66,7 @@ public static class ExMechLooseParts
         {
             return plan;
         }
-        // 腕：主軸の腕と、拡張機構の設定の各腕（その腕に付けた子も腕の一部。回転中心（固定）の子は除く）
+        // 腕：主軸の腕と、拡張機構の設定の各腕（その腕に付けた子も腕の一部。回転中心(位置のみ)の子は除く＝位置だけ使い、親子は変えない）
         var links = new List<(Transform root, List<Obb> obbs, float volume, List<Surf> surfs)>();
         var specs = new List<(Transform root, List<Transform> parts)>();
         if (mainModel != null)
