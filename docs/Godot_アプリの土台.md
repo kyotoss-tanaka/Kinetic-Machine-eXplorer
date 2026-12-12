@@ -360,3 +360,18 @@ Core に入る前は Transform に頼らない計算だけの写し（`ExMechUni
   - 子のモデルの path は 34 本あり、場面に残った物は重なりを除いて 33。
   - 評価の数（描画呼び出し 396）は、カメラを回した時の平均なので、アプリの最初の視点の数とは比べられない。
 - **同じ名前の兄弟の決まりは、Unity のソースで確かめていない**（覚えている決まりで書いた）。確かめるかどうかは計画で決める。
+
+## 機構をつなぐ（ユニットの入れ物・拡張機構の親子・並行リンク）
+
+- **起動の引数**：`--datas=<フォルダ>`（KMX の StreamingAssets/Datas と同じ物）。中の UnitInfo.json・HiddenUnitInfo.json・ExMechInfo.json・ActionInfo.json を読む。`--units`・`--hidden` はファイルを個別に指す時の上書き。
+- **設定の型の仮の写し（`Godot/Shared/KmxSettings.cs`）**：KMX の AppParameter の ExMechSetting・ExMechModel・ExMechChildren・UnitActionSetting・UnitAction のうち、機構と主軸の動かし方に要る欄。
+  - 写した元：refine-URP `Assets/Scripts/Common/AppParameter.cs`（refine-URP 5e9ab01 の時の中身。このファイルの最後の変更は cca044f）。
+  - Core に移るまでの仮の写し。動作の ②（MotionInternal を Core へ移す時）にこれらの型が Core に出る（JSON の名前と形は同じ）。出たら写しを消して Core に向ける。
+- **ユニットの入れ物と拡張機構の親子（`Godot/Shared/KmxUnitBuild.cs`）**：KMX と同じ順で組む（refine-URP 5e9ab01 の時の ParameterLoader.CreateUnitObject・読み込みの輪・AxisMotionBase.PreModelRestruct・SetExMechSetting・ExMechScript.SetParameter・ApplyPivot の写し）。
+  - エンジン側で部品を組む所なので Godot 側に置く。ただ IFrame の上で組んでいるので、将来 Core に寄せる余地がある。
+  - 写していない所（チャックの子の親子・スイッチ／シグナルタワーの位置の足し・リニア・ExMechLooseParts・Organize Units）は、使っていればログ（`[KMX] 組み方:`）に出す。7603 で出るかを見て、写すかを相談する。
+  - アプリでは ActionInfo.json がある時だけ、GLB を読んだ後・くっつける前に組む。入れ物を付けたユニットは部品のまま残す。
+  - 試験：`CoreTests/App/KmxUnitBuildTests.cs`（手で作った木。入れ物の位置・子のモデルと子のユニットの親・並行リンクの親子と回転中心・揺動の指令のダミー）。
+- **並行リンクのつなぎ（`Godot/Shared/FrameParallelLinkRig.cs`・`Godot/App/ExMechRuntime.cs`）**：IFrame の上の汎用の Rig（Unity の ExMechParallelLinkInfo.Rig の写し。点は新しい枠をモデルの子にして置く、主軸の軸は InverseTransformPoint の差、取っておき・戻しは localPosition と localEulerAngles）で ParallelLinkSolver を組み、毎フレーム Renew する。
+  - ピストンクランク・揺動は、Initialize／RenewPos が Core に IFrame の Solver として移るのを待つ（来るまでは動かさない）。
+  - **TestParallelLinkRig は寄せなかった**：汎用の Rig を TestFrame で組んで Unity の書き出し（7603）と比べると、一直線から 6〜9° の所で表のプレートの角度が 0.001〜0.0016° 違い、許しの 0.001° を少し超えた（親子を枠で持つので float の丸めが違う。軸の直し方を回転だけにしても同じ）。書き出しとの比べは今の TestParallelLinkRig のまま、汎用の Rig は手の形で TestParallelLinkRig と同じに置くことを確かめる（`CoreTests/Mechanisms/FrameParallelLinkRigTests.cs`）。

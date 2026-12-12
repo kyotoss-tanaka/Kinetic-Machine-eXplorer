@@ -16,6 +16,7 @@
     <Compile Include="..\Godot\Shared\KmxTransformFind.cs" Link="Shared\KmxTransformFind.cs" />
     <Compile Include="..\Godot\Shared\KmxSettings.cs" Link="Shared\KmxSettings.cs" />
     <Compile Include="..\Godot\Shared\KmxUnitBuild.cs" Link="Shared\KmxUnitBuild.cs" />
+    <Compile Include="..\Godot\Shared\FrameParallelLinkRig.cs" Link="Shared\FrameParallelLinkRig.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.2" />

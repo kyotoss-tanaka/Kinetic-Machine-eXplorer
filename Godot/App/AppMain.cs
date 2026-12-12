@@ -40,6 +40,7 @@ namespace Kmx.App
         List<KmxSettings.UnitActionSetting> _actions;
         List<KmxUnitBuild.UnitDef> _unitDefs;
         KmxUnitBuild _build;
+        ExMechRuntime _mechs;
         Merger _merger;
         SmallCuller _culler;
         readonly List<(UnitModels.Unit unit, Node3D node)> _movables = new();
@@ -261,6 +262,7 @@ namespace Kmx.App
             foreach (var n in _build.Notes.Distinct()) GD.Print("[KMX] 組み方: " + n);
             foreach (var u in _build.Units.Where(u => u.ex != null))
                 foreach (var d in u.ex.details) GD.Print($"[KMX] 拡張機構 {u.Def.name}: {d}");
+            _mechs = new ExMechRuntime(_build);
             return roots;
         }
 
@@ -413,6 +415,7 @@ namespace Kmx.App
         {
             _floor?.Update(_camera);   // KMX の FloorAutoHide（読み込み中も）
             if (!_ready) return;
+            _mechs?.Renew();
             _hudTimer += delta;
             if (_hudTimer >= 0.5 && _hudPanel.Visible)
             {
