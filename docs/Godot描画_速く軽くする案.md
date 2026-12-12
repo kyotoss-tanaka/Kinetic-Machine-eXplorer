@@ -183,3 +183,24 @@ OccluderInstance3D ＋ ArrayOccluder3D を実行時に作れるが、CPU で毎�
 - フォーラム：ImporterMesh.generate_lods が索引のない面に LOD を作らない件（4.4）
 - Unity 側：refine-URP の `Assets/URP/Universal Render Pipeline Asset.asset`（GPU 遮蔽カリング 0・深度プライミング 0）、`Assets/Scripts/Common/KmxEval.cs`（FrameTimingManager・ProfilerRecorder）、docs/描画設定_Unity版.md
 - 測った結果：eval_godot の eval_results.csv・eval_results_old_*.csv、eval_20261212_143611.json
+
+## 6. 追記（2026-12-12 夕方）：Unity の GPU 0.31 ms は本物だった。差の理由の見立て
+
+godot-プランちゃんの検算（Windows の GPU Engine 3D の使用率を 20 秒平均）：Unity 13.8%・約 410 fps → 1 フレーム約 0.34 ms。Godot（くっつける b）64.3%・438 fps → 約 1.47 ms。どちらも各エンジンの測定値と合うので、**§2.3 の「理論の上限を超える」は誤り**。背面の三角形と画面で 1 画素に満たない三角形は、ラスタの前の段で速く捨てられるので、三角形 524 万＋線分 251 万を 0.34 ms で描けないとは言えなかった。GPU の差（約 4.3 倍）は本物として扱う。
+
+Godot の「描いた物 775 万」は三角形＋線分で、深度の前処理の 2 回目は数えていない。前処理を入れた実際の量は三角形 524 万 × 2 ＋ 線分 251 万 ≒ 1,300 万なので、1 プリミティブあたりの差は 4.3 倍ではなく約 2.5 倍。
+
+差の理由の見立て（効きそうな順。どれも Visual Profiler か 1 つずつの試しで切り分けられる）：
+
+| 見立て | 根拠 | 見込み | 確かめ方 |
+|---|---|---|---|
+| **A. 深度の前処理で固定部を 2 回描いている** | Unity の URP は深度プライミング切で 1 回。Godot は既定で 2 回 | 最大 0.5 ms 前後 | 設定で切る（コーダ君が測定中） |
+| **B. 索引の並びが頂点キャッシュに向いていない** | Unity のプレハブは取り込み時に Optimize Mesh で並べ替え済み。細かい GLB は Pixyz の中間ファイルから Unity を通さずに作ったので、Pixyz のままの並びの可能性。並びが悪いと三角形 1 つあたりの頂点シェーダの回数が 1.5〜2.5 倍になる | 頂点処理が 1.5〜2 倍 | GLB を gltfpack（KMXTool の変換で使っている meshoptimizer の道具）に面を減らさず通す（`-noq` で量子化なし、並べ替えだけ）か、読み込み時に `SurfaceTool.OptimizeIndicesForCache` を通して測る。Nsight なら「頂点シェーダの起動回数」で直接分かる |
+| **C. 空を毎フレーム描き直している** | ヘッドライト（平行光源）がカメラの子で毎フレーム向きが変わる。ProceduralSkyMaterial は平行光源の向き・色が変わると空のキューブマップを描き直して反射用に畳み直す。Unity の Procedural Skybox はヘッドライトを太陽にせず、反射プローブも固定 | 固定の手間 0.24 ms の一部（0.1〜0.2 ms） | ヘッドライトの `SkyMode = LightOnly` にする（1 行）。Visual Profiler に空の項目が毎フレーム出ていれば確定 |
+| **D. 線の頂点が面と別** | Unity のメッシュは面と線が同じ頂点バッファを共有。GLB は線が別プリミティブで位置を重複して持つ。線分 251 万で GPU 約 0.37 ms | 0.1〜0.2 ms | `--lines=0` で測る（直線なら 1.0 ms 前後になるはず） |
+| **E. Forward+ の頂点・断片シェーダが URP Lit より重い** | Godot のシーンシェーダは汎用（インスタンスのデータを SSBO から引く・法線の展開・多くの分岐）。CAD の見た目なら必要な処理は少ない | 不明 | Nsight のシェーダ別時間。手当ては、CAD 用の軽い spatial shader（平行光源 2 つのランバート＋一定の環境光）を自前で書く |
+| **F. 専用パイプラインの用意が間に合わず、汎用（ubershader）で描いている** | 4.4 以降は専用のパイプラインができるまで分岐の多い汎用シェーダで描く | 通常は慣らし 3 秒で解消 | `RenderingServer.GetRenderingInfo(PIPELINE_COMPILATIONS_*)` が測定中に増えていないか |
+
+Unity の「描いた三角形 231 万」が場面の 524 万より少ない理由は未解明（GPU Resident Drawer の分を数えていない可能性が高いが、GPU の時間には影響しない）。
+
+B が当たっていれば、**本番の GLB を作る時に索引を並べ替える**だけで Godot の GPU がかなり縮む。KMXTool の変換（meshoptimizer）は既にこれをしているので、細かい GLB にも同じ道を通すだけ。
