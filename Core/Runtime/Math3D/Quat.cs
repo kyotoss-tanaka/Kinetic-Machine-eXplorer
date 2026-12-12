@@ -172,6 +172,13 @@ namespace Kmx.Core.Math3D
         public static Quat Euler(Vec3 euler) => Euler(euler.x, euler.y, euler.z);
 
         /// <summary>オイラー角（度・0〜360。Z → X → Y の順）</summary>
+        /// <summary>
+        /// eulerAngles がジンバルロックの扱いにする |sin X| の境（2026-12-12 Unity の答えから決めた）。
+        /// 試験の記録で、Unity は sin X＝0.999986291（X 89.70°）では普通の式、0.999999407（X 89.94°）ではロックの式（Y＝2·atan2(q.y, q.w)・Z＝0）だった。
+        /// 境はこの 2 つの間にあり、正確な値はわからないので、q の式で 0.499999（sin X で 0.999998）にした
+        /// </summary>
+        public const float GimbalLockSinX = 0.999998f;
+
         public Vec3 eulerAngles
         {
             get
@@ -190,15 +197,16 @@ namespace Kmx.Core.Math3D
                 float sx = KMath.Clamp(-m12, -1f, 1f);
                 float ax = (float)System.Math.Asin(sx);
                 float ay, az;
-                if (System.Math.Abs(sx) < 0.9999999f)
+                if (System.Math.Abs(sx) < GimbalLockSinX)
                 {
                     ay = (float)System.Math.Atan2(m02, m22);
                     az = (float)System.Math.Atan2(m10, m11);
                 }
                 else
                 {
-                    // ジンバルロック：Z を 0 にして Y に寄せる
-                    ay = (float)System.Math.Atan2(-m20, m00);
+                    // ジンバルロック（2026-12-12 Unity に合わせた）：X は asin のまま、Z を 0 にして Y＝2·atan2(q.y, q.w)。
+                    // X＝±90° ちょうどなら、どんな姿勢も Ry(Y)·Rx(±90°) と書けて、その時 q.y／q.w＝tan(Y/2) になる
+                    ay = 2f * (float)System.Math.Atan2(q.y, q.w);
                     az = 0f;
                 }
                 return new Vec3(Wrap360(ax * KMath.Rad2Deg), Wrap360(ay * KMath.Rad2Deg), Wrap360(az * KMath.Rad2Deg));
