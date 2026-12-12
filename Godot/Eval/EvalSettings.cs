@@ -21,7 +21,7 @@ namespace Kmx.Eval
     ///   --measure=N       測る秒（既定 20）
     ///   --vsync           垂直同期を入れる（既定は切る。fps の上限を外すため）
     ///   --quit-when-done  測り終えたら閉じる（続けて何度も測る時に。Godot の --quit とは別）
-    ///   --no-shadow       影を切る
+    ///   --shadow          影を入れる（既定は切。--no-shadow でも切る）
     /// </summary>
     public sealed class EvalSettings
     {
@@ -38,7 +38,7 @@ namespace Kmx.Eval
         public float MeasureSec = 20f;
         public bool Vsync;
         public bool QuitWhenDone;
-        public bool Shadow = true;
+        public bool Shadow;  // 既定は切（KMX・KMXTool の画面に影が無いため。--shadow で入れる）
 
         public static EvalSettings Load()
         {

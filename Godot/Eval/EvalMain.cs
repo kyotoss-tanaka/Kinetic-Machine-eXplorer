@@ -117,23 +117,33 @@ namespace Kmx.Eval
 
         void BuildWorld()
         {
-            // Unity の既定の場面（空・平行光源・影）に近い形にそろえる
-            var sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() };
+            // 背景は KMX（Unity）の画面に近い薄い青のグラデーション（地面の側も同じ色にして茶色を出さない）。
+            // 光は KMXTool の viewer.js と同じ組：半球の光（空 白・地面 #445566・1.5）＋平行光源（白・1.4・(3.5, 6.5, 7) から）。
+            // 半球の光は Godot に無いので、空の色から取る環境光で代える。色を暗くする処理（トーンマップ）はかけない。
+            var top = new Color(0.62f, 0.72f, 0.86f);
+            var horizon = new Color(0.80f, 0.85f, 0.92f);
+            var skyMat = new ProceduralSkyMaterial
+            {
+                SkyTopColor = top,
+                SkyHorizonColor = horizon,
+                GroundBottomColor = horizon,
+                GroundHorizonColor = horizon,
+                SunAngleMax = 0,
+            };
             var env = new Godot.Environment
             {
                 BackgroundMode = Godot.Environment.BGMode.Sky,
-                Sky = sky,
-                AmbientLightSource = Godot.Environment.AmbientSource.Sky,
-                TonemapMode = Godot.Environment.ToneMapper.Filmic,
+                Sky = new Sky { SkyMaterial = skyMat },
+                AmbientLightSource = Godot.Environment.AmbientSource.Color,
+                AmbientLightColor = new Color(0.72f, 0.74f, 0.78f),
+                AmbientLightEnergy = 1.0f,
+                TonemapMode = Godot.Environment.ToneMapper.Linear,
             };
             AddChild(new WorldEnvironment { Environment = env });
 
-            var sun = new DirectionalLight3D
-            {
-                ShadowEnabled = _s.Shadow,
-                RotationDegrees = new Vector3(-50, -30, 0),
-            };
+            var sun = new DirectionalLight3D { ShadowEnabled = _s.Shadow, LightEnergy = 0.9f };
             AddChild(sun);
+            sun.LookAtFromPosition(new Vector3(3.5f, 6.5f, 7f), Vector3.Zero, Vector3.Up);
 
             _modelRoot = new Node3D { Name = "Model" };
             AddChild(_modelRoot);
@@ -225,6 +235,11 @@ namespace Kmx.Eval
                     fl.Error = "GenerateScene が null";
                     continue;
                 }
+
+                // KMXTool の GLB の色（asset.extras.colors と部品の extras.c）を付ける。時間は「場面を作る」に入れる
+                sw.Restart();
+                CadLook.Apply(node, state);
+                fl.GenerateMs += sw.Elapsed.TotalMilliseconds;
                 _modelRoot.AddChild(node);
             }
 
