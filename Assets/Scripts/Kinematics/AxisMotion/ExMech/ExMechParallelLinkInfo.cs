@@ -217,6 +217,10 @@ public class ExMechParallelLinkInfo : ExMechInfo
             logFull = report.LastFull,
         };
         (ans.lo, ans.hi, ans.rangeNote) = DiagRange();
+        for (var i = 0; i < axisInfos.Count; i++)
+        {
+            ans.parentSlots.Add(HasModel(i) ? ParallelLinkTestRecord.ParentSlot(this, axisInfos[i].root) : -1);
+        }
         if (s0.hasTable)
         {
             ans.tableStep = ParallelLinkSolver.TableStep;

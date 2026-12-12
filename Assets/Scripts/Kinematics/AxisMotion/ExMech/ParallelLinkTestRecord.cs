@@ -94,9 +94,34 @@ public static class ParallelLinkTestRecord
         public float tableStep;
         public List<Vector2> tableJ = new();
         public List<float> tablePlate = new();
+        /// <summary>スロットごとの、初期化の後の root の親（スロットの番号。−2＝主軸、−1＝スロットではない・モデルなし）。角度ごとの向きは親で決まる（2026-12-12 godot から）</summary>
+        public List<int> parentSlots = new();
         public List<Sample> samples = new();
         public string logLine = "";
         public string logFull = "";
+    }
+
+    /// <summary>root の親が、どのスロットのモデル（か回転中心）か（スロットの番号。−2＝主軸、−1＝スロットではない・親なし）</summary>
+    public static int ParentSlot(ExMechInfo info, Transform root)
+    {
+        var p = root != null ? root.parent : null;
+        if (p == null)
+        {
+            return -1;
+        }
+        bool Is(ExMechAxisInfo ax) => (ax != null) && (ax.model != null) && ((p == ax.model.transform) || (p == ax.root));
+        if (Is(info.mainAxis))
+        {
+            return -2;
+        }
+        for (var i = 0; i < info.axisInfos.Count; i++)
+        {
+            if (Is(info.axisInfos[i]))
+            {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /// <summary>入力を取る（書き出す所が決まっていない時は null）</summary>
@@ -197,6 +222,7 @@ public static class ParallelLinkTestRecord
             sb.Append($"    \"tableStep\": {F(ans.tableStep)},\n");
             sb.Append($"    \"tableJ\": [{Join(ans.tableJ, V2)}],\n");
             sb.Append($"    \"tablePlate\": [{Join(ans.tablePlate, F)}],\n");
+            sb.Append($"    \"parentSlots\": [{Join(ans.parentSlots, n => n.ToString(System.Globalization.CultureInfo.InvariantCulture))}],\n");
             sb.Append("    \"samples\": [\n");
             for (var i = 0; i < ans.samples.Count; i++)
             {
