@@ -20,6 +20,21 @@ namespace Kmx.Eval
         public long MergedVertices, MergedTriangles, MergedLineSegments, SourceUniqueVertices;
         public int Cells;
 
+        /// <summary>くっつけた 1 つの MeshInstance3D ごとの、元の部品の一番大きい外形（最大の辺, m）・部品の数・三角形・線分（小さい部品を描かない時に使う）</summary>
+        public readonly List<(MeshInstance3D node, float maxSize, int parts, long tris, long lines)> Groups = new();
+        /// <summary>くっつけて、描くのを止めた元の部品</summary>
+        public readonly HashSet<MeshInstance3D> MergedSources = new();
+
+        /// <summary>部品の大きさ（ワールドの外形の一番長い辺）。Unity の小さいメッシュを消す時と同じ取り方</summary>
+        public static float WorldSize(VisualInstance3D vi)
+        {
+            var s = (vi.GlobalTransform * vi.GetAabb()).Size;
+            return Mathf.Max(Mathf.Max(s.X, s.Y), s.Z);
+        }
+
+        /// <summary>大きさの段（2 倍ごと）</summary>
+        static int SizeTier(float size) => Mathf.FloorToInt(Mathf.Log(Mathf.Max(size, 1e-4f)) / Mathf.Log(2f));
+
         sealed class Bucket
         {
             public readonly List<Vector3> Pos = new();
@@ -28,7 +43,8 @@ namespace Kmx.Eval
             public bool HasNormals = true;
         }
 
-        public void Build(Node3D modelRoot, HashSet<Node3D> movableRoots, string mode, float cell)
+        /// <param name="sizeTiers">true なら、格子の中をさらに部品の大きさの段（2 倍ごと）で分ける（小さい部品を描かない時に、段ごとに距離を付けるため）</param>
+        public void Build(Node3D modelRoot, HashSet<Node3D> movableRoots, string mode, float cell, bool sizeTiers = false)
         {
             var inv = modelRoot.GlobalTransform.AffineInverse();
             var items = Walk(modelRoot).OfType<MeshInstance3D>()
@@ -48,8 +64,9 @@ namespace Kmx.Eval
                 return a;
             }
 
-            // (格子, 材質, 三角か線) ごとに集める
-            var buckets = new Dictionary<(Vector3I cell, Material mat, Mesh.PrimitiveType prim), Bucket>();
+            // (格子, 大きさの段, 材質, 三角か線) ごとに集める。(格子, 段) ごとに、一番大きい部品の大きさと部品の数も取る
+            var buckets = new Dictionary<(Vector3I cell, int tier, Material mat, Mesh.PrimitiveType prim), Bucket>();
+            var groupInfo = new Dictionary<(Vector3I cell, int tier), (float maxSize, int parts)>();
             foreach (var mi in items)
             {
                 var mesh = mi.Mesh;
@@ -62,6 +79,11 @@ namespace Kmx.Eval
                     c = new Vector3I(Mathf.FloorToInt(center.X / cell), Mathf.FloorToInt(center.Y / cell), Mathf.FloorToInt(center.Z / cell));
                 }
                 SourceInstances++;
+                float size = WorldSize(mi);
+                int tier = sizeTiers ? SizeTier(size) : 0;
+                groupInfo.TryGetValue((c, tier), out var gi);
+                groupInfo[(c, tier)] = (Mathf.Max(gi.maxSize, size), gi.parts + 1);
+                MergedSources.Add(mi);
 
                 for (int s = 0; s < mesh.GetSurfaceCount(); s++)
                 {
@@ -69,7 +91,7 @@ namespace Kmx.Eval
                     if (prim == Mesh.PrimitiveType.LineStrip || prim == Mesh.PrimitiveType.TriangleStrip) continue;   // この GLB には無い
                     SourceSurfaces++;
                     var mat = mi.GetActiveMaterial(s);
-                    var key = (c, mat, prim);
+                    var key = (c, tier, mat, prim);
                     if (!buckets.TryGetValue(key, out var b)) buckets[key] = b = new Bucket();
 
                     var a = ArraysOf(mesh, s);
@@ -93,16 +115,17 @@ namespace Kmx.Eval
                 RenderingServer.InstanceSetVisible(mi.GetInstance(), false);
             }
 
-            // 格子ごとに 1 つの MeshInstance3D（材質ごと・三角と線ごとに面を分ける）
+            // (格子, 大きさの段) ごとに 1 つの MeshInstance3D（材質ごと・三角と線ごとに面を分ける）
             var merged = new Node3D { Name = "Merged" };
             modelRoot.AddChild(merged);
             // Godot の 1 つのメッシュの面は 256 まで（RenderingServer の MAX_MESH_SURFACES）なので、それを超える時は分ける
             const int maxSurfaces = 256;
-            foreach (var g in buckets.GroupBy(kv => kv.Key.cell)
+            foreach (var g in buckets.GroupBy(kv => (kv.Key.cell, kv.Key.tier))
                          .SelectMany(cg => cg.Select((kv, i) => (kv, chunk: i / maxSurfaces))
                                              .GroupBy(x => (cg.Key, x.chunk), x => x.kv)))
             {
                 var am = new ArrayMesh();
+                long tris = 0, lines = 0;
                 foreach (var (key, b) in g)
                 {
                     var arr = new Godot.Collections.Array();
@@ -114,11 +137,15 @@ namespace Kmx.Eval
                     am.SurfaceSetMaterial(am.GetSurfaceCount() - 1, key.mat);
                     MergedSurfaces++;
                     MergedVertices += b.Pos.Count;
-                    if (key.prim == Mesh.PrimitiveType.Triangles) MergedTriangles += b.Idx.Count / 3;
-                    else MergedLineSegments += b.Idx.Count / 2;
+                    if (key.prim == Mesh.PrimitiveType.Triangles) { MergedTriangles += b.Idx.Count / 3; tris += b.Idx.Count / 3; }
+                    else { MergedLineSegments += b.Idx.Count / 2; lines += b.Idx.Count / 2; }
                 }
-                var (cellKey, chunk) = g.Key;
-                merged.AddChild(new MeshInstance3D { Mesh = am, Name = $"Cell_{cellKey.X}_{cellKey.Y}_{cellKey.Z}_{chunk}" });
+                var ((cellKey, tier), chunk) = g.Key;
+                var mi = new MeshInstance3D { Mesh = am, Name = $"Cell_{cellKey.X}_{cellKey.Y}_{cellKey.Z}_t{tier}_{chunk}" };
+                merged.AddChild(mi);
+                var info = groupInfo[(cellKey, tier)];
+                // 面が 256 を超えて分けた時は、部品の数を最初の 1 つにだけ数える
+                Groups.Add((mi, info.maxSize, chunk == 0 ? info.parts : 0, tris, lines));
                 MergedMeshes++;
             }
             Cells = buckets.Keys.Select(k => k.cell).Distinct().Count();

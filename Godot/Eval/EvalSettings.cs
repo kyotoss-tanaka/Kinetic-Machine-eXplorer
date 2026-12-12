@@ -57,6 +57,9 @@ namespace Kmx.Eval
         public float LineGray = 0.45f;  // --line-gray=0..1 opaque の時の灰の明るさ（sRGB）
         public bool SkyLightOnly;   // --sky-light-only=1 カメラの子のヘッドライトを空に入れない（空を毎フレーム描き直さないように）
         public bool OptimizeIndices; // --optimize-indices=1 読み込みの時に、三角の面の索引を頂点キャッシュ向けに並べ替える
+        public bool SmallCull;      // --small-cull=1 小さく映る部品を描かない（Unity の Small-Mesh Screen-Percentage に合わせる）
+        public float SmallCullPct = 1f; // --small-cull-pct=N 画面の高さの何 % より小さく映ったら描かないか（Unity の KMX は 1）
+        public bool Explore;        // --explore=1 測らずに、手で回して見る形で起動する（自動で回さない・結果を書かない）
         public bool FrameLog;       // --frame-log で 1 フレームごとの記録を eval_<時刻>_frames.csv に出す
         public List<string> Probes = new();
         public bool Lines = true;  // 線（輪郭線）を描く。--lines=0 か --no-lines で描かない（線の面をメッシュから外す）
@@ -137,6 +140,9 @@ namespace Kmx.Eval
                 case "line-gray": LineGray = ParseF(val, LineGray); break;
                 case "sky-light-only": SkyLightOnly = ParseB(val); break;
                 case "optimize-indices": OptimizeIndices = ParseB(val); break;
+                case "small-cull": SmallCull = ParseB(val); break;
+                case "small-cull-pct": SmallCullPct = ParseF(val, SmallCullPct); break;
+                case "explore": Explore = ParseB(val); break;
                 case "frame-log": FrameLog = ParseB(val); break;
                 case "no-shadow": Shadow = !ParseB(val); break;
                 case "shadow": Shadow = ParseB(val); break;

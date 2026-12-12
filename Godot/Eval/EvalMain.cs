@@ -508,7 +508,8 @@ namespace Kmx.Eval
                 UpdateHud();
                 return;
             }
-            BeginWarmup();
+            if (_s.Explore) EnterExplore();
+            else BeginWarmup();
         }
 
         // 本体から離れて置かれている部品を探す（GLB を作る時の位置のずれを見つけるため）。
@@ -810,11 +811,43 @@ namespace Kmx.Eval
             {
                 sw.Restart();
                 _merger = new Merger();
-                _merger.Build(_modelRoot, new HashSet<Node3D>(roots), _mergeMode, _s.MergeCell);
+                _merger.Build(_modelRoot, new HashSet<Node3D>(roots), _mergeMode, _s.MergeCell, sizeTiers: _s.SmallCull || _s.Explore);
                 _mergeMs = sw.Elapsed.TotalMilliseconds;
             }
 
             if (move) _mover = new Mover(roots);
+            BuildSmallCuller();
+        }
+
+        // 小さい部品を描かない仕組み（--small-cull。--explore の時は C キーで入・切できるように、いつも作る）
+        SmallCuller _culler;
+        readonly List<double> _cullHidden = new(), _cullTris = new(), _cullLines = new();
+
+        void BuildSmallCuller()
+        {
+            if (!_s.SmallCull && !_s.Explore) return;
+            if (_batchMode != "none")
+            {
+                _lastError = "小さい部品を描かない仕組みは、MultiMesh（--batch）とは組み合わせません";
+                return;
+            }
+            _culler = new SmallCuller(_camera.Fov, _s.SmallCullPct);
+            var mergedNodes = new HashSet<Node>();
+            if (_merger != null)
+                foreach (var g in _merger.Groups)
+                {
+                    _culler.Add(g.node, g.maxSize, g.parts, g.tris, g.lines);
+                    mergedNodes.Add(g.node);
+                }
+            foreach (var mi in Walk(_modelRoot).OfType<MeshInstance3D>())
+            {
+                if (mi.Mesh == null || mergedNodes.Contains(mi) || !mi.IsVisibleInTree()) continue;
+                if (_merger != null && _merger.MergedSources.Contains(mi)) continue;
+                long tris = 0, lines = 0;
+                for (int i = 0; i < mi.Mesh.GetSurfaceCount(); i++) { tris += SurfaceTriangles(mi.Mesh, i); lines += SurfaceLineSegments(mi.Mesh, i); }
+                _culler.Add(mi, Merger.WorldSize(mi), 1, tris, lines);
+            }
+            _culler.Apply(_s.SmallCull);
         }
 
         readonly List<GltfDocument> _docs = new();
@@ -920,6 +953,18 @@ namespace Kmx.Eval
 
         // ───────── 測る ─────────
 
+        // --explore：測らずに、手で回して見る形（自動で回さない・結果を書かない・R で測らない）
+        void EnterExplore()
+        {
+            _phase = Phase.Done;
+            _auto = false;
+            _distance = _fitDistance * _s.Zoom;
+            _pitchDeg = _s.PitchDeg;
+            if (_hudPanel != null) _hudPanel.Visible = true;
+            PlaceCamera();
+            UpdateHud();
+        }
+
         void BeginWarmup()
         {
             _phase = Phase.Warmup;
@@ -938,6 +983,7 @@ namespace Kmx.Eval
             _procMs.Clear();
             _moveMs.Clear();
             _frameRows.Clear();
+            _cullHidden.Clear(); _cullTris.Clear(); _cullLines.Clear();
             _allocPrev = GC.GetAllocatedBytesForCurrentThread();
             if (!_s.Hud && _hudPanel != null) _hudPanel.Visible = false;
             _animTime = 0;   // 測り直す時も同じ動きから
@@ -984,6 +1030,12 @@ namespace Kmx.Eval
                 _phaseTime += delta;
                 _frameMs.Add(frameMs);
                 _drawCalls.Add(Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame));
+                // 小さい部品を描かない時の、描かない部品の数と描く三角形・線分（4 フレームに 1 回数える）
+                if (_culler != null && (_frameMs.Count & 3) == 0)
+                {
+                    var (h, t, l) = _culler.Count(_camera.GlobalPosition);
+                    _cullHidden.Add(h); _cullTris.Add(t); _cullLines.Add(l);
+                }
                 _primitives.Add(Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame));
                 _objects.Add(Performance.GetMonitor(Performance.Monitor.RenderTotalObjectsInFrame));
                 var (cpu, gpu) = FrameTimes();
@@ -1092,7 +1144,13 @@ namespace Kmx.Eval
                         _auto = !_auto;
                         if (!_auto) Touch();
                         break;
-                    case Key.R: BeginWarmup(); break;
+                    case Key.R: if (!_s.Explore) BeginWarmup(); break;
+                    case Key.C:
+                        if (_culler != null) { _culler.Apply(!_culler.On); UpdateHud(); }
+                        break;
+                    case Key.H:
+                        if (_hudPanel != null) _hudPanel.Visible = !_hudPanel.Visible;
+                        break;
                     case Key.F: ResetCamera(); break;
                 }
             }
@@ -1139,7 +1197,8 @@ namespace Kmx.Eval
                               $"   三角形 {_gltf.TriUnique:N0}／延べ {_gltf.TriInst:N0}   線分 {_gltf.LineUnique:N0}／延べ {_gltf.LineInst:N0}");
 
                 // プロセスのメモリを読むのは重い（1 回 数十 ms）ので、慣らし・測っている間は読み込み直後の値を出す
-                if (_phase is not (Phase.Warmup or Phase.Measuring)) _memHud = MemSnap.Take();
+                // 触って確かめる形（--explore）では、引っかかりにならないように読まない
+                if (_phase is not (Phase.Warmup or Phase.Measuring) && !_s.Explore) _memHud = MemSnap.Take();
                 var now = _memHud ?? _memAfterLoad;
                 sb.AppendLine($"メモリ  プロセス: {Mb(now.ProcessPrivate)}（読み込みで +{Mb(_memAfterLoad.ProcessPrivate - _memBefore.ProcessPrivate)}）" +
                               $"   Godot 静的: {Mb((long)now.GodotStatic)}（最大 {Mb((long)now.GodotStaticPeak)}）" +
@@ -1175,6 +1234,9 @@ namespace Kmx.Eval
                 case Phase.Loading: sb.AppendLine("読み込み中…"); break;
                 case Phase.Warmup: sb.AppendLine($"測る前の慣らし {_phaseTime:0.0} / {_s.WarmupSec:0} 秒"); break;
                 case Phase.Measuring: sb.AppendLine($"測っています {_phaseTime:0.0} / {_s.MeasureSec:0} 秒（{_s.OrbitDegPerSec:0.#} 度/秒で回す）"); break;
+                case Phase.Done when _s.Explore:
+                    sb.AppendLine("触って確かめる形（測りません）");
+                    break;
                 case Phase.Done:
                     var st = FrameStats();
                     sb.AppendLine($"結果  平均 {st.avgFps:0.0} fps   1% low {st.low1Fps:0.0} fps   描画呼び出し 平均 {Avg(_drawCalls):N0}" +
@@ -1186,8 +1248,16 @@ namespace Kmx.Eval
                     if (_resultPath != "") sb.AppendLine($"書いた所: {_resultPath}");
                     break;
             }
+            if (_culler != null && _phase >= Phase.Warmup)
+            {
+                var (h, t, l) = _culler.Count(_camera.GlobalPosition);
+                sb.AppendLine($"小さい部品を描かない（画面の高さの {_s.SmallCullPct:0.##}% 未満）: {(_culler.On ? "入" : "切")}" +
+                              $"   今 描かない部品 {h:N0} / {_culler.TotalParts:N0}   描く三角形 {t:N0}・線分 {l:N0}");
+            }
             if (_lastError != "") sb.AppendLine(_lastError);
-            sb.Append("左ドラッグ＝回す  ホイール＝寄る  Space＝自動で回す 入/切  R＝測り直す  F＝全体");
+            sb.Append("左ドラッグ＝回す  ホイール＝寄る  Space＝自動で回す 入/切  F＝全体" +
+                      (_culler != null ? "  C＝小さい部品を描かない 入/切" : "") + "  H＝この表示 入/切" +
+                      (_s.Explore ? "" : "  R＝測り直す"));
             _hud.Text = sb.ToString().Replace("\r\n", "\n");
         }
 
@@ -1374,6 +1444,17 @@ namespace Kmx.Eval
                 ["optimize_indices"] = _s.OptimizeIndices,
                 ["optimize_indices_ms"] = Math.Round(_optimizeMs, 1),
                 ["optimized_surfaces"] = _optimizedSurfaces,
+                ["small_cull"] = _culler?.On ?? false,
+                ["small_cull_pct"] = _s.SmallCullPct,
+                ["small_cull_distance_per_m"] = Math.Round(_culler?.Factor ?? 0, 2),
+                ["small_cull_items"] = _culler?.Items.Count ?? 0,
+                ["small_cull_total_parts"] = _culler?.TotalParts ?? 0,
+                ["small_cull_total_triangles"] = _culler?.TotalTris ?? 0,
+                ["small_cull_total_line_segments"] = _culler?.TotalLines ?? 0,
+                ["small_cull_hidden_parts_avg"] = Math.Round(Avg(_cullHidden), 1),
+                ["small_cull_drawn_triangles_avg"] = Math.Round(Avg(_cullTris)),
+                ["small_cull_drawn_line_segments_avg"] = Math.Round(Avg(_cullLines)),
+                ["merged_groups"] = _merger?.Groups.Count ?? 0,
                 ["pipeline_compilations_total"] = PipeDict(_pipeAtEnd),
                 ["pipeline_compilations_while_measuring"] = PipeDict(_pipeAtEnd.Zip(_pipeAtStart, (a, b) => a - b).ToArray()),
                 ["frame_log"] = _s.FrameLog,
@@ -1451,6 +1532,7 @@ namespace Kmx.Eval
                     F(MsStats(_moveMs).avg, "0.000"), F(MsStats(_moveMs).worst1, "0.000"),
                     RenderingMethod(), DepthPrepassOn() ? "1" : "0", _s.LineMode, _s.Hud ? "1" : "0", F(now.ProcessPrivate / 1048576.0, "0.0"),
                     _s.SkyLightOnly ? "1" : "0", _s.OptimizeIndices ? "1" : "0", F(_optimizeMs, "0.0"), (_pipeAtEnd.Sum() - _pipeAtStart.Sum()).ToString(inv),
+                    _culler?.On == true ? "1" : "0", F(Avg(_cullHidden), "0.0"), (_culler?.TotalParts ?? 0).ToString(inv), F(Avg(_cullTris), "0"), F(Avg(_cullLines), "0"),
                     Csv(_files.FirstOrDefault() ?? ""),
                 };
                 w.WriteLine(string.Join(",", cols));
