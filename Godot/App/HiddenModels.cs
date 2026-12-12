@@ -131,6 +131,16 @@ namespace Kmx.App
 
         readonly List<Node3D> _pending = new();
 
+        /// <summary>外す予定の物か、その下にあるか（今の親子で。自分が外す物なら self＝true）</summary>
+        public bool UnderPending(Node n, out bool self)
+        {
+            var set = new HashSet<Node>(_pending);
+            self = set.Contains(n);
+            for (var x = n; x != null; x = x.GetParent())
+                if (set.Contains(x)) return true;
+            return false;
+        }
+
         /// <summary>外さず見えなくした物（機構の部品を含むため）の数</summary>
         public int KeptHidden { get; private set; }
 

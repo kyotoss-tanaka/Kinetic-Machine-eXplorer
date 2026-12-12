@@ -64,6 +64,9 @@ namespace Kmx.App
         MainAxisManual _manual;
         MeshInstance3D _manualFor;
         readonly Dictionary<Node, KmxUnitBuild.Unit> _unitByNode = new();
+        int _testSweep;            // 確かめ：主軸を自動で往復させる向き（0＝しない）
+        long _renewTicks;          // 確かめ：機構の置き直しにかかった時間の合計
+        int _renewCount;
 
         // 引けなかった可動部（UnitInfo の path があるのに、GLB にそのノードが無い物）
         readonly List<string> _unmatched = new();
@@ -214,8 +217,17 @@ namespace Kmx.App
 
             // ユニットの入れ物・拡張機構の親子（KMX の読み込みと同じ順。くっつける前に組む）。
             // KMX は非表示を無効にするだけなので、非表示の部品も入れて組み（腕に付ける部品の数え方も同じ）、外すのはその後
+            // 確かめ：子のモデルのうち、組む前に非表示の下にあった物（自分は非表示でない物は、付け替えで外へ出れば残る。KMX の無効と同じ）
+            var childUnderHidden = new List<(Node3D node, bool self)>();
+            if (_hidden != null && _units != null)
+                foreach (var c in _units.Units.Where(u => u.Move != null).SelectMany(u => u.Children).Where(IsInstanceValid).Distinct())
+                    if (_hidden.UnderPending(c, out var self)) childUnderHidden.Add((c, self));
             var builtRoots = BuildUnits();
             _hidden?.RemovePending(MechKeepNodes());
+            foreach (var (c, self) in childUnderHidden)
+                GD.Print($"[KMX] 非表示の下にあった子のモデル: {(_units.OriginalNames.TryGetValue(c, out var on) ? on : "?")}（{(self ? "自分が非表示" : "親が非表示")}）→ " +
+                         (IsInstanceValid(c) && c.IsInsideTree() ? (c.IsVisibleInTree() ? "残った（付け替えで外へ出た）" : "見えなくした") : "外した") +
+                         (IsInstanceValid(c) && c.IsInsideTree() ? $"・今の親 {c.GetParent()?.Name}" : ""));
             builtRoots = builtRoots.Where(n => IsInstanceValid(n) && n.IsInsideTree() && n.IsVisibleInTree()).ToList();
             if (_build != null)
             {
@@ -515,6 +527,22 @@ namespace Kmx.App
         async System.Threading.Tasks.Task ShotAsync()
         {
             for (int i = 0; i < 30; i++) await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            // 読み込み直後の 1 秒（fps の数字は 1 秒の平均）を外して、2 秒の間の本当の fps を測る。--test-manual の時は、選んだ機構を往復させながら測る
+            _testSweep = _s.TestManual ? 1 : 0;
+            _renewTicks = 0;
+            _renewCount = 0;
+            var fsw = Stopwatch.StartNew();
+            int frames = 0;
+            while (fsw.Elapsed.TotalSeconds < 2)
+            {
+                await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+                frames++;
+            }
+            _testSweep = 0;
+            GD.Print($"[KMX] fps 測り（読み込みの後 2 秒）: {frames / fsw.Elapsed.TotalSeconds:0.0}" +
+                     (_s.TestManual ? $"（{(_manual is { CanMove: true } ? _manual.Unit.Def.name + " を往復させながら" : "動かせる機構なし")}）" : "") +
+                     $"・機構の置き直し 1 フレーム平均 {(_renewCount > 0 ? _renewTicks * 1000.0 / Stopwatch.Frequency / _renewCount : 0):0.###} ms");
+            UpdateHud();
             // 画面の数字を消して描画呼び出し・三角形を記録する（数字を出したままだと描画呼び出しが約 400 増える）
             bool hudWas = _hudPanel.Visible;
             _hudPanel.Visible = false;
@@ -571,13 +599,23 @@ namespace Kmx.App
             if (_manual is { CanMove: true })
             {
                 int sign = (Input.IsPhysicalKeyPressed(Key.K) ? 1 : 0) - (Input.IsPhysicalKeyPressed(Key.J) ? 1 : 0);
+                if (_testSweep != 0)
+                {
+                    // 確かめ：端で向きを変えて往復させる
+                    if (_manual.Value >= _manual.Max) _testSweep = -1;
+                    else if (_manual.Value <= _manual.Min) _testSweep = 1;
+                    sign = _testSweep;
+                }
                 if (sign != 0)
                 {
                     _manual.Set(_manual.Value + sign * _manual.Speed * (float)delta);
                     UpdateManual();
                 }
             }
+            var rt = Stopwatch.GetTimestamp();
             _mechs?.Renew();
+            _renewTicks += Stopwatch.GetTimestamp() - rt;
+            _renewCount++;
             _hudTimer += delta;
             if (_hudTimer >= 0.5 && _hudPanel.Visible)
             {
