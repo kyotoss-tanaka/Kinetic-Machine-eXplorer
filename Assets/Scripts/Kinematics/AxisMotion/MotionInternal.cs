@@ -718,14 +718,7 @@ public class MotionInternal : AxisMotionBase
         {
             return;
         }
-        if (isRotate)
-        {
-            moveObject.transform.localEulerAngles = position;
-        }
-        else
-        {
-            moveObject.transform.localPosition = position;
-        }
+        ApplyLocal(position);
         ApplyChuckChildren(position);
     }
 
@@ -766,14 +759,7 @@ public class MotionInternal : AxisMotionBase
             return;
         }
         appliedPosition = position;
-        if (isRotate)
-        {
-            moveObject.transform.localEulerAngles = position;
-        }
-        else
-        {
-            moveObject.transform.localPosition = position;
-        }
+        ApplyLocal(position);
         ApplyChuckChildren(position);
     }
 
@@ -1304,16 +1290,7 @@ public class MotionInternal : AxisMotionBase
             else if (position != appliedPosition)
             {
                 appliedPosition = position;
-                if (isRotate)
-                {
-                    // 回転動作
-                    moveObject.transform.localEulerAngles = position;
-                }
-                else
-                {
-                    // 直線動作
-                    moveObject.transform.localPosition = position;
-                }
+                ApplyLocal(position);
                 ApplyChuckChildren(position);
             }
         }
@@ -1365,6 +1342,22 @@ public class MotionInternal : AxisMotionBase
     }
 
     /// <summary>
+    /// 位置（innerPosition と同じ表し方）を可動部に入れる。入れる値は Core（UnitPose.LocalOf）で作る（回転は localEulerAngles＝度、直動は localPosition＝m）
+    /// </summary>
+    private void ApplyLocal(Vector3 position)
+    {
+        var local = UnitPose.LocalOf(isRotate, position.ToCore());
+        if (local.isRotate)
+        {
+            moveObject.transform.localEulerAngles = local.euler.ToUnity();
+        }
+        else
+        {
+            moveObject.transform.localPosition = local.position.ToUnity();
+        }
+    }
+
+    /// <summary>
     /// チャックの子ユニットを動かす
     /// </summary>
     private void ApplyChuckChildren(Vector3 position)
@@ -1384,7 +1377,8 @@ public class MotionInternal : AxisMotionBase
                     WarnChuckChild(child);
                     continue;
                 }
-                child.setting.moveObject.transform.localEulerAngles = (exModeChange ? position : moveObject.transform.localEulerAngles) * child.dir * child.rate + child.offset * moveDir;
+                // 入れる値は Core（UnitPose.ChuckChild）で作る。親の値は Transform から読み返した値（Unity が角度に戻した物）を渡す
+                child.setting.moveObject.transform.localEulerAngles = UnitPose.ChuckChild(moveObject.transform.localEulerAngles.ToCore(), position.ToCore(), child.dir, child.rate, child.offset, moveDir.ToCore(), true, exModeChange).ToUnity();
             }
         }
         else
@@ -1398,7 +1392,7 @@ public class MotionInternal : AxisMotionBase
                     WarnChuckChild(child);
                     continue;
                 }
-                child.setting.moveObject.transform.localPosition = (exModeChange ? position : moveObject.transform.localPosition) * child.dir * child.rate + child.offset * moveDir / Thousand;
+                child.setting.moveObject.transform.localPosition = UnitPose.ChuckChild(moveObject.transform.localPosition.ToCore(), position.ToCore(), child.dir, child.rate, child.offset, moveDir.ToCore(), false, exModeChange).ToUnity();
             }
         }
     }
