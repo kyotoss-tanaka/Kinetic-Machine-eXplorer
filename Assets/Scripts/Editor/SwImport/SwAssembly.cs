@@ -50,10 +50,42 @@ namespace Kmx.SwImport
             }
         }
 
+        /// 構成ごとの流れ（Contents/Config-0 など）。部品の並び（FeatureManager の木の順）が入っている
+        static readonly System.Text.RegularExpressions.Regex ConfigStream = new System.Text.RegularExpressions.Regex(@"^Contents/Config-\d+$");
+
+        /// 部品の名前（「名前-番号」）が、構成の流れに最初に出てくる位置（無ければ -1）。名前の数をいちばん多く含む構成の流れで見る。
+        /// Pixyz の子の並びはこの順（FeatureManager の木の順）。COMPINSTANCETREE の順とは違うことがある
+        public int[] ConfigOrder(IList<string> insts)
+        {
+            int[] best = null; int bestHits = -1;
+            foreach (var kv in Streams.Where(k => ConfigStream.IsMatch(k.Key)).OrderBy(k => k.Key, StringComparer.Ordinal))
+            {
+                var pos = insts.Select(n => FindCStr(kv.Value, n)).ToArray();
+                int hits = pos.Count(p => p >= 0);
+                if (hits > bestHits) { best = pos; bestHits = hits; }
+            }
+            return best;
+        }
+
+        /// SolidWorks の文字列（FF FE FF・文字の数・UTF-16）で、ちょうどその名前の物を探す（「-1」が「-10」に当たらないように）
+        static int FindCStr(byte[] b, string s)
+        {
+            var u = System.Text.Encoding.Unicode.GetBytes(s);
+            byte[] pat;
+            if (s.Length < 255)
+            {
+                pat = new byte[4 + u.Length];
+                pat[0] = 0xFF; pat[1] = 0xFE; pat[2] = 0xFF; pat[3] = (byte)s.Length;
+                Buffer.BlockCopy(u, 0, pat, 4, u.Length);
+            }
+            else pat = u;
+            return SwContainer.IndexOf(b, pat, 0);
+        }
+
         public static SwFile Open(string path)
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            var f = new SwFile { Path = path, Streams = SwContainer.ReadStreams(path, n => n == "swXmlContents/COMPINSTANCETREE" || n == "Contents/DisplayLists" || n.StartsWith("VirtualComp/") || n.StartsWith("FaceTessellations/")) };
+            var f = new SwFile { Path = path, Streams = SwContainer.ReadStreams(path, n => n == "swXmlContents/COMPINSTANCETREE" || n == "Contents/DisplayLists" || n.StartsWith("VirtualComp/") || n.StartsWith("FaceTessellations/") || ConfigStream.IsMatch(n)) };
             if (!f.Streams.TryGetValue("swXmlContents/COMPINSTANCETREE", out var xml)) throw new Exception($"{System.IO.Path.GetFileName(path)}：COMPINSTANCETREE がありません");
             f.Xml = XElement.Load(new MemoryStream(xml));
             foreach (var m in f.Xml.Descendants(NS + "swModel"))
@@ -224,6 +256,24 @@ namespace Kmx.SwImport
                         }
                     }
                 }
+                SortKids(ctx, parent);
+            }
+
+            // 子の並びを Pixyz と同じ FeatureManager の木の順にする（KMX の GetModelPath は最初に当たった節を使うので、並びが効く）。
+            // 構成の流れに名前が 1 つでも無ければ、COMPINSTANCETREE の順のまま
+            void SortKids(SwFile ctx, SwNode parent)
+            {
+                if (parent.Kids.Count < 2) return;
+                var pos = ctx.ConfigOrder(parent.Kids.Select(k => k.Name).ToList());
+                if (pos == null || pos.Any(p => p < 0))
+                {
+                    A.Stat["orderKept"] = A.Stat.GetValueOrDefault("orderKept") + 1;
+                    return;
+                }
+                var sorted = parent.Kids.Select((k, i) => (k, p: pos[i], i)).OrderBy(x => x.p).ThenBy(x => x.i).Select(x => x.k).ToList();
+                if (!sorted.SequenceEqual(parent.Kids)) A.Stat["orderChanged"] = A.Stat.GetValueOrDefault("orderChanged") + 1;
+                parent.Kids.Clear();
+                parent.Kids.AddRange(sorted);
             }
 
             void Geo(SwNode nd)

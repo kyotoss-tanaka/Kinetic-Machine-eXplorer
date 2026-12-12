@@ -186,16 +186,19 @@ namespace Kmx.SwImport
         static string Hex(double[] rgb, double a)
         {
             int B(double v) => Math.Max(0, Math.Min(255, (int)Math.Round(v * 255)));
-            return $"{B(rgb[0]):x2}{B(rgb[1]):x2}{B(rgb[2]):x2}{B(a):x2}";
+            return $"{B(rgb[0]):x2}{B(rgb[1]):x2}{B(rgb[2]):x2}{AlphaByte(a):x2}";
         }
+
+        /// 不透明度の 0〜255。Pixyz と同じく切り捨て（透明度 0.75 → 63＝0.247）
+        static int AlphaByte(double a) => Math.Max(0, Math.Min(255, (int)Math.Floor(a * 255 + 1e-6)));
 
         static Material Mat(Ctx c, double[] rgb, double a)
         {
             string key = Hex(rgb, a);
             if (c.Mats.TryGetValue(key, out var m)) return m;
-            bool transparent = a < 0.999;
+            bool transparent = AlphaByte(a) < 255;
             m = new Material(transparent ? c.Transparent : c.Opaque) { name = "Color #" + key };
-            var col = new Color((float)rgb[0], (float)rgb[1], (float)rgb[2], (float)a);
+            var col = new Color((float)rgb[0], (float)rgb[1], (float)rgb[2], AlphaByte(a) / 255f);
             if (m.HasProperty("_BaseColor")) m.SetColor("_BaseColor", col);
             if (m.HasProperty("_Color")) m.SetColor("_Color", col);
             if (m.HasProperty("_Surface")) m.SetFloat("_Surface", transparent ? 1f : 0f);

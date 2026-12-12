@@ -19,7 +19,8 @@ using Debug = UnityEngine.Debug;
 /// 描画の重さを測る仕組み（Godot 版の Godot/Eval/EvalMain.cs と同じ項目・同じ名前で書き出す）。
 /// 有効にした時だけ動く。ふだんの KMX の動きは変えない。
 ///   ・ビルド：起動引数 -kmxEval（ほかの引数は下の ReadArgs を参照）
-///   ・Editor：メニュー Kyotoss/測定 で ON にしてから再生（EditorPrefs に持つ）
+///   ・Editor：メニュー Kyotoss/測定 で ON にしてから再生（EditorPrefs に持つ）。
+///     ON は次の 1 回の再生だけ（再生が始まると OFF に戻す）。測っている間にマウス・キーに触ると、測るのをやめてカメラを返す
 /// 流れ：ふだんどおりのロード（プロジェクトの設定＋Addressables のプレハブ）→ ロード後の最初のフレーム →
 ///       targetFrameRate=-1・vSync なし → カメラを全体が入る距離で自動で回す → 慣らし → 測る（これを決めた回数くり返す）→
 ///       JSON 1 個と CSV 1 行（回ごと）＋中央値を書く。
@@ -47,6 +48,10 @@ public class KmxEval : MonoBehaviour
 
     public static bool Active { get; private set; }
     public static Settings S { get; private set; }
+    /// <summary>Editor のメニューで ON にした測定（起動引数でない）。触ったら測るのをやめる</summary>
+    static bool fromEditorMenu;
+
+    const string Notice = "測定中：カメラを自動で回しています。マウスを動かすかキーを押すと、測るのをやめてカメラを返します";
     public static bool HasFilter => Active && !string.IsNullOrEmpty(S.Only);
 
     const string PrefOn = "KMX_Eval_On";
@@ -72,8 +77,16 @@ public class KmxEval : MonoBehaviour
         bundleBytes = 0;
         bundleCount = 0;
         sourceUniqueMeshes = 0;
+        fromEditorMenu = false;
         var s = ReadSettings();
         if (s == null) { return; }
+#if UNITY_EDITOR
+        if (fromEditorMenu)
+        {
+            // ON は 1 回の再生だけ。止めても終わっても、次の再生はふだんどおりにする
+            UnityEditor.EditorPrefs.SetBool(PrefOn, false);
+        }
+#endif
         S = s;
         Active = true;
         var go = new GameObject("KmxEval");
@@ -84,6 +97,10 @@ public class KmxEval : MonoBehaviour
             Screen.SetResolution(s.Width, s.Height, FullScreenMode.Windowed);
         }
         Debug.Log($"[KmxEval] 測定モード：出力先={s.OutDir} 絞り込み={(string.IsNullOrEmpty(s.Only) ? "なし" : s.Only)} 回数={s.Runs}");
+        if (fromEditorMenu)
+        {
+            Debug.LogWarning($"[KmxEval] {Notice}。Kyotoss ▸ 測定 は「測定しない」に戻しました（測るのはこの再生だけ）");
+        }
     }
 
     static Settings ReadSettings()
@@ -95,6 +112,7 @@ public class KmxEval : MonoBehaviour
         if (!on && UnityEditor.EditorPrefs.GetBool(PrefOn, false))
         {
             on = true;
+            fromEditorMenu = true;
             s.Only = UnityEditor.EditorPrefs.GetString(PrefOnly, "");
             s.OutDir = UnityEditor.EditorPrefs.GetString(PrefOut, "");
             s.Runs = Math.Max(1, UnityEditor.EditorPrefs.GetInt(PrefRuns, 3));
@@ -221,7 +239,9 @@ public class KmxEval : MonoBehaviour
     {
         if (!Active || instance == null || instance.phase != Phase.Loading) { return; }
         Mark("finished");
-        // 測る時だけ：フレームの上限を外す（ふだんは ParameterLoader が 60 にする）
+        // 測る時だけ：フレームの上限を外す（ふだんは ParameterLoader が 60 にする）。やめた時に戻すので覚えておく
+        instance.prevVSync = QualitySettings.vSyncCount;
+        instance.prevFrameRate = Application.targetFrameRate;
         QualitySettings.vSyncCount = 0;
         Application.targetFrameRate = -1;
         instance.StartCoroutine(instance.Run());
@@ -234,6 +254,12 @@ public class KmxEval : MonoBehaviour
     float phaseTime;
     float yawDeg;
     bool manualTouched;
+    int prevVSync, prevFrameRate;
+    // 測る前のカメラ（やめた時に返す）
+    bool camSaved;
+    Vector3 camPos;
+    Quaternion camRot;
+    float camFov, camNear, camFar;
     Vector3 center;
     float radius;
     float distance;
@@ -312,6 +338,12 @@ public class KmxEval : MonoBehaviour
         }
         WriteMedian();
         phase = Phase.Done;
+        if (fromEditorMenu)
+        {
+            // Editor では、そのまま触れるようにフレームの上限を戻す（カメラはふだんの操作で動かせる）
+            QualitySettings.vSyncCount = prevVSync;
+            Application.targetFrameRate = prevFrameRate;
+        }
         Debug.Log("[KmxEval] 終わりました");
         if (S.QuitWhenDone)
         {
@@ -354,6 +386,12 @@ public class KmxEval : MonoBehaviour
         {
             manualTouched = true;
         }
+        // Editor のメニューで ON にした時は、触ったら（マウスを動かしただけでも）測るのをやめてカメラを返す
+        if (fromEditorMenu && (manualTouched || (mouse != null && mouse.delta.ReadValue().sqrMagnitude > 4f)))
+        {
+            StopMeasuring("マウス・キーに触ったので");
+            return;
+        }
 
         yawDeg += S.OrbitDegPerSec * dt;
         PlaceCamera();
@@ -383,11 +421,45 @@ public class KmxEval : MonoBehaviour
         scriptMs.Add(scriptClock.Elapsed.TotalMilliseconds);
     }
 
+    /// <summary>測るのを途中でやめる：カメラとフレームの上限を測る前に戻す。書き出しはしない</summary>
+    void StopMeasuring(string why)
+    {
+        StopAllCoroutines();
+        phase = Phase.Done;
+        QualitySettings.vSyncCount = prevVSync;
+        Application.targetFrameRate = prevFrameRate;
+        if (cam != null && camSaved)
+        {
+            cam.transform.SetPositionAndRotation(camPos, camRot);
+            cam.fieldOfView = camFov;
+            cam.nearClipPlane = camNear;
+            cam.farClipPlane = camFar;
+        }
+        Debug.LogWarning($"[KmxEval] {why}、測るのをやめてカメラを返しました（この回は書き出していません）");
+    }
+
+    void OnGUI()
+    {
+        if (!fromEditorMenu || phase == Phase.Done) { return; }
+        var style = new GUIStyle(GUI.skin.box) { fontSize = 14, alignment = TextAnchor.MiddleLeft, wordWrap = true };
+        style.normal.textColor = Color.yellow;
+        GUI.Box(new Rect(10, 10, 520, 44), phase == Phase.Loading ? "測定の準備中（読み込みが終わると、カメラを自動で回して測ります）" : Notice, style);
+    }
+
     // ---- カメラ ----
     void FitCamera()
     {
         cam = Camera.main;
         if (cam == null) { cam = FindObjectsByType<Camera>(FindObjectsSortMode.None).FirstOrDefault(c => c.isActiveAndEnabled); }
+        if (cam != null && !camSaved)
+        {
+            camSaved = true;
+            camPos = cam.transform.position;
+            camRot = cam.transform.rotation;
+            camFov = cam.fieldOfView;
+            camNear = cam.nearClipPlane;
+            camFar = cam.farClipPlane;
+        }
         Bounds? box = null;
         foreach (var r in SceneRenderers())
         {

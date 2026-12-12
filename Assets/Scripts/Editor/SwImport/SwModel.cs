@@ -38,11 +38,13 @@ namespace Kmx.SwImport
                     if (f.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase) || f.EndsWith(".sldasm", StringComparison.OrdinalIgnoreCase)) local.TryAdd(Path.GetFileName(f), f);
             var metaCache = new Dictionary<string, List<(string, string)>>(StringComparer.OrdinalIgnoreCase);
             var byPath = M.Asm.Files.ToDictionary(f => f.Path, f => f, StringComparer.OrdinalIgnoreCase);
+            var partColors = new Dictionary<string, SwColor.Part>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var n in M.Asm.Nodes)
             {
                 // メタデータ（部品ファイル・組立ファイルの docProps）
-                if (n.FilePath != null && local.TryGetValue(Path.GetFileName(n.FilePath.Replace((char)92, '/')), out var lp))
+                string lp = null;
+                if (n.FilePath != null && local.TryGetValue(Path.GetFileName(n.FilePath.Replace((char)92, '/')), out lp))
                 {
                     if (!metaCache.TryGetValue(lp, out var mt)) metaCache[lp] = mt = PixyzMeta(SwMeta.FileProps(lp, out _));
                     M.Meta[n] = mt;
@@ -58,7 +60,8 @@ namespace Kmx.SwImport
                 var bi = R.Info(n, s);
                 M.BodyFrom[n] = bi.From;
                 M.Bodies[n] = s != null ? BodySplit.Split(s, bi) : new List<SwBody>();
-                // 色：木を読んだ組立のファイルの記録（部品の path）→ 形を引いた組立 → 部品ファイルの色
+                // 色：組立で部品に付けた外観（部品の path）→ 部品ファイルの外観・色 → 組立の中の部品ファイルの色の写し。
+                // 面の色：部品ファイルの面の外観・色に、組立で面に付けた色を重ねる（組立で部品に外観を付けた時は、部品ファイルの面の色は使わない）
                 (double[] rgb, double alpha)? c = null; Dictionary<string, double[]> fc = null;
                 foreach (var f in new[] { n.SrcFile != null && byPath.TryGetValue(n.SrcFile, out var sf) ? sf : null, n.Ctx }.Where(f => f != null).Distinct())
                 {
@@ -66,8 +69,29 @@ namespace Kmx.SwImport
                     if (c == null && col.ByPath.TryGetValue(n.SwPath, out var cp)) c = cp;
                     if (fc == null && col.Face.TryGetValue(n.SwPath, out var ff)) fc = ff;
                 }
+                SwColor.Part pc = null;
+                if (lp != null && lp.EndsWith(".sldprt", StringComparison.OrdinalIgnoreCase))
+                {
+                    lock (partColors)
+                        if (!partColors.TryGetValue(lp, out pc))
+                            partColors[lp] = pc = SwColor.ReadPart(SwContainer.ReadStreams(lp, x => x == "Contents/DisplayLists").GetValueOrDefault("Contents/DisplayLists"));
+                }
+                if (c == null && pc?.Body != null) c = pc.Body;
+                // 透けは部品ファイルの材質に入っている（組立の色の記録では透けが取れないことがある）
+                else if (c != null && pc?.Body != null && pc.Body.Value.alpha < 1 && c.Value.alpha >= 1) c = (c.Value.rgb, pc.Body.Value.alpha);
                 if (c == null && n.FilePath != null)
                     foreach (var col in colors.Values) if (col.ByFile.TryGetValue(n.FilePath.ToUpperInvariant(), out var cf)) { c = cf; break; }
+                if (pc != null && (pc.Face.Count > 0 || pc.Feature.Count > 0))
+                {
+                    // 部品ファイルの体の外観（形の作りの面の全部）→ 面の色 → 組立の中の面の色、の順に重ねる
+                    var merged = new Dictionary<string, double[]>();
+                    if (s != null && pc.Feature.Count > 0)
+                        foreach (var f in s.Faces)
+                            if (f.Key != null && pc.Feature.TryGetValue(SwColor.FeaturePrefix(f.Key), out var fcol)) merged[f.Key] = fcol;
+                    foreach (var kv in pc.Face) merged[kv.Key] = kv.Value;
+                    if (fc != null) foreach (var kv in fc) merged[kv.Key] = kv.Value;
+                    fc = merged;
+                }
                 M.Colors[n] = c ?? (DEFAULT_RGB, 1.0);
                 if (fc != null) M.FaceColors[n] = fc;
             }
@@ -212,9 +236,100 @@ namespace Kmx.SwImport
                     if (curFile != null) rgbF.TryAdd(curFile, c);
                 }
             }
-            double A(double t) => t != 0 ? Math.Round(Math.Max(0, Math.Min(1, 1 - t)), 3) : 1.0;
-            foreach (var (k, v) in rgbP) o.ByPath[k] = (v, A(trP.GetValueOrDefault(k)));
-            foreach (var (k, v) in rgbF) o.ByFile[k] = (v, A(trF.GetValueOrDefault(k)));
+            foreach (var (k, v) in rgbP) o.ByPath[k] = (v, Alpha(trP.GetValueOrDefault(k)));
+            foreach (var (k, v) in rgbF) o.ByFile[k] = (v, Alpha(trF.GetValueOrDefault(k)));
+            return o;
+        }
+
+        /// 透明度（0＝不透明）→ 不透明度
+        static double Alpha(double t) => t != 0 ? Math.Round(Math.Max(0, Math.Min(1, 1 - t)), 3) : 1.0;
+
+        /// 部品ファイルの色（部品の外観・面ごとの外観と色・透け）
+        public sealed class Part
+        {
+            /// 部品の色と透け（無ければ null）
+            public (double[] rgb, double alpha)? Body;
+            /// 面の番号（SwFace.Key）→ 色
+            public Dictionary<string, double[]> Face = new();
+            /// 形の作りの頭（「moSimpleSurfIdRep_c,29,」）→ 色（体の外観。その頭の面の全部）
+            public Dictionary<string, double[]> Feature = new();
+        }
+
+        /// 面の番号の、形の作りの頭（2 つ目の「,」まで）
+        public static string FeaturePrefix(string key)
+        {
+            int a = key.IndexOf(',');
+            int b = a >= 0 ? key.IndexOf(',', a + 1) : -1;
+            return b >= 0 ? key.Substring(0, b + 1) : key;
+        }
+
+        /// 色の記録（moVisualProperties_c）の色：CString の頭 p の前に「色(3)・0・4 バイト・色(3)・0」があり、
+        /// その前がクラスの印（2 バイト目が 0x80 の参照）か、クラスの名前（初めて出る時）
+        static double[] VisualProps(byte[] b, int p)
+        {
+            if (p < 14 || b[p - 1] != 0 || b[p - 9] != 0) return null;
+            bool tag = (b[p - 13] & 0x80) != 0 && b[p - 13] != 0xff;
+            bool named = p >= 32 && System.Text.Encoding.ASCII.GetString(b, p - 32, 20) == "moVisualProperties_c";
+            if (!tag && !named) return null;
+            return new[] { b[p - 12] / 255.0, b[p - 11] / 255.0, b[p - 10] / 255.0 };
+        }
+
+        /// 部品ファイルの Contents/DisplayLists を読む。面の記録は「mo…」の文字の組に挟まれていて、その中の外観（.p2m）か色の記録が面の色。
+        /// 組の外（初めの所）の外観・色の記録・材質の透明度が部品の色と透け
+        public static Part ReadPart(byte[] b)
+        {
+            var o = new Part();
+            if (b == null) return o;
+            var S = SwTess.CStrings(b);
+            int n = b.Length;
+            string open = null;   // 開いている面の記録の「mo…」（同じ文字で閉じる）
+            bool inFace = false;
+            double[] faceApp = null, faceVp = null, bodyApp = null, bodyVp = null;
+            double? bodyTr = null;
+            for (int i = 0; i < S.Count; i++)
+            {
+                var (st, s, e) = S[i];
+                if (s.StartsWith("mo"))
+                {
+                    if (inFace && s == open)
+                    {
+                        string key = s.Split((char)10)[0].Trim();
+                        // 外観（.p2m）は体の外観で、体の初めの面の記録に入っている → 同じ形の作り（「種類,番号,」）の面の全部。
+                        // 色の記録だけ（ねじの「Thread」など）は、その面だけ
+                        if (faceApp != null) o.Feature.TryAdd(FeaturePrefix(key), faceApp);
+                        else if (faceVp != null) o.Face.TryAdd(key, faceVp);
+                        inFace = false;
+                        open = null;
+                    }
+                    else
+                    {
+                        inFace = true;
+                        open = s;
+                    }
+                    faceApp = faceVp = null;
+                    continue;
+                }
+                var vp = VisualProps(b, st);
+                if (vp != null)
+                {
+                    if (inFace) faceVp ??= vp; else bodyVp ??= vp;
+                }
+                if (RE_MAT.IsMatch(s) && e + 48 <= n)
+                {
+                    var d = Enumerable.Range(0, 6).Select(k => BitConverter.ToDouble(b, e + 8 * k)).ToArray();
+                    if (!inFace && bodyTr == null && d.Take(5).All(x => x >= 0 && x <= 1.0001)) bodyTr = d[4];
+                    continue;
+                }
+                if (e + 5 <= n && (b[e] == 2 || b[e] == 3) && b[e + 4] == 0)
+                {
+                    string nxt = i + 1 < S.Count ? S[i + 1].Text : "";
+                    if (!nxt.ToLowerInvariant().EndsWith(".p2m")) continue;
+                    var c = new[] { b[e + 1] / 255.0, b[e + 2] / 255.0, b[e + 3] / 255.0 };
+                    if (inFace) faceApp ??= c; else bodyApp ??= c;
+                }
+            }
+            var rgb = bodyApp ?? bodyVp;
+            if (rgb != null) o.Body = (rgb, Alpha(bodyTr ?? 0));
             return o;
         }
     }
