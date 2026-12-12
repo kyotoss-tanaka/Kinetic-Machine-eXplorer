@@ -36,5 +36,30 @@ namespace Kmx.Shared
 
         public static List<UnitActionSetting> ParseActions(byte[] json) =>
             JsonSerializer.Deserialize<List<UnitActionSetting>>(json, Options) ?? new List<UnitActionSetting>();
+
+        public static List<ChuckUnitSetting> LoadChucks(string path) => ParseChucks(File.ReadAllBytes(path));
+
+        public static List<ChuckUnitSetting> ParseChucks(byte[] json) =>
+            JsonSerializer.Deserialize<List<ChuckUnitSetting>>(json, Options) ?? new List<ChuckUnitSetting>();
+    }
+
+    /// <summary>
+    /// チャックの設定（ChuckUnitInfo.json の 1 件。KMX の AppParameter.ChuckUnitSetting の写し。Core にまだ無いので、Core に来たらそちらを使う）
+    /// </summary>
+    public class ChuckUnitSetting
+    {
+        public string mechId { get; set; }
+        public string name { get; set; }
+        /// <summary>チャックユニット（この軸に合わせて動く子のユニット）</summary>
+        public List<ChuckUnit> children { get; set; }
+    }
+
+    /// <summary>チャックユニット 1 つ（KMX の ChuckUnit。setting は読み込みの時に名前で結ぶ）</summary>
+    public class ChuckUnit
+    {
+        public string name { get; set; }
+        public int offset { get; set; }
+        public float rate { get; set; }
+        public int dir { get; set; }
     }
 }

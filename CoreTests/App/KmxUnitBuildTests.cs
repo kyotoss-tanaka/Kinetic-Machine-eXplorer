@@ -37,9 +37,9 @@ namespace Kmx.CoreTests.App
                 return f;
             }
 
-            public KmxUnitBuild Build(List<KmxUnitBuild.UnitDef> units, List<UnitActionSetting> actions, List<ExMechSetting> ex = null)
+            public KmxUnitBuild Build(List<KmxUnitBuild.UnitDef> units, List<UnitActionSetting> actions, List<ExMechSetting> ex = null, KmxUnitBuild.Extras extras = null)
             {
-                var b = new KmxUnitBuild(units, actions, ex, p => ByPath.TryGetValue(p, out var f) ? f : null, n => new TestFrame(n));
+                var b = new KmxUnitBuild(units, actions, ex, p => ByPath.TryGetValue(p, out var f) ? f : null, n => new TestFrame(n), extras);
                 b.Build();
                 return b;
             }
@@ -91,6 +91,94 @@ namespace Kmx.CoreTests.App
             Near(gripRot, grip.rotation);
             // 入れ物の下に MovableObject_機番
             Assert.Contains(bu.unitObject.children, c => c.name == "MovableObject_M");
+        }
+
+        static KmxUnitBuild.Extras Chuck(string parent, string child) => new()
+        {
+            chucks = { new ChuckUnitSetting { mechId = "M", name = parent, children = new() { new ChuckUnit { name = child, rate = 1, dir = -1 } } } },
+        };
+
+        [Fact]
+        public void チャックの子は_チャックの軸の組み直しで動作モデルの所に入れ物を置き_動作モデルをその下へ入れる()
+        {
+            var t = new Tree();
+            t.Add("P/Base", new Vec3(0, 1, 0), Quat.Euler(0, 10, 0));
+            var chuck = t.Add("P/Base/Chuck", new Vec3(1, 1, 0), Quat.Euler(0, 30, 0));
+            var claw = t.Add("P/Base/Claw", new Vec3(1.2f, 1.1f, 0), Quat.Euler(10, 0, 0));
+            var (clawPos, clawRot) = (claw.position, claw.rotation);
+            // 7603 のチャックの子と同じ形：同期・動作設定なし・親あり・衝突なし（自分では組み直されない）
+            var units = new List<KmxUnitBuild.UnitDef>
+            {
+                new() { mechId = "M", name = "C", path = "P/Base/Chuck", parent = "P" },
+                new() { mechId = "M", name = "K", path = "P/Base/Claw", parent = "P", sync = true },
+            };
+            var b = t.Build(units, new() { Act("C", 1, 1) }, extras: Chuck("C", "K"));
+
+            // チャックの子が先
+            Assert.Equal(new[] { "K", "C" }, b.Units.Select(u => u.Def.name));
+            var k = b.Units[0];
+            Assert.False(k.hasMotion);
+            // 入れ物は動作モデルの元の親の下、動作モデルの位置姿勢に。動作モデルはその真下でローカル 0
+            Assert.Same(t.ByPath["P/Base"], k.unitObject.parent);
+            Near(clawPos, k.unitObject.position);
+            Near(clawRot, k.unitObject.rotation);
+            Assert.Same(k.unitObject, claw.parent);
+            Near(Vec3.zero, claw.localPosition);
+            Near(Quat.identity, claw.localRotation);
+            Assert.Single(b.Units[1].chuckChildren);
+            Assert.Same(k, b.Units[1].chuckChildren[0].setting);
+            Assert.Empty(b.Notes);
+        }
+
+        [Fact]
+        public void チャックの軸が子のユニットなら_親の組み直しでチャックの子の入れ物を同じ親の下へ移す()
+        {
+            var t = new Tree();
+            t.Add("P/Base", Vec3.zero, Quat.identity);
+            var head = t.Add("P/Base/Head", new Vec3(0, 2, 0), Quat.Euler(0, 0, 15));
+            var chuck = t.Add("P/Base/Chuck", new Vec3(1, 1, 0), Quat.Euler(0, 30, 0));
+            var claw = t.Add("P/Base/Claw", new Vec3(1.2f, 1.1f, 0), Quat.Euler(10, 0, 0));
+            var (clawPos, clawRot) = (claw.position, claw.rotation);
+            var units = new List<KmxUnitBuild.UnitDef>
+            {
+                new() { mechId = "M", name = "G", path = "P/Base/Head", parent = "P", children = { new() { name = "C", isUnit = true } } },
+                new() { mechId = "M", name = "C", path = "P/Base/Chuck", parent = "P" },
+                new() { mechId = "M", name = "K", path = "P/Base/Claw", parent = "P", sync = true },
+            };
+            var b = t.Build(units, new() { Act("G", 0, 1), Act("C", 1, 1) }, extras: Chuck("C", "K"));
+
+            Assert.Equal(new[] { "K", "C", "G" }, b.Units.Select(u => u.Def.name));
+            var (k, c, g) = (b.Units[0], b.Units[1], b.Units[2]);
+            // C は G の動作モデルの下。SetChuckParent で K の入れ物も C の入れ物と同じ親（G の動作モデル）の下へ（ワールドは保つ）
+            Assert.Same(head, c.unitObject.parent);
+            Assert.Same(head, k.unitObject.parent);
+            Near(clawPos, k.unitObject.position);
+            Near(clawRot, k.unitObject.rotation);
+            Assert.Same(k.unitObject, claw.parent);
+            Near(clawPos, claw.position);
+        }
+
+        [Fact]
+        public void 同期機構でバケットのあるチャックの子は親子付けしない()
+        {
+            var t = new Tree();
+            t.Add("P/Base", Vec3.zero, Quat.identity);
+            t.Add("P/Base/Chuck", new Vec3(1, 1, 0), Quat.identity);
+            var claw = t.Add("P/Base/Claw", new Vec3(1.2f, 1.1f, 0), Quat.identity);
+            var units = new List<KmxUnitBuild.UnitDef>
+            {
+                new() { mechId = "M", name = "C", path = "P/Base/Chuck", parent = "P" },
+                new() { mechId = "M", name = "K", path = "P/Base/Claw", parent = "P", sync = true },
+            };
+            var extras = Chuck("C", "K");
+            extras.hasBacket = (m, n) => n == "K";
+            var b = t.Build(units, new() { Act("C", 1, 1) }, extras: extras);
+            // 並べ替えはチャックの子が先のまま（KMX も外すのは並べ替えの後）。チャックとしては親子付けしない（同期＋バケットなので自分で組み直される）
+            Assert.Equal(new[] { "K", "C" }, b.Units.Select(u => u.Def.name));
+            Assert.Empty(b.Units[1].chuckChildren);
+            Assert.True(b.Units[0].hasMotion);
+            Assert.Same(b.Units[0].unitObject, claw.parent);
+            Assert.Same(t.ByPath["P/Base"], b.Units[0].unitObject.parent);
         }
 
         [Fact]

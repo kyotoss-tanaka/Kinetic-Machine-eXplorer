@@ -10,7 +10,7 @@ namespace Kmx.App
     /// <summary>
     /// アプリの起動の引数（Godot の引数の "--" の後ろに書く）。
     ///   --datas=フォルダ    KMX の StreamingAssets/Datas と同じ物（KMXTool の書き出し）。中の UnitInfo.json・HiddenUnitInfo.json・
-    ///                       ExMechInfo.json・ActionInfo.json を読む（無いファイルは読まない）
+    ///                       ExMechInfo.json・ActionInfo.json・ChuckUnitInfo.json を読む（無いファイルは読まない）
     ///   --units=パス        KMXTool が書き出した UnitInfo.json（可動部＝ユニットの動作モデルを、KMX と同じに path で引く。--datas より先に効く）
     ///   --glb-dir=フォルダ  読む GLB のフォルダ（下のフォルダも含めて、名前の順に読む）
     ///   --hidden=パス       KMXTool が書き出した HiddenUnitInfo.json（KMX の非表示モデル。--datas より先に効く）
@@ -32,6 +32,8 @@ namespace Kmx.App
         public string Hidden = "";
         /// <summary>ExMechInfo.json・ActionInfo.json（--datas のフォルダにあれば。無ければ ""）</summary>
         public string ExMech = "", Actions = "";
+        /// <summary>ChuckUnitInfo.json（--datas のフォルダにあれば。無ければ ""）</summary>
+        public string Chucks = "";
         public string CheckHidden = "";
         public string CheckLoose = "";
         public string OutDir = DefaultOut;
@@ -87,6 +89,7 @@ namespace Kmx.App
                 if (s.Hidden == "") s.Hidden = DataFile(s.Datas, "HiddenUnitInfo.json");
                 s.ExMech = DataFile(s.Datas, "ExMechInfo.json");
                 s.Actions = DataFile(s.Datas, "ActionInfo.json");
+                s.Chucks = DataFile(s.Datas, "ChuckUnitInfo.json");
             }
             return s;
         }

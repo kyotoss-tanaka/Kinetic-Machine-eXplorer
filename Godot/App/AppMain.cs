@@ -43,6 +43,7 @@ namespace Kmx.App
         HiddenModels _hidden;
         List<ExMechSetting> _exMechs;
         List<UnitActionSetting> _actions;
+        List<ChuckUnitSetting> _chucks;
         List<KmxUnitBuild.UnitDef> _unitDefs;
         KmxUnitBuild _build;
         ExMechRuntime _mechs;
@@ -187,8 +188,9 @@ namespace Kmx.App
             {
                 if (_s.ExMech != "") _exMechs = SettingsFiles.LoadExMech(_s.ExMech);
                 if (_s.Actions != "") _actions = SettingsFiles.LoadActions(_s.Actions);
+                if (_s.Chucks != "") _chucks = SettingsFiles.LoadChucks(_s.Chucks);
             }
-            catch (Exception e) { Fail("拡張機構・動作設定（ExMechInfo.json・ActionInfo.json）を読めませんでした: " + e.Message); }
+            catch (Exception e) { Fail("拡張機構・動作設定・チャック（ExMechInfo.json・ActionInfo.json・ChuckUnitInfo.json）を読めませんでした: " + e.Message); }
             // ユニットの入れ物・拡張機構の親子は、動作設定がある時だけ KMX と同じに組む（無いと KMX と違う組み方になるので組まない）
             if (_units != null && _units.Error == null && _actions != null)
             {
@@ -332,7 +334,7 @@ namespace Kmx.App
                 _units.OriginalNames[((NodeFrame)f).Node] = name;
                 return f;
             }
-            _build = new KmxUnitBuild(_unitDefs, _actions, _exMechs, Find, Create)
+            _build = new KmxUnitBuild(_unitDefs, _actions, _exMechs, Find, Create, new KmxUnitBuild.Extras { chucks = _chucks ?? new() })
             {
                 NameOf = f => f is NodeFrame nf && _units.OriginalNames.TryGetValue(nf.Node, out var on) ? on : f.name,
                 // ExMechLooseParts：メッシュの箱（MeshInstance3D の AABB を Unity の座標に）と、書き出しと同じ見方の path
@@ -365,6 +367,12 @@ namespace Kmx.App
             foreach (var u in _build.Units.Where(u => u.hasMotion && !u.destroyed))
                 roots.Add(((NodeFrame)u.unitObject).Node);
             foreach (var n in _build.Notes.Distinct()) GD.Print("[KMX] 組み方: " + n);
+            // チャックの子の親子（KMX と同じになったかを見る）
+            foreach (var u in _build.Units.Where(u => u.chuck != null))
+                foreach (var (info, cs) in u.chuckChildren)
+                    GD.Print($"[KMX] チャック {u.Def.name}: 子 {info.name}（倍率 {info.rate}・向き {info.dir}・オフセット {info.offset}）" +
+                             (cs == null ? " ユニットが無い" :
+                              $" 入れ物の親 {cs.unitObject?.parent?.name ?? "なし"}・動作モデル {cs.moveObject?.name ?? "なし"} の親 {cs.moveObject?.parent?.name ?? "なし"}・子のモデル {cs.childrenObject.Count}・自分で組み直し {cs.hasMotion}"));
             foreach (var u in _build.Units.Where(u => u.ex != null))
                 foreach (var d in u.ex.details) GD.Print($"[KMX] 拡張機構 {u.Def.name}: {d}");
             return roots;

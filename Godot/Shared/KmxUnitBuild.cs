@@ -21,7 +21,8 @@ namespace Kmx.Shared
     ///    動作モデルが無く parent がある物は入れ物を消す（KMX の Destroy）。
     /// 3. 取付先モデル（attachPath）の下へ入れ物を移す。
     /// 4. 拡張機構の Start：スロットの回転中心のピボットを差し込む（ExMechScript.ApplyPivot）。機構の Initialize はエンジンの側（解く物ごと）で行う。
-    /// 写していない所（使っていれば Notes に書く）：チャックの子の親子（PreModelRestruct・SetChuckParent）、スイッチ・シグナルタワーの位置の足し、
+    /// チャックの子の親子（PreModelRestruct のチャックオブジェクト設定・SetChuckParent）も 2 の中で KMX と同じ順に行う。
+    /// 写していない所（使っていれば Notes に書く）：スイッチ・シグナルタワーの位置の足し、
     /// リニア（MotionLinear の PreModelRestruct）、段ボール、動作可能な物を機番の入れ物へ移す整理（Organize Units。
     /// 一番上の入れ物だけをワールドを保って移すので、位置は変わらない）。
     /// </summary>
@@ -83,6 +84,10 @@ namespace Kmx.Shared
             /// <summary>入れ物を消した（KMX の Destroy。動作モデルが無く parent がある時）</summary>
             public bool destroyed;
             public ExMech ex;
+            /// <summary>チャックの設定（KMX の AxisMotionBase.chuckSetting。読み込みの輪で結ぶ。無ければ null）</summary>
+            public ChuckUnitSetting chuck;
+            /// <summary>チャックの子（KMX の chuck.setting。名前で引いたユニット。無ければ null）</summary>
+            public readonly List<(ChuckUnit info, Unit setting)> chuckChildren = new();
         }
 
         /// <summary>機構の軸 1 つ（KMX の ExMechAxisInfo）</summary>
@@ -140,9 +145,9 @@ namespace Kmx.Shared
         public sealed class Extras
         {
             public Func<string, string, bool> hasShape = (_, _) => false, hasSwitch = (_, _) => false, hasTower = (_, _) => false,
-                hasLed = (_, _) => false, hasBacket = (_, _) => false, hasChuck = (_, _) => false;
-            /// <summary>チャックの設定（機番・名前・子のユニットの名前）</summary>
-            public List<(string mechId, string name, List<string> children)> chucks = new();
+                hasLed = (_, _) => false, hasBacket = (_, _) => false;
+            /// <summary>チャックの設定（ChuckUnitInfo.json。KMX の chuckUnitSettings）</summary>
+            public List<ChuckUnitSetting> chucks = new();
         }
 
         /// <param name="find">KMX の prefabObj.transform.Find(path)（引けなければ null）</param>
@@ -179,6 +184,13 @@ namespace Kmx.Shared
         public IEnumerable<Step> Steps()
         {
             CreateUnitObject();
+            // 同期機構＋バケットのユニットはチャックの親子付けから外す（KMX と同じく、並べ替えの後・ユニットの輪の前に設定から消す）
+            foreach (var chuck in extras.chucks)
+                chuck.children?.RemoveAll(c =>
+                {
+                    var x = Units.FirstOrDefault(d => d.Def.mechId == chuck.mechId && d.Def.name == c.name);
+                    return x != null && x.Def.sync && extras.hasBacket(x.Def.mechId, x.Def.name);
+                });
             for (int i = 0; i < Units.Count; i++)
             {
                 var u = Units[i];
@@ -249,7 +261,7 @@ namespace Kmx.Shared
             foreach (var chuck in extras.chucks)
                 foreach (var child in chuck.children)
                 {
-                    var c = Units.FirstOrDefault(d => d.Def.mechId == chuck.mechId && d.Def.name == child);
+                    var c = Units.FirstOrDefault(d => d.Def.mechId == chuck.mechId && d.Def.name == child.name);
                     if (c != null && !tmp.Contains(c)) tmp.Add(c);
                 }
             // 拡張機構のスロットのモデル
@@ -312,7 +324,12 @@ namespace Kmx.Shared
                 if (u.childObjects[i] != null && !IsDestroyed(u.childObjects[i])) u.childrenObject.Add(u.childObjects[i]);
             u.exMech = SettingsFiles.FindExMech(exMechs, d.mechId, d.name);
             u.action = SettingsFiles.FindAction(actions, d.mechId, d.name);
-            if (extras.hasChuck(d.mechId, d.name)) Notes.Add($"{d.name}: チャックの設定があるが、チャックの子の親子は写していない");
+            // チャック設定更新（KMX と同じく、子のユニットは名前だけで引く）
+            u.chuck = extras.chucks.FirstOrDefault(c => c.mechId == d.mechId && c.name == d.name);
+            u.chuckChildren.Clear();
+            if (u.chuck != null)
+                foreach (var c in u.chuck.children)
+                    u.chuckChildren.Add((c, Units.FirstOrDefault(x => x.Def.name == c.name)));
             if (u.action != null)
             {
                 var a = u.action;
@@ -324,7 +341,7 @@ namespace Kmx.Shared
             else
             {
                 bool isFamily = Units.Any(x => x.Def.children.Any(c => c.name == d.name));
-                bool isChuckChild = extras.chucks.Any(c => c.children.Contains(d.name));
+                bool isChuckChild = extras.chucks.Any(c => c.children.Any(x => x.name == d.name));
                 bool isSyncBacket = d.sync && extras.hasBacket(d.mechId, d.name);
                 if (isFamily || (!d.sync && d.parent != "") || extras.hasShape(d.mechId, d.name) || extras.hasSwitch(d.mechId, d.name) ||
                     extras.hasTower(d.mechId, d.name) || extras.hasLed(d.mechId, d.name) || isSyncBacket || (d.collision && !isChuckChild))
@@ -359,7 +376,10 @@ namespace Kmx.Shared
             }
         }
 
-        /// <summary>AxisMotionBase.PreModelRestruct（チャック・スイッチ・シグナルタワーの所は写していない）</summary>
+        /// <summary>
+        /// AxisMotionBase.PreModelRestruct。子のユニットの SetChuckParent と、自分のチャックの子の親子（チャックオブジェクト設定）も KMX と同じ順で行う。
+        /// 写していない所：スイッチ・シグナルタワーの位置の足し、チャックの子の衝突（SetCollision）・ワーク生成／削除の設定、バケットの所
+        /// </summary>
         void PreModelRestruct(Unit u)
         {
             var unit = u.unitObject;
@@ -373,10 +393,54 @@ namespace Kmx.Shared
             foreach (var child in u.childrenObject)
             {
                 child.parent = move;
+                // 子のオブジェクトのチャックユニットも移す（KMX：child に AxisMotionBase があれば SetChuckParent）
                 var cu = Units.FirstOrDefault(x => x.unitObject == child);
-                if (cu != null && cu.hasMotion && (extras.hasSwitch(cu.Def.mechId, cu.Def.name) || extras.hasTower(cu.Def.mechId, cu.Def.name)))
-                    Notes.Add($"{cu.Def.name}: スイッチ・シグナルタワーの位置の足しは写していない");
+                if (cu != null && cu.hasMotion)
+                {
+                    SetChuckParent(cu);
+                    if (extras.hasSwitch(cu.Def.mechId, cu.Def.name) || extras.hasTower(cu.Def.mechId, cu.Def.name))
+                        Notes.Add($"{cu.Def.name}: スイッチ・シグナルタワーの位置の足しは写していない");
+                }
             }
+            // チャックオブジェクト設定
+            if (u.chuck != null)
+            {
+                foreach (var (info, cs) in u.chuckChildren)
+                {
+                    // KMX は名前で引けない時 chuck.setting が null で止まる（NullReferenceException）。ここでは知らせて飛ばす
+                    if (cs == null)
+                    {
+                        Notes.Add($"{u.Def.name}: チャックの子「{info.name}」のユニットが無い（KMX ではここで止まる）");
+                        continue;
+                    }
+                    // 一旦ユニットの親子関係を生成
+                    if (cs.moveObject != null)
+                    {
+                        if (cs.moveObject.parent == cs.unitObject)
+                            Notes.Add($"{u.Def.name}: チャックの子「{info.name}」は組み直し済み（入れ物を自分の下には置けない。KMX と同じく親はそのまま）");
+                        else
+                            cs.unitObject.parent = cs.moveObject.parent;
+                        cs.unitObject.localPosition = cs.moveObject.localPosition;
+                        cs.unitObject.localEulerAngles = cs.moveObject.localEulerAngles;
+                        // 動作オブジェクトを移動
+                        cs.moveObject.parent = cs.unitObject;
+                        cs.moveObject.localPosition = Vec3.zero;
+                        cs.moveObject.localEulerAngles = Vec3.zero;
+                        // 子オブジェクト移動
+                        foreach (var child in cs.childrenObject)
+                            child.parent = cs.moveObject;
+                    }
+                }
+            }
+        }
+
+        /// <summary>AxisMotionBase.SetChuckParent：チャックの子の入れ物を、自分（入れ物）と同じ親の下へ</summary>
+        void SetChuckParent(Unit u)
+        {
+            if (u.chuck == null) return;
+            foreach (var (_, cs) in u.chuckChildren)
+                if (cs?.unitObject != null)
+                    cs.unitObject.parent = u.unitObject.parent;
         }
 
         // ───────── 拡張機構（AxisMotionBase.SetExMechSetting・ExMechScript.SetParameter） ─────────
