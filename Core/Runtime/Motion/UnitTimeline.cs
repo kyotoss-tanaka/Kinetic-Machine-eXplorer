@@ -113,6 +113,8 @@ namespace Kmx.Core.Motion
     /// 再生を始めた時からの実際の動き（1 サイクル目の、予定の時刻の後の最初のステップで始まる所も）を同じに出す。
     ///
     /// 刻み：Unity と同じく、1 ステップで fixedDeltaTime × 1000 × timeRate ms を足し、整数 ms で進める（端数は持ち越す）。
+    /// 時間のメニューと同じ操作：timeRate（速さ）・isStop（止める）・step（Prev／Next。次の Step で時刻に足す ms。負で戻す）は、Step の間でいつ変えてもよい。
+    /// 意味は ComInner.RenewData と同じ（step がある時はそのステップだけ端数を足さない・端数はそのまま。止めてもユニットの判定は回る。時刻が戻った時は予定の時刻を決め直す）。
     /// 今の KMX は fixedDeltaTime ≒ 0.02（20 ms）。1 ms にするなら 0.001 を渡す。
     ///
     /// 順：Unity では ComInner と各ユニットの FixedUpdate の順が決めてない（[DefaultExecutionOrder] が無い）。
@@ -270,7 +272,14 @@ namespace Kmx.Core.Motion
         /// <summary>開始タグ → ON にした時の予定の時刻（TimeBase.Due の時だけ）</summary>
         private readonly Dictionary<string, long> dueOf = new Dictionary<string, long>();
         private readonly float fixedDeltaTime;
-        private readonly float timeRate;
+        /// <summary>速さの倍率（ComInner.timeRate。時間のメニューのスライダー）</summary>
+        public float timeRate { get; set; }
+        /// <summary>止める（ComInner.isStop。時刻は進まないが、ユニットの判定・完了タグは回る）</summary>
+        public bool isStop { get; set; }
+        /// <summary>次の Step で時刻に足す ms（ComInner.step。Prev は負・Next は正。使うと 0 に戻る。そのステップは端数を足さない）</summary>
+        public int step { get; set; }
+        /// <summary>通しの時刻 [ms]（ComInner.elapsedMilliseconds。time はこれを int にした物）</summary>
+        private long elapsedMs;
         private readonly Dictionary<string, int> tags = new Dictionary<string, int>();
         private readonly List<IoTiming> timings = new List<IoTiming>();
         private readonly List<Act> acts = new List<Act>();
@@ -418,11 +427,20 @@ namespace Kmx.Core.Motion
 
         private void ComStep()
         {
-            // 仮想時間（1 ステップの分だけ進める。端数は持ち越す）
-            virtualCarryMs += fixedDeltaTime * 1000.0 * timeRate;
-            var whole = (long)Math.Floor(virtualCarryMs + 1e-6);
-            virtualCarryMs -= whole;
-            var elapsed = time + whole;
+            // 仮想時間（1 ステップの分だけ進める。端数は持ち越す。Prev／Next はそのステップだけ step を足す）
+            if (step != 0)
+            {
+                elapsedMs += step;
+                step = 0;
+            }
+            else
+            {
+                virtualCarryMs += isStop ? 0.0 : fixedDeltaTime * 1000.0 * timeRate;
+                var whole = (long)Math.Floor(virtualCarryMs + 1e-6);
+                virtualCarryMs -= whole;
+                elapsedMs += whole;
+            }
+            var elapsed = elapsedMs;
             time = (int)elapsed;
             // I/O のタイミング（ON の間をステップの間に飛び越した時も、そのステップは ON）
             foreach (var t in timings)
@@ -501,6 +519,7 @@ namespace Kmx.Core.Motion
             foreach (var t in offTags)
             {
                 tags[t] = 0;
+                dueOf.Remove(t);
             }
         }
 
