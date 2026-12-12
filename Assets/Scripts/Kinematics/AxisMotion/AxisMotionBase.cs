@@ -719,7 +719,7 @@ public class AxisMotionBase : KinematicsBase
                 {
                     if ((child.gameObject == null) || (child.type == 2))
                     {
-                        // 回転中心(固定)は中心参照のみ（親子付け替えせず据え置き）
+                        // 回転中心(位置のみ)は回る中心の位置だけ使う（親子は変えない）
                         continue;
                     }
                     child.gameObject.transform.parent = data.gameObject.transform;

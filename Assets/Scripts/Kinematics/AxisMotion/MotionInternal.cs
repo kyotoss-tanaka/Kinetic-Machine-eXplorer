@@ -5,6 +5,10 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
 using System.Diagnostics;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
 
 public class MotionInternal : AxisMotionBase
 {
@@ -183,7 +187,7 @@ public class MotionInternal : AxisMotionBase
             this.st = st;
             this.actionIo = actionIo;
             startPos = pos;
-            targetPos = action.targetPos;
+            targetPos = action.targetPos.ToUnity();
             actCurve = new List<float>();
             totalTime = action.time * Thousand;
             aclTime = action.aclTime;
@@ -811,20 +815,20 @@ public class MotionInternal : AxisMotionBase
             Vector3 segStart;
             if (i == 0)
             {
-                targetPos = action.targetPos;
+                targetPos = action.targetPos.ToUnity();
                 if (isRotate)
                 {
                     segStart = inner / Thousand;
                     var prvIndex = (index + n - 1) % n;
-                    var diff = (segStart - actions[prvIndex].targetPos) * Thousand;
+                    var diff = (segStart - actions[prvIndex].targetPos.ToUnity()) * Thousand;
                     if ((int)Math.Round(diff.x + diff.y + diff.z) % 360 == 0)
                     {
-                        segStart = actions[prvIndex].targetPos;
+                        segStart = actions[prvIndex].targetPos.ToUnity();
                     }
                 }
                 else if (IsWrapAxis)
                 {
-                    segStart = action.startPos;
+                    segStart = action.startPos.ToUnity();
                 }
                 else
                 {
@@ -839,15 +843,15 @@ public class MotionInternal : AxisMotionBase
             }
             else
             {
-                segStart = IsWrapAxis ? action.startPos : targetPos;
-                targetPos = action.targetPos;
+                segStart = IsWrapAxis ? action.startPos.ToUnity() : targetPos;
+                targetPos = action.targetPos.ToUnity();
                 st = Vector3.Distance(targetPos, segStart) * Thousand;
             }
             if (st <= 0.001)
             {
                 return false;
             }
-            var direction = (action.targetPos - segStart).normalized;
+            var direction = (action.targetPos.ToUnity() - segStart).normalized;
             if (direction.x + direction.y + direction.z < 0)
             {
                 st = -st;
@@ -1435,7 +1439,7 @@ public class MotionInternal : AxisMotionBase
             sb.Append("  \"answer\": {\n");
             // RenewMoveDir が決めた値
             sb.Append("    \"derived\": [\n      " + string.Join(",\n      ", s.actions.Select(a =>
-                $"{{ \"targetPos\": {V(a.targetPos)}, \"startPos\": {V(a.startPos)}, \"aclTime\": {F(a.aclTime)}, \"dclTime\": {F(a.dclTime)}, " +
+                $"{{ \"targetPos\": {V(a.targetPos.ToUnity())}, \"startPos\": {V(a.startPos.ToUnity())}, \"aclTime\": {F(a.aclTime)}, \"dclTime\": {F(a.dclTime)}, " +
                 $"\"velocity\": {F(a.velocity)}, \"aclVal\": {F(a.aclVal)}, \"dclVal\": {F(a.dclVal)}, \"isChanged\": {B(a.isChanged)} }}")) + "\n    ],\n");
             // 動作ごとの曲線（初めの位置から）
             var curves = new List<string>();
@@ -1527,16 +1531,16 @@ public class MotionInternal : AxisMotionBase
             if (exModeChange)
             {
                 // 出力モード変更時は拡張機構側で回転方向とオフセットが自動で計算
-                action.targetPos = moveDir * action.target;
+                action.targetPos = (moveDir * action.target).ToCore();
             }
             else
             {
-                action.targetPos = moveDir * (action.target * action.dir + action.offset);
+                action.targetPos = (moveDir * (action.target * action.dir + action.offset)).ToCore();
             }
-            action.targetPos /= Thousand;
+            action.targetPos = (action.targetPos.ToUnity() / Thousand).ToCore();
             // 開始位置（目標 − ストローク）。同じ向きに回り続ける軸は、前の動作の終わりではなくここから動く
             var startValue = action.target - action.stroke;
-            action.startPos = (exModeChange ? moveDir * startValue : moveDir * (startValue * action.dir + action.offset)) / Thousand;
+            action.startPos = ((exModeChange ? moveDir * startValue : moveDir * (startValue * action.dir + action.offset)) / Thousand).ToCore();
 
             // カムポジ作成
             if (camPosInfos.Find(d => d.Target == action.target) == null)
@@ -1544,7 +1548,7 @@ public class MotionInternal : AxisMotionBase
                 camPosInfos.Add(new CamPosInfo
                 {
                     Target = action.target,
-                    Position = action.targetPos,
+                    Position = action.targetPos.ToUnity(),
                     end = actionIo.end
                 });
             }
@@ -2358,23 +2362,23 @@ public class MotionInternal : AxisMotionBase
             if (i == 0)
             {
                 // 初回
-                targetPos = action.targetPos;
+                targetPos = action.targetPos.ToUnity();
                 if (isRotate)
                 {
                     // 回転動作
                     startPos = innerPosition / Thousand;
                     var prvIndex = (index + actionIos.Count - 1) % actionIos.Count;
-                    var diff = (startPos - unitSetting.actionSetting.actions[prvIndex].targetPos) * Thousand;
+                    var diff = (startPos - unitSetting.actionSetting.actions[prvIndex].targetPos.ToUnity()) * Thousand;
                     if ((int)Math.Round(diff.x + diff.y + diff.z) % 360 == 0)
                     {
                         // 前回の目標位置と一致しているので前回の目標位置を使用
-                        startPos = unitSetting.actionSetting.actions[prvIndex].targetPos;
+                        startPos = unitSetting.actionSetting.actions[prvIndex].targetPos.ToUnity();
                     }
                 }
                 else if (IsWrapAxis)
                 {
                     // 同じ向きに回り続ける直動（フィーダーなど）：動作の開始位置から（前の動作の終わりとは周回の長さだけ違う同じ所）
-                    startPos = action.startPos;
+                    startPos = action.startPos.ToUnity();
                 }
                 else
                 {
@@ -2396,8 +2400,8 @@ public class MotionInternal : AxisMotionBase
             else
             {
                 // 連続動作時（同じ向きに回り続ける直動は、動作の開始位置から）
-                startPos = IsWrapAxis ? action.startPos : targetPos;
-                targetPos = action.targetPos;
+                startPos = IsWrapAxis ? action.startPos.ToUnity() : targetPos;
+                targetPos = action.targetPos.ToUnity();
                 st = Vector3.Distance(targetPos, startPos) * Thousand;
                 if (isBacketLogic)
                 {
@@ -2412,7 +2416,7 @@ public class MotionInternal : AxisMotionBase
                 // 0.1m以下は動作なし
                 return false;
             }
-            var direction = (action.targetPos - startPos).normalized;
+            var direction = (action.targetPos.ToUnity() - startPos).normalized;
             if (isBacketLogic)
             {
                 // バケットの向きは外部動作と同じく dir を掛けない（基本が正転。ストロークの符号だけ見る）。

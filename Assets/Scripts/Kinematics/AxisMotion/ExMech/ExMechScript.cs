@@ -5,6 +5,10 @@ using System.Linq;
 using Unity.Burst.Intrinsics;
 using UnityEngine;
 using UnityEngine.SocialPlatforms;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
 
 public class ExMechScript : UseTagBaseScript
 {
@@ -168,7 +172,7 @@ public class ExMechScript : UseTagBaseScript
 
     /// <summary>
     /// 子モデルリストを軸情報へ反映する（種別=回転中心はピボット参照として保持）。
-    /// 回転中心(固定)=type2 は中心参照のみで、childrenに含めない（親子付け替え対象外＝据え置き）。
+    /// 回転中心(位置のみ)=type2 は回る中心の位置だけ使い、childrenに含めない（親子は変えない。止まっている部品にも、ほかの欄のモデルの中の部品にも使える）。
     /// </summary>
     private static void SetAxisChildren(ExMechAxisInfo axis, ExMechModel data)
     {
@@ -266,7 +270,7 @@ public class ExMechScript : UseTagBaseScript
                 }
                 if (child.type == 2)
                 {
-                    // 回転中心(固定)は中心参照のみ（据え置き）
+                    // 回転中心(位置のみ)は回る中心の位置だけ使う（親子は変えない）
                     continue;
                 }
                 // 通常行・回転中心(追従)行は主軸に追従させる

@@ -27,6 +27,10 @@ using UnityEngine.UI;
 using XCharts.Runtime;
 using static GlobalScript;
 using static UnityEngine.UI.CanvasScaler;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
 
 namespace Parameters
 {

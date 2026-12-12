@@ -198,7 +198,7 @@ public static class ExMechTableExport
                 : "v = 動作設定の target * dir + offset（内部の動作）",
         };
 
-        // 部品（動かされる物）：主軸と主軸の子、各スロットのモデルと子（回転中心(固定)は動かないので除く）
+        // 部品（動かされる物）：主軸と主軸の子、各スロットのモデルと子（回転中心(位置のみ)は親子を変えず、この機構では動かさないので除く）
         var mainCad = CadObject(ex.MechInfo.mainAxis?.model);
         var partObjs = new List<(string role, GameObject obj)>();
         void AddPart(string role, GameObject obj)
