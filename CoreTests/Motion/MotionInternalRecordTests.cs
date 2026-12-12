@@ -114,6 +114,85 @@ namespace Kmx.CoreTests.Motion
             return d;
         }
 
+        /// <summary>Godot（Core）で同じ入力から計算した物：動作ごとの曲線（SimChain）と 1 サイクルの位置（TryBuildCycle）</summary>
+        public sealed class Computed
+        {
+            public List<(bool ok, List<float> values)> Curves = new();
+            public bool CycleOk;
+            public List<float> CycleValues = new();
+        }
+
+        /// <summary>
+        /// 答えと計算した物を比べる（比べ方。計算が Core に来たらこれで比べる）：
+        /// - curves は、答えが ok=true の物だけ値を比べる。ok=false の物は「同じ入力で計算しても false になる」ことだけを確かめる
+        ///   （curves は各動作を初めの位置から動かした形で作るので、戻りの動作は動く量が 0 で SimChain が false を返す。7603 の 29 個はどれもこれ）。
+        /// - 戻りの動作の動きは cycle.values（1 ms ごと）で比べる（作れたかも同じか見る）。位置の無い所（NaN）は NaN 同士で同じ
+        /// </summary>
+        public static List<string> CompareComputed(MotionInternalRecord r, Computed c, float tol)
+        {
+            var d = new List<string>();
+            static bool Same(float a, float b, float tol) => (float.IsNaN(a) && float.IsNaN(b)) || System.Math.Abs(a - b) <= tol;
+            if (c.Curves.Count != r.Curves.Count) d.Add($"曲線の数が違う（答え {r.Curves.Count}・こちら {c.Curves.Count}）");
+            for (int i = 0; i < System.Math.Min(c.Curves.Count, r.Curves.Count); i++)
+            {
+                var (ok, values) = c.Curves[i];
+                var e = r.Curves[i];
+                if (!e.Ok)
+                {
+                    if (ok) d.Add($"曲線 {i}: 答えは作れない（false）のに、こちらは作れた");
+                    continue;
+                }
+                if (!ok) { d.Add($"曲線 {i}: 答えは作れたのに、こちらは作れない"); continue; }
+                if (values.Count != e.Values.Count) { d.Add($"曲線 {i}: 点の数が違う（答え {e.Values.Count}・こちら {values.Count}）"); continue; }
+                int at = Enumerable.Range(0, values.Count).FirstOrDefault(k => !Same(e.Values[k], values[k], tol), -1);
+                if (at >= 0) d.Add($"曲線 {i}: {at} ms で違う（答え {e.Values[at]:R}・こちら {values[at]:R}）");
+            }
+            if (c.CycleOk != r.CycleOk) d.Add($"1 サイクルを作れたかが違う（答え {r.CycleOk}・こちら {c.CycleOk}）");
+            else if (r.CycleOk)
+            {
+                if (c.CycleValues.Count != r.CycleValues.Count) d.Add($"1 サイクルの位置の数が違う（答え {r.CycleValues.Count}・こちら {c.CycleValues.Count}）");
+                else
+                {
+                    int at = Enumerable.Range(0, c.CycleValues.Count).FirstOrDefault(k => !Same(r.CycleValues[k], c.CycleValues[k], tol), -1);
+                    if (at >= 0) d.Add($"1 サイクル: {at} ms で違う（答え {r.CycleValues[at]:R}・こちら {c.CycleValues[at]:R}）");
+                }
+            }
+            return d;
+        }
+
+        /// <summary>答えをそのまま「計算した物」にした形（比べ方の確かめ用）</summary>
+        static Computed AsComputed(MotionInternalRecord r) => new()
+        {
+            Curves = r.Curves.Select(c => (c.Ok, c.Values.ToList())).ToList(),
+            CycleOk = r.CycleOk,
+            CycleValues = r.CycleValues.ToList(),
+        };
+
+        [Fact]
+        public void 比べ方_作れない曲線は作れないことだけを見る()
+        {
+            var r = MotionInternalRecord.Parse(Sample);
+            Assert.Empty(CompareComputed(r, AsComputed(r), 1e-6f));
+            // 答えが false の曲線は、こちらも false なら値は見ない
+            var c = AsComputed(r);
+            c.Curves[1] = (false, new List<float> { 9, 9 });
+            Assert.Empty(CompareComputed(r, c, 1e-6f));
+            // こちらが作れてしまったら違い
+            c.Curves[1] = (true, new List<float>());
+            Assert.Equal(new[] { "曲線 1: 答えは作れない（false）のに、こちらは作れた" }, CompareComputed(r, c, 1e-6f));
+            // 作れた曲線は値を比べる
+            c = AsComputed(r);
+            c.Curves[0].values[1] = 0.02f;
+            Assert.Equal(new[] { "曲線 0: 1 ms で違う（答え 0.01・こちら 0.02）" }, CompareComputed(r, c, 1e-6f));
+            // 戻りの動作は 1 サイクルの位置で比べる（NaN は NaN 同士で同じ）
+            c = AsComputed(r);
+            c.CycleValues[2] = 0.02f;
+            Assert.Equal(new[] { "1 サイクル: 2 ms で違う（答え 0.025・こちら 0.02）" }, CompareComputed(r, c, 1e-6f));
+            c.CycleValues[2] = 0.025f;
+            c.CycleValues[3] = 0f;
+            Assert.Single(CompareComputed(r, c, 1e-6f));
+        }
+
         [Theory]
         [InlineData("")]
         [InlineData(TestRecords.Mech7603BeforeCore)]
