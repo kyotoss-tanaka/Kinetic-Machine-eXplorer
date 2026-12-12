@@ -135,7 +135,9 @@ namespace Kmx.Eval
             vp.ScreenSpaceAA = Viewport.ScreenSpaceAAEnum.Disabled;
             vp.UseTaa = false;
             vp.Scaling3DScale = 1.0f;
-            Engine.MaxFps = 0;
+            // fps の上限：普段の動き（触る形）は project.godot の 60（Unity 版 KMX の MainProcess.cs の targetFrameRate=60 に合わせる）。
+            // 測る時は Unity の KmxEval と同じく上限を外す（--max-fps=N で選べる。0＝上限なし）
+            if (!_s.Explore) Engine.MaxFps = _s.MaxFps;
             // 1 フレームの CPU・GPU の描画の時間を測る
             RenderingServer.ViewportSetMeasureRenderTime(vp.GetViewportRid(), true);
             // 深度の前処理（Forward+ だけ。Mobile には無い）。描くたびに設定を読むので、最初のフレームの前に変えれば効く
@@ -1532,7 +1534,7 @@ namespace Kmx.Eval
                 "batch,move,multimeshes,batched_instances,single_instances,batch_build_ms," +
                 "movable_source,movable_roots,movable_instances,move_ms_avg,move_ms_1pct," +
                 "renderer,depth_prepass,line_mode,hud,proc_private_mb_end,sky_light_only,optimize_indices,optimize_indices_ms,pipeline_compilations_measuring," +
-                "small_cull,small_cull_hidden_parts_avg,small_cull_total_parts,small_cull_drawn_triangles_avg,small_cull_drawn_line_segments_avg,first_file";
+                "small_cull,small_cull_hidden_parts_avg,small_cull_total_parts,small_cull_drawn_triangles_avg,small_cull_drawn_line_segments_avg,max_fps,first_file";
             // 列が変わった古い CSV は名前を変えて残し、新しく書き始める
             if (File.Exists(csvPath))
             {
@@ -1581,6 +1583,7 @@ namespace Kmx.Eval
                     RenderingMethod(), DepthPrepassOn() ? "1" : "0", _s.LineMode, _s.Hud ? "1" : "0", F(now.ProcessPrivate / 1048576.0, "0.0"),
                     _s.SkyLightOnly ? "1" : "0", _s.OptimizeIndices ? "1" : "0", F(_optimizeMs, "0.0"), (_pipeAtEnd.Sum() - _pipeAtStart.Sum()).ToString(inv),
                     _culler?.On == true ? "1" : "0", F(Avg(_cullHidden), "0.0"), (_culler?.TotalParts ?? 0).ToString(inv), F(Avg(_cullTris), "0"), F(Avg(_cullLines), "0"),
+                    Engine.MaxFps.ToString(inv),
                     Csv(_files.FirstOrDefault() ?? ""),
                 };
                 w.WriteLine(string.Join(",", cols));

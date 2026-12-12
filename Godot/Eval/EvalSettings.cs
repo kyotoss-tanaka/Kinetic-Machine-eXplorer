@@ -49,6 +49,7 @@ namespace Kmx.Eval
         public float WarmupSec = 3f;
         public float MeasureSec = 20f;
         public bool Vsync;
+        public int MaxFps;          // --max-fps=N 測る時の fps の上限（0＝上限なし。既定 0）。触る形（--explore）は project.godot の 60 のまま
         public bool QuitWhenDone;
         public bool Hud = true;     // --hud=0 で測っている間は画面の数字を書き換えない（窓も隠す）
         public bool HudSysFont = true; // 既定で入。--hud-font=0 で元の字体に戻す。 HUD に日本語の入った Windows の字体を直に指す（字体の代わりを毎回探さないように）
@@ -133,6 +134,7 @@ namespace Kmx.Eval
                 case "warmup": WarmupSec = ParseF(val, WarmupSec); break;
                 case "measure": MeasureSec = ParseF(val, MeasureSec); break;
                 case "vsync": Vsync = ParseB(val); break;
+                case "max-fps": MaxFps = (int)ParseF(val, MaxFps); break;
                 case "quit-when-done": QuitWhenDone = ParseB(val); break;
                 case "hud": Hud = ParseB(val); break;
                 case "hud-font": HudSysFont = ParseB(val); break;

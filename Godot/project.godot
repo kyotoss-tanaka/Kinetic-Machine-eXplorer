@@ -13,7 +13,8 @@ config_version=5
 config/name="KMX Godot"
 config/description="Kinetic Machine eXplorer の Godot 版（評価）"
 run/main_scene="res://Eval/EvalScene.tscn"
-config/features=PackedStringArray("4.8", "C#", "Forward Plus")
+config/features=PackedStringArray("4.8", "C#", "Mobile")
+run/max_fps=60
 
 [display]
 
@@ -24,3 +25,7 @@ window/vsync/vsync_mode=0
 [dotnet]
 
 project/assembly_name="KmxGodot"
+
+[rendering]
+
+renderer/rendering_method="mobile"
