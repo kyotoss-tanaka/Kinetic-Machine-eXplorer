@@ -25,6 +25,7 @@ namespace Kmx.App
         Node3D _modelRoot;
         Camera3D _camera;
         KmxCamera _kmxCam;
+        Floor _floor;
         Label _hud;
         PanelContainer _hudPanel;
         bool _ready;
@@ -69,6 +70,7 @@ namespace Kmx.App
             var world = new Node { Name = "World" };
             AddChild(world);
             CadScene.BuildUnityWorld(world, _camera, shadow: false, skyLightOnly: true);
+            _floor = new Floor(world);   // 床（KMX の Floor）。部品ではないので Model の外に置く（くっつけない・隠さない）
 
             BuildUi();
             if (string.IsNullOrEmpty(_s.GlbDir))
@@ -199,7 +201,7 @@ namespace Kmx.App
                     if (partSet.Contains(x)) return false;
                 return true;
             }).ToList();
-            _selection = new Selection(_modelRoot, _camera, _kmxCam, new PartPicker(parts), _partShader, _merger.PartIndex, _movables.Select(m => m.node));
+            _selection = new Selection(_modelRoot, _camera, _kmxCam, new PartPicker(parts), _partShader, _merger.PartIndex, _movables.Select(m => m.node), _floor);
             _pickable = parts.Count;
 
             if (!string.IsNullOrEmpty(_s.CheckHidden)) CheckHidden();
@@ -311,7 +313,7 @@ namespace Kmx.App
             {
                 _selection.CtrlClick(p);
                 var sel = _selection.Selected;
-                _testLog.Add($"Ctrl＋クリック {p}: 当たった数 {_selection.LastHits}・選んだ " + (sel == null ? "なし" :
+                _testLog.Add($"Ctrl＋クリック {p}: 当たった数 {_selection.LastHits}" + (_selection.LastClickedFloor ? "・床を押した" : "") + "・選んだ " + (sel == null ? "なし" :
                     $"{_modelRoot.GetPathTo(sel)}（{(_merger.PartIndex.ContainsKey(sel) ? "くっつけた部品" : "部品のまま")}）" +
                     (_selection.Colored != null && _selection.Colored != sel ? $"・色を替えた動作ユニット {_selection.Colored.Name}" : "")));
             }
@@ -357,6 +359,7 @@ namespace Kmx.App
 
         public override void _Process(double delta)
         {
+            _floor?.Update(_camera);   // KMX の FloorAutoHide（読み込み中も）
             if (!_ready) return;
             _hudTimer += delta;
             if (_hudTimer >= 0.5 && _hudPanel.Visible)
@@ -392,6 +395,7 @@ namespace Kmx.App
                         sb.AppendLine($"色を替えた動作ユニット: {_selection.Colored.Name}");
                 }
             }
+            if (_floor != null && _floor.Hidden) sb.AppendLine("床: 描いていない（カメラが床より下）");
             if (_unmatched.Count > 0) sb.AppendLine($"引けなかった可動部: {_unmatched.Count}（app_unmatched_*.txt）");
             if (!string.IsNullOrEmpty(_s.CheckHidden))
                 sb.AppendLine($"確かめ: 一覧 {_checkExpected:N0} のうち同じ {_checkMatched:N0}・足りない {_checkMissing:N0}・余分 {_checkExtra:N0}");

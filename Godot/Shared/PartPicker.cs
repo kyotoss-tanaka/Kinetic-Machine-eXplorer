@@ -28,16 +28,19 @@ namespace Kmx.Shared
             foreach (var mi in _parts)
             {
                 if (!GodotObject.IsInstanceValid(mi) || !mi.IsVisibleInTree()) continue;
-                var box = mi.GetAabb();
-                // ローカルに直して箱と比べる。t は世界の光線の長さのまま（方向を正規化しないで直すため）
-                var inv = mi.GlobalTransform.AffineInverse();
-                var o = inv * origin;
-                var d = inv.Basis * dir;
-                if (!Slab(box, o, d, out float t)) continue;
+                if (!RayBox(mi, mi.GetAabb(), origin, dir, out float t)) continue;
                 if (t <= MaxDistance) hits.Add((mi, t));
             }
             hits.Sort((a, b) => a.Item2.CompareTo(b.Item2));
             return hits;
+        }
+
+        /// <summary>光線（dir は正規化した物）と、ノードのローカルの箱。距離は世界の長さ。始まりが箱の中なら当たらない</summary>
+        public static bool RayBox(Node3D node, Aabb localBox, Vector3 origin, Vector3 dir, out float distance)
+        {
+            // ローカルに直して箱と比べる。t は世界の光線の長さのまま（方向を正規化しないで直すため）
+            var inv = node.GlobalTransform.AffineInverse();
+            return Slab(localBox, inv * origin, inv.Basis * dir, out distance);
         }
 
         // 光線と箱。始まりが箱の中なら当たらない

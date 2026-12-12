@@ -11,6 +11,7 @@ namespace Kmx.App
     /// - MainProcess.MouseDownEvent：Ctrl＋左クリックで選ぶ（Ctrl なしは選ばない）。当たった物を近い順に並べ、
     ///   今選んでいる物が中にあれば、その次の物（同じ所を続けて押すと奥の物へ）。選んでいる物をもう一度選ぶと解除。
     ///   Ctrl＋左クリックでは回転中心も、押した部品の位置（当たらなければ原点）にする
+    ///   床（Floor）も当たる。床を押した時は、回転中心を床の上（y = 0）の押した所にし、Ctrl なら選択を解除する
     /// - MouseUpEvent：Ctrl＋右クリック（押して離すまで 5px 以内）で解除
     /// - CanvasMenuAssemblyScript.SetAssembly → SelectObject：色を替えるのは、押した部品を含む一番深い動作ユニット（無ければ押した部品）の下の、
     ///   描く物すべて。色は (1, 1/3, 0)・不透明
@@ -38,10 +39,15 @@ namespace Kmx.App
         /// <summary>色を替えた物（動作ユニットか、選んだ部品）</summary>
         public Node3D Colored { get; private set; }
         public int LastHits { get; private set; }
+        /// <summary>最後の左クリックで押した物が床だった</summary>
+        public bool LastClickedFloor { get; private set; }
+
+        readonly Floor _floor;
 
         public Selection(Node root, Camera3D camera, KmxCamera kmxCam, PartPicker picker, PartShader shader,
-                         Dictionary<MeshInstance3D, int> partIndex, IEnumerable<Node3D> units)
+                         Dictionary<MeshInstance3D, int> partIndex, IEnumerable<Node3D> units, Floor floor = null)
         {
+            _floor = floor;
             _root = root;
             _camera = camera;
             _kmxCam = kmxCam;
@@ -86,16 +92,38 @@ namespace Kmx.App
         void LeftDown(Vector2 mouse, bool ctrl)
         {
             var origin = _camera.ProjectRayOrigin(mouse);
-            var dir = _camera.ProjectRayNormal(mouse);
+            var dir = _camera.ProjectRayNormal(mouse).Normalized();
             var hits = _picker.RaycastAll(origin, dir);
+            // 床の当たりも同じ並びに入れる（KMX は床も Physics.RaycastAll に当たる）
+            if (_floor != null && _floor.Raycast(origin, dir, out float floorT))
+            {
+                hits.Add((_floor.Node, floorT));
+                hits.Sort((a, b) => a.distance.CompareTo(b.distance));
+            }
             LastHits = hits.Count;
+            LastClickedFloor = false;
             var rotateCenter = Vector3.Zero;
             if (hits.Count > 0)
             {
                 int cur = Selected == null ? -1 : hits.FindIndex(h => h.part == Selected);
                 var clicked = cur < 0 ? hits[0].part : hits[(cur + 1) % hits.Count].part;
-                rotateCenter = clicked.GlobalPosition;
-                if (ctrl) Select(Selected == clicked ? null : clicked);
+                if (_floor != null && clicked == _floor.Node)
+                {
+                    // 床なら、床の上（y = 0 の面）で押した所を回転中心に（Plane(Vector3.up, Vector3.zero).Raycast）
+                    LastClickedFloor = true;
+                    if (dir.Y != 0)
+                    {
+                        float enter = -origin.Y / dir.Y;
+                        if (enter > 0) rotateCenter = origin + dir * enter;
+                    }
+                    // 床は KssBaseScript（ObjectDeleteScript）を持つ。OnMouseDown は何もせず、Ctrl の時は選択を解除する
+                    if (ctrl) Select(null);
+                }
+                else
+                {
+                    rotateCenter = clicked.GlobalPosition;
+                    if (ctrl) Select(Selected == clicked ? null : clicked);
+                }
             }
             if (ctrl) _kmxCam.SetTargetPosition(rotateCenter);
         }
