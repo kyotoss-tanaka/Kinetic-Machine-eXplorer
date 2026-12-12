@@ -272,6 +272,7 @@ Core に入る前は Transform に頼らない計算だけの写し（`ExMechUni
 - **試験用の IFrame**（`CoreTests/Frames/TestFrame.cs`）: Godot・Unity に頼らない IFrame の作り。Unity の Transform と同じ決まり。
   - ローカルに位置・姿勢・大きさを持ち、ワールドは親をたどって出す。TransformPoint は大きさも掛け、TransformDirection は回転だけ、TransformVector は回転と大きさ。
   - parent を入れる時はワールドの位置・姿勢を保つ。子は付けた順に並ぶ（Unity の foreach (Transform c in t) と同じ）。
+  - 自分か自分の下を親にしようとした時は何も変えない（Unity は警告を出して親を変えない）。KMX の読み込みは RoboTimeChart のユニットで入れ物を自分の親にしようとするので、Godot の NodeFrame が子を外してから失敗していた（7603 のアプリで「Can't add child … to itself」）。NodeFrame・TestFrame とも先に確かめて何もしない（FrameSpec の決まり「自分か自分の下を親にしても何も変わらない」）。
   - オイラー角は読むたびに姿勢から出す（Core の Quat.eulerAngles。Z→X→Y・0〜360°）。
   - 決まりの試験（`FrameSpec.cs`）は、枠を作る関数を受ける形にした。後で Godot の Node3D で IFrame を作った時も、同じ試験を掛けられる。
 - **Unity のオイラー角と Core の eulerAngles**（`TestFrameTests.cs`）: D974 の書き出しの姿勢（約 4000）で、Unity の localEulerAngles と、localRot から Core で出した値を比べた。
@@ -375,3 +376,7 @@ Core に入る前は Transform に頼らない計算だけの写し（`ExMechUni
 - **並行リンクのつなぎ（`Godot/Shared/FrameParallelLinkRig.cs`・`Godot/App/ExMechRuntime.cs`）**：IFrame の上の汎用の Rig（Unity の ExMechParallelLinkInfo.Rig の写し。点は新しい枠をモデルの子にして置く、主軸の軸は InverseTransformPoint の差、取っておき・戻しは localPosition と localEulerAngles）で ParallelLinkSolver を組み、毎フレーム Renew する。
   - ピストンクランク・揺動は、Initialize／RenewPos が Core に IFrame の Solver として移るのを待つ（来るまでは動かさない）。
   - **TestParallelLinkRig は寄せなかった**：汎用の Rig を TestFrame で組んで Unity の書き出し（7603）と比べると、一直線から 6〜9° の所で表のプレートの角度が 0.001〜0.0016° 違い、許しの 0.001° を少し超えた（親子を枠で持つので float の丸めが違う。軸の直し方を回転だけにしても同じ）。書き出しとの比べは今の TestParallelLinkRig のまま、汎用の Rig は手の形で TestParallelLinkRig と同じに置くことを確かめる（`CoreTests/Mechanisms/FrameParallelLinkRigTests.cs`）。
+  - **汎用の Rig でも書き出しと比べる**（`ParallelLinkRecordTests.アプリの汎用のRigでもUnityの答えと同じ`。TestFrame で組む `TestParallelLinkRig.FrameRig`）。アプリが実際に使う形でも答えと合うかを見るため、汎用の Rig の時だけ次の 3 つを緩める（2026-12-12 計画の判断）。長さの許しは 1µm のまま。
+    - 表のプレートの角度は 0.002° まで（上の 0.001〜0.0016° の丸めの差のため）。
+    - **一直線から 0.5° 未満（四節の 2 つの解の間の角度の半分）で、可動範囲の外の所は合否に入れず出力に並べるだけ**。一直線のまさにその所では √ の形で丸めの差が大きく広がる。7603 では主軸 −152.5〜−148.5°（可動範囲 0〜95° の外で、物理的には回らない所）で、0.04mm・0.03° まで違った。可動範囲の中の所は 0.5° 未満でも外さず、ふつうの決まり（一直線の近くの許し 0.02°・0.01mm）で合否を見る。試験の出力に「可動範囲の中で外した所 0」と、範囲の中で一直線に近かった所（7603 では主軸 31°・一直線から 0.3°、0.0023mm・0.0078°）を並べる。
+    - **「揺動機構の解き方との差 … 最大」の行は、最大の値が 0.01° 以内なら同じ**とみなす。表示が小数 2 桁なので、0.005° の前後で「0.00°」と「0.01°」に分かれる（7603：答え プレート 最大 0.01°・こちら 0.00°）。最大がこの大きさだと最大になる主軸の角度が隣の刻みに移るだけでも変わるので、「（31°）」の所は 1° まで許す（7603：アーム2 答え 31°・こちら 30°）。

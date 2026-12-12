@@ -174,6 +174,20 @@ namespace Kmx.CoreTests.Frames
                 m.localRotation = Quat.AngleAxis(90, Vec3.up);
                 Near(new Vec3(0, 0.5f, -0.1f), pt.position, "回した後の点");
             },
+            ["自分か自分の下を親にしても何も変わらない"] = c =>
+            {
+                // KMX のタイムチャートのユニット：動作モデルが入れ物の子なので、PreModelRestruct が入れ物の親に入れ物自身を入れる
+                var top = c("top", null);
+                var unit = c("unit", top);
+                unit.localPosition = new Vec3(1, 0, 0);
+                var move = c("move", unit);
+                unit.parent = unit;
+                unit.parent = move;
+                Check.Same(top, unit.parent);
+                Check.Same(unit, move.parent);
+                Near(new Vec3(1, 0, 0), unit.position, "位置");
+                Check.Equal(new[] { "unit" }, top.children.Select(x => x.name).ToArray());
+            },
         };
     }
 }

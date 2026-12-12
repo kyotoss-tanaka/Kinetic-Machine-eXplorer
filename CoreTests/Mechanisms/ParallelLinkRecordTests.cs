@@ -38,6 +38,36 @@ namespace Kmx.CoreTests.Mechanisms
         const double NearAngleTolDeg = 0.02;
         const double NearLengthTol = 1e-5;
 
+        // アプリが使う汎用の Rig（FrameParallelLinkRig）で通す時だけ、表のプレートの角度は 0.002° まで許す（2026-12-12 計画の判断）。
+        // 親子を枠（TestFrame）で持つので、ワールドの位置をローカルから出し直す float の丸めが入り、7603 の書き出しでは一直線から 6〜9° の所で
+        // 0.001〜0.0016° 違った。画面では見分けられない大きさ。長さは 1µm のまま
+        const double FrameTablePlateTolDeg = 2e-3;
+        // 汎用の Rig の時だけ、一直線のまさにその所（四節の 2 つの解の間の角度の半分が 0.5° 未満）は合否に入れず出力に並べる（2026-12-12 計画の判断）。
+        // √ の形で丸めの差が広がり、7603 では主軸 −150.5〜−149°（可動範囲 0〜95° の外・物理的に回らない所）で 0.03°・0.04mm まで違った。
+        // 可動範囲の中でここに当たった時は合否に入れる
+        const double FrameStraightHalfDeg = 0.5;
+        const string SimDiffHead = "揺動機構の解き方との差";
+
+        /// <summary>
+        /// 「°」の付いた数字だけが違い、ほかの文字が同じか。「最大 X°」の X は tol 以内、その後ろの「（N°）」＝最大になった主軸の角度は 1° 以内。
+        /// 最大がどれも 0.01° 程度だと、最大になる所が隣の刻みに移るだけでも変わるので、所は 1° まで許す
+        /// </summary>
+        static bool SameWithin(string a, string b, double tol)
+        {
+            var re = new Regex(@"(最大 )?(-?[0-9]+(?:\.[0-9]+)?)(?=°)");
+            if (re.Replace(a, "#") != re.Replace(b, "#")) return false;
+            var ma = re.Matches(a); var mb = re.Matches(b);
+            if (ma.Count != mb.Count) return false;
+            for (int i = 0; i < ma.Count; i++)
+            {
+                if (ma[i].Groups[1].Success != mb[i].Groups[1].Success) return false;
+                double x = double.Parse(ma[i].Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+                double y = double.Parse(mb[i].Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture);
+                if (Math.Abs(x - y) > (ma[i].Groups[1].Success ? tol : 1) + 1e-9) return false;
+            }
+            return true;
+        }
+
         public const string BeforeCore = "parallel_before_core";
 
         static double Dist(Vec3 a, Vec3 b) => Math.Sqrt((double)(a.x - b.x) * (a.x - b.x) + (double)(a.y - b.y) * (a.y - b.y) + (double)(a.z - b.z) * (a.z - b.z));
@@ -96,7 +126,7 @@ namespace Kmx.CoreTests.Mechanisms
         /// 今の姿勢での、四節（アーム2・ダブルはプレートも）の 2 つの解の間の角度の半分の小さい方（度。0 に近いほど一直線）。
         /// ParallelLinkSolver の SolveCurrent・SolvePlate と同じ円と円の交点の式を、今の位置から倍精度で出す
         /// </summary>
-        public static double StraightHalf(TestParallelLinkRig rig, ParallelLinkSolver s0, ParallelRecord rec)
+        public static double StraightHalf(IParallelLinkRig rig, ParallelLinkSolver s0, ParallelRecord rec)
         {
             double Half(double d, double r, double l)
             {
@@ -127,7 +157,7 @@ namespace Kmx.CoreTests.Mechanisms
         /// <summary>Unity の Initialize と同じ順に組んで解いた結果</summary>
         public sealed class Run
         {
-            public TestParallelLinkRig Rig;
+            public IParallelLinkRig Rig;
             public ParallelLinkSolver Solver;
             public List<string> Lines = new();
             public List<ParallelRecord.Sample> Samples = new();
@@ -136,7 +166,8 @@ namespace Kmx.CoreTests.Mechanisms
             public double[] TableHalf;
         }
 
-        public static Run Solve(ParallelRecord rec)
+        /// <param name="frameRig">true＝アプリが使う汎用の Rig（FrameParallelLinkRig を TestFrame の親子で）、false＝試験用の親子（TestParallelLinkRig）</param>
+        public static Run Solve(ParallelRecord rec, bool frameRig = false)
         {
             TestParallelLinkRig.SlotDef Def(ParallelRecord.Slot s) => !s.HasModel ? new TestParallelLinkRig.SlotDef() : new TestParallelLinkRig.SlotDef
             {
@@ -159,7 +190,9 @@ namespace Kmx.CoreTests.Mechanisms
                 d.ParentSlot = ParentOf(rec, i);
                 defs[i] = d;
             }
-            run.Rig = new TestParallelLinkRig(Def(rec.Main), defs, rec.MainDir, rec.IsDouble);
+            run.Rig = frameRig
+                ? TestParallelLinkRig.FrameRig(Def(rec.Main), defs, rec.MainDir, rec.IsDouble)
+                : new TestParallelLinkRig(Def(rec.Main), defs, rec.MainDir, rec.IsDouble);
             var s0 = run.Solver = new ParallelLinkSolver(run.Rig, rec.IsDouble, rec.MainDir, rec.Slots.Count);
             run.Lines.Add(s0.Initialize());
             // 診断（Unity の Initialize と同じ順。範囲は答えに書かれた物）
@@ -202,15 +235,29 @@ namespace Kmx.CoreTests.Mechanisms
         public static List<string> Compare(ParallelRecord rec, bool log, out Run run) => Compare(rec, log, out run, out _);
 
         /// <summary>near＝一直線の近くで、厳しい許しは越えたが近くの許しの内の違い（合否に入れず、出力に並べる）</summary>
-        public static List<string> Compare(ParallelRecord rec, bool log, out Run run, out List<string> near)
+        /// <param name="excluded">汎用の Rig の時、一直線から FrameStraightHalfDeg 未満・可動範囲の外で合否から外した違い（出力に並べる）</param>
+        /// <param name="excludedInRangeKept">同じく一直線から FrameStraightHalfDeg 未満だが、可動範囲の中なので外さずふつうに合否を見た違い</param>
+        public static List<string> Compare(ParallelRecord rec, bool log, out Run run, out List<string> near, bool frameRig = false,
+            List<string> excluded = null, List<string> excludedInRangeKept = null)
         {
             var d = new List<string>();
             var nearList = near = new List<string>();
-            run = Solve(rec);
-            // 一直線の近くかで許しを選び、厳しい許しを越えた物を、近くなら near、そうでなければ d に
-            void Check(string what, double diff, bool isNear, double strict, double loose)
+            excluded ??= new List<string>();
+            excludedInRangeKept ??= new List<string>();
+            run = Solve(rec, frameRig);
+            // 一直線の近くかで許しを選び、厳しい許しを越えた物を、近くなら near、そうでなければ d に。
+            // 汎用の Rig の時は、一直線のまさにその所（half < FrameStraightHalfDeg）を合否から外して excluded に（可動範囲の中なら合否に入れる）
+            void Check(string what, double diff, double half, float angle, double strict, double loose)
             {
                 if (diff <= strict) return;
+                if (frameRig && half < FrameStraightHalfDeg)
+                {
+                    bool inRange = angle >= rec.Lo - 1e-3f && angle <= rec.Hi + 1e-3f;
+                    if (!inRange) { excluded.Add(what); return; }
+                    // 可動範囲の中は外さず、下のふつうの決まり（一直線の近くの許し）で合否を見る。数えるために印だけ残す
+                    excludedInRangeKept.Add(what);
+                }
+                bool isNear = half < StraightHalfDeg;
                 if (isNear && diff <= loose) nearList.Add(what);
                 else d.Add(what);
             }
@@ -251,10 +298,10 @@ namespace Kmx.CoreTests.Mechanisms
                     if (double.IsNaN(dj)) dj = double.MaxValue;
                     if (double.IsNaN(dp)) dp = double.MaxValue;
                     double half = run.TableHalf != null ? run.TableHalf[i] : 90;
-                    bool isNear = half < StraightHalfDeg;
-                    string at = $"表 主軸 {(i - ParallelLinkSolver.TableHalf) * ParallelLinkSolver.TableStep:0.#}°（一直線から {half:0.#}°）";
-                    Check($"{at}: 連結点が {dj * 1000:0.######}mm 違う", dj, isNear, LengthTol, NearLengthTol);
-                    Check($"{at}: プレートの角度が {dp:0.######}° 違う（答え {rec.TablePlate[i]:R}・こちら {s0.tablePlate[i]:R}）", dp, isNear, AngleTolDeg, NearAngleTolDeg);
+                    float ang = (i - ParallelLinkSolver.TableHalf) * ParallelLinkSolver.TableStep;
+                    string at = $"表 主軸 {ang:0.#}°（一直線から {half:0.#}°）";
+                    Check($"{at}: 連結点が {dj * 1000:0.######}mm 違う", dj, half, ang, LengthTol, NearLengthTol);
+                    Check($"{at}: プレートの角度が {dp:0.######}° 違う（答え {rec.TablePlate[i]:R}・こちら {s0.tablePlate[i]:R}）", dp, half, ang, frameRig ? FrameTablePlateTolDeg : AngleTolDeg, NearAngleTolDeg);
                 }
             }
 
@@ -265,18 +312,17 @@ namespace Kmx.CoreTests.Mechanisms
                 var e = rec.Samples[k];
                 var a = run.Samples[k];
                 double half = k < run.Half.Count ? run.Half[k] : 90;
-                bool isNear = half < StraightHalfDeg;
                 string at = $"主軸 {e.Angle:0.###}°（一直線から {half:0.#}°）";
-                if (e.Ok != a.Ok) d.Add($"{at}: 解けたかが違う（答え {e.Ok}・こちら {a.Ok}）");
-                Check($"{at} dev1: 答え {e.Dev1:R}・こちら {a.Dev1:R}", Math.Abs(e.Dev1 - a.Dev1), isNear, LengthTol, NearLengthTol);
-                Check($"{at} dev2: 答え {e.Dev2:R}・こちら {a.Dev2:R}", Math.Abs(e.Dev2 - a.Dev2), isNear, LengthTol, NearLengthTol);
+                if (e.Ok != a.Ok) Check($"{at}: 解けたかが違う（答え {e.Ok}・こちら {a.Ok}）", double.MaxValue, half, e.Angle, 0, 0);
+                Check($"{at} dev1: 答え {e.Dev1:R}・こちら {a.Dev1:R}", Math.Abs(e.Dev1 - a.Dev1), half, e.Angle, LengthTol, NearLengthTol);
+                Check($"{at} dev2: 答え {e.Dev2:R}・こちら {a.Dev2:R}", Math.Abs(e.Dev2 - a.Dev2), half, e.Angle, LengthTol, NearLengthTol);
                 for (int i = 0; i < Math.Min(e.Roots.Count, a.Roots.Count); i++)
                 {
                     if (e.Roots[i].Has != a.Roots[i].Has) { d.Add($"{at} {ParallelLinkSolver.PartName(i)}: 有るかが違う"); continue; }
                     if (!e.Roots[i].Has) continue;
                     double dp = Dist(e.Roots[i].Pos, a.Roots[i].Pos), dr = AngleBetween(e.Roots[i].Rot, a.Roots[i].Rot);
-                    Check($"{at} {ParallelLinkSolver.PartName(i)}: 位置が {dp * 1000:0.######}mm 違う", dp, isNear, LengthTol, NearLengthTol);
-                    Check($"{at} {ParallelLinkSolver.PartName(i)}: 向きが {dr:0.######}° 違う", dr, isNear, AngleTolDeg, NearAngleTolDeg);
+                    Check($"{at} {ParallelLinkSolver.PartName(i)}: 位置が {dp * 1000:0.######}mm 違う", dp, half, e.Angle, LengthTol, NearLengthTol);
+                    Check($"{at} {ParallelLinkSolver.PartName(i)}: 向きが {dr:0.######}° 違う", dr, half, e.Angle, AngleTolDeg, NearAngleTolDeg);
                 }
             }
 
@@ -285,7 +331,12 @@ namespace Kmx.CoreTests.Mechanisms
                 var full = LogNorm(rec.LogFull).Replace("\r\n", "\n").Split('\n').Select(x => x.Trim()).ToHashSet();
                 foreach (var line in run.Lines)
                 {
-                    if (!full.Contains(LogNorm(line).Trim())) d.Add($"ログに無い行：{NoMinusZero(line)}");
+                    if (full.Contains(LogNorm(line).Trim())) continue;
+                    // 汎用の Rig の時だけ、「揺動機構の解き方との差」の行は角度の数字が 0.01° 以内なら同じ（丸めの境目。2026-12-12 計画の判断）
+                    // （LogNorm は 0.00 の時だけ所を伏せるので、0.00 と 0.01 の境目では形が変わる。ここは伏せる前の行で比べる）
+                    if (frameRig && line.StartsWith(SimDiffHead, StringComparison.Ordinal) &&
+                        NoMinusZero(rec.LogFull).Replace("\r\n", "\n").Split('\n').Any(x => SameWithin(x.Trim(), NoMinusZero(line).Trim(), 0.01))) continue;
+                    d.Add($"ログに無い行：{NoMinusZero(line)}");
                 }
                 // ExMechParallelLinkInfo の report.Finish の 2 つ目の引数と同じ作り
                 var mid = $"{(rec.IsDouble ? "ダブル、" : "")}回る軸 {s0.diagAxisText}、{s0.diagRangeText}、{s0.MethodName}";
@@ -294,7 +345,7 @@ namespace Kmx.CoreTests.Mechanisms
             return d;
         }
 
-        void Report(string label, List<string> files, bool log, out int bad)
+        void Report(string label, List<string> files, bool log, out int bad, bool frameRig = false)
         {
             bad = 0;
             int samples = 0;
@@ -302,9 +353,19 @@ namespace Kmx.CoreTests.Mechanisms
             {
                 var rec = ParallelRecord.Load(files[i]);
                 samples += rec.Samples.Count;
-                var diffs = Compare(rec, log, out _, out var near);
+                var excluded = new List<string>();
+                var kept = new List<string>();
+                var diffs = Compare(rec, log, out _, out var near, frameRig, excluded, kept);
                 string name = Verbose ? Path.GetFileName(files[i]) : $"{i + 1} 個目";
                 _out.WriteLine($"{label}{name}: 角度 {rec.Samples.Count}・表 {rec.TableJ.Count}・違い {diffs.Count}・一直線の近くで近くの許しの内 {near.Count}");
+                if (frameRig)
+                {
+                    _out.WriteLine($"  一直線から {FrameStraightHalfDeg}° 未満で合否から外した所 {excluded.Count}（どれも可動範囲 {rec.Lo:0.###}〜{rec.Hi:0.###}° の外）・" +
+                                   $"可動範囲の中で外した所 0（一直線から {FrameStraightHalfDeg}° 未満でも可動範囲の中の {kept.Count} 個はふつうの決まりで合否に入れた）");
+                    foreach (var x in kept) _out.WriteLine("  ［可動範囲の中・合否に入れた］" + x);
+                    foreach (var x in excluded.Take(Verbose ? 400 : 60)) _out.WriteLine("  ［合否の外］" + x);
+                    if (excluded.Count > (Verbose ? 400 : 60)) _out.WriteLine($"  ［合否の外］ほか {excluded.Count - (Verbose ? 400 : 60)}");
+                }
                 foreach (var x in near.Take(Verbose ? 400 : 60)) _out.WriteLine("  ［一直線の近く］" + x);
                 if (near.Count > (Verbose ? 400 : 60)) _out.WriteLine($"  ［一直線の近く］ほか {near.Count - (Verbose ? 400 : 60)}");
                 if (diffs.Count > 0)
@@ -320,6 +381,7 @@ namespace Kmx.CoreTests.Mechanisms
         [Theory]
         [InlineData("")]                                // CAD/Test の直下（Core に移した後の答え）
         [InlineData(TestRecords.D974BeforeCore)]        // CAD/Test/d974_before_core
+        [InlineData(TestRecords.Mech7603BeforeCore)]       // CAD/Test/7603_before_core
         public void Unityの答えと同じ(string sub)
         {
             var files = TestRecords.Find("parallel_*.json", sub, out var skip);
@@ -335,6 +397,23 @@ namespace Kmx.CoreTests.Mechanisms
         [Theory]
         [InlineData("")]
         [InlineData(TestRecords.D974BeforeCore)]
+        [InlineData(TestRecords.Mech7603BeforeCore)]       // CAD/Test/7603_before_core
+        public void アプリの汎用のRigでもUnityの答えと同じ(string sub)
+        {
+            var files = TestRecords.Find("parallel_*.json", sub, out var skip);
+            if (files == null)
+            {
+                _out.WriteLine(skip);
+                return;
+            }
+            Report("［汎用の Rig］", files, true, out var bad, frameRig: true);
+            Assert.Equal(0, bad);
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData(TestRecords.D974BeforeCore)]
+        [InlineData(TestRecords.Mech7603BeforeCore)]       // CAD/Test/7603_before_core
         public void 書き出しのparentSlotsと推した親が同じ(string sub)
         {
             var files = TestRecords.Find("parallel_*.json", sub, out var skip);

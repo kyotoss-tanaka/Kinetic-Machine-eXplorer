@@ -14,6 +14,10 @@ namespace Kmx.CoreTests.Mechanisms
     {
         /// <summary>直下と、名前で指定して読むフォルダ（試験の InlineData に並べる物）</summary>
         public const string D974BeforeCore = "d974_before_core";
+        /// <summary>D974 の、スライダークランクを直した Core の答え（12/12 22:50。直下が次の再生で上書きされても残るように写した物）</summary>
+        public const string D974AfterSliderFix = "d974_after_slider_fix";
+        /// <summary>7603 の、ピストン・揺動を Core に移す前の答え（12/12 23:16 の再生。piston・swing は pose 付き、parallel・motion_internal も）</summary>
+        public const string Mech7603BeforeCore = "7603_before_core";
 
         /// <summary>客先の名前（ファイル名・部品名）を出してよいか（KMX_TEST_VERBOSE=1 の時だけ）</summary>
         public static bool Verbose => Environment.GetEnvironmentVariable("KMX_TEST_VERBOSE") == "1";

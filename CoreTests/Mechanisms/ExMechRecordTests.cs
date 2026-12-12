@@ -193,7 +193,7 @@ namespace Kmx.CoreTests.Mechanisms
         public static IEnumerable<object[]> Cases()
         {
             foreach (var p in new[] { "slider", "lever", "geneva" })
-                foreach (var sub in new[] { "", TestRecords.D974BeforeCore })
+                foreach (var sub in new[] { "", TestRecords.D974BeforeCore, TestRecords.D974AfterSliderFix })
                     yield return new object[] { p, sub };
         }
 

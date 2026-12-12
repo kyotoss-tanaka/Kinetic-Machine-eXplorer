@@ -45,6 +45,9 @@ namespace Kmx.CoreTests.Frames
             {
                 var p = (TestFrame)value;
                 if (p == _parent) return;
+                // 自分か自分の下を親にする時は何も変えない（Unity も親子が輪になる付け替えはしない）
+                for (var x = p; x != null; x = x._parent)
+                    if (x == this) return;
                 var pos = position;
                 var rot = rotation;
                 var lossy = lossyScale;

@@ -120,6 +120,8 @@ namespace Kmx.Bridge
                 var p = (value as NodeFrame)?.Node;
                 var target = (Node)p ?? World;
                 if (Node.GetParent() == target) return;
+                // 自分か自分の下を親にする時は何も変えない（Unity も親子が輪になる付け替えはしない。KMX ではタイムチャートのユニットの入れ物で起きる）
+                if (p != null && (p == Node || Node.IsAncestorOf(p))) return;
                 var pos = position;
                 var rot = rotation;
                 var lossy = LossyOf(Node);

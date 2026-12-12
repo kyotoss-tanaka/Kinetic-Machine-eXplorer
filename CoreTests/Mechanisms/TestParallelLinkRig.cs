@@ -56,6 +56,44 @@ namespace Kmx.CoreTests.Mechanisms
             public static SlotDef At(Vec3 pos) => new SlotDef { Has = true, RootIsModel = true, RootPos = pos, ModelPos = pos, RootRot = Quat.identity, ModelRot = Quat.identity, RootParentRot = Quat.identity };
         }
 
+        /// <summary>
+        /// 同じ組み方を TestFrame の親子で組み、アプリが使う汎用の Rig（FrameParallelLinkRig）にする（書き出しとの比べを、アプリの道筋で通すため）。
+        /// root の親は動かない枠（原点・姿勢 parentRot）か、ほかのスロットのモデル
+        /// </summary>
+        public static Kmx.Shared.FrameParallelLinkRig FrameRig(SlotDef main, IReadOnlyList<SlotDef> slots, Vec3 mainDir, bool isDouble)
+        {
+            int count = slots.Count + 1;
+            var roots = new Kmx.CoreTests.Frames.TestFrame[count];
+            var models = new Kmx.CoreTests.Frames.TestFrame[count];
+            for (int i = 0; i < count; i++)
+            {
+                var s = i == 0 ? main : slots[i - 1];
+                if (!s.Has) continue;
+                var fixedParent = new Kmx.CoreTests.Frames.TestFrame("Parent" + i) { rotation = s.RootParentRot };
+                var r = new Kmx.CoreTests.Frames.TestFrame("Root" + i, fixedParent) { position = s.RootPos, rotation = s.RootRot };
+                if (s.RootLocalRot.HasValue) r.localRotation = s.RootLocalRot.Value;
+                roots[i] = r;
+                if (s.RootIsModel) models[i] = r;
+                else
+                {
+                    var m = new Kmx.CoreTests.Frames.TestFrame("Model" + i, r) { position = s.ModelPos, rotation = s.ModelRot };
+                    if (s.ModelLocalRot.HasValue) m.localRotation = s.ModelLocalRot.Value;
+                    models[i] = m;
+                }
+            }
+            for (int i = 1; i < count; i++)
+            {
+                var s = slots[i - 1];
+                if (!s.Has || !s.ParentSlot.HasValue) continue;
+                roots[i].parent = models[s.ParentSlot.Value + 1];
+                if (s.RootLocalRot.HasValue) roots[i].localRotation = s.RootLocalRot.Value;
+            }
+            var list = new List<Kmx.Shared.FrameParallelLinkRig.Slot>();
+            for (int i = 1; i < count; i++) list.Add(new Kmx.Shared.FrameParallelLinkRig.Slot(roots[i], models[i]));
+            return new Kmx.Shared.FrameParallelLinkRig(new Kmx.Shared.FrameParallelLinkRig.Slot(roots[0], models[0]), list, mainDir, isDouble,
+                n => new Kmx.CoreTests.Frames.TestFrame(n));
+        }
+
         readonly Node[] roots, models;   // 添字＝スロット＋1（0＝主軸）
         readonly bool[] has;
         readonly Node[] pts = new Node[7];
