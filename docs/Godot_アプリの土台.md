@@ -368,6 +368,7 @@ Core に入る前は Transform に頼らない計算だけの写し（`ExMechUni
 - **設定の型の仮の写し（`Godot/Shared/KmxSettings.cs`）**：KMX の AppParameter の ExMechSetting・ExMechModel・ExMechChildren・UnitActionSetting・UnitAction のうち、機構と主軸の動かし方に要る欄。
   - 写した元：refine-URP `Assets/Scripts/Common/AppParameter.cs`（refine-URP 5e9ab01 の時の中身。このファイルの最後の変更は cca044f）。
   - Core に移るまでの仮の写し。動作の ②（MotionInternal を Core へ移す時）にこれらの型が Core に出る（JSON の名前と形は同じ）。出たら写しを消して Core に向ける。
+  - 動作（内部）の移す前の答え（motion_internal_*.json。refine-URP 3c4fee3 の MotionInternal.WriteTestRecord）は、今は読みと形だけ確かめる（`CoreTests/Motion/MotionInternalRecord.cs`・`MotionInternalRecordTests.cs`。RenewMoveDir の値・曲線・1 サイクルの位置と区間・可動範囲の数が揃っているか）。7603_before_core の 32 個は形の違い 0。② で計算が Core に来たら、同じ入力で計算した物と比べる。
 - **ユニットの入れ物と拡張機構の親子（`Godot/Shared/KmxUnitBuild.cs`）**：KMX と同じ順で組む（refine-URP 5e9ab01 の時の ParameterLoader.CreateUnitObject・読み込みの輪・AxisMotionBase.PreModelRestruct・SetExMechSetting・ExMechScript.SetParameter・ApplyPivot の写し）。
   - エンジン側で部品を組む所なので Godot 側に置く。ただ IFrame の上で組んでいるので、将来 Core に寄せる余地がある。
   - 写していない所（チャックの子の親子・スイッチ／シグナルタワーの位置の足し・リニア・Organize Units）は、使っていればログ（`[KMX] 組み方:`）に出す。7603 で出るかを見て、写すかを相談する。
