@@ -37,9 +37,9 @@ namespace Kmx.CoreTests.Mechanisms
                         d.Add($"{i} 番目の値が違う（{e:R} のはず・{r.Samples[i].Value:R}）");
                 }
             if (r.Fields.Count == 0) d.Add("機構の値が無い");
-            // 機構の値は、その機構の型と、元の型 ExMechInfo の欄
-            if (r.Fields.Keys.Any(k => !k.StartsWith(infoType + ".", StringComparison.Ordinal) && !k.StartsWith("ExMechInfo.", StringComparison.Ordinal)))
-                d.Add($"機構の値の名前が {infoType}.・ExMechInfo. で始まらない物がある");
+            // 機構の値は「型.名前」。その機構の型と元の型 ExMechInfo に加え、Core に移した後は Core の型（PistonCrankSolver・SwingSolver・StrokeDrive など）の欄も入る
+            if (r.Fields.Keys.Any(k => k.IndexOf('.') <= 0))
+                d.Add("機構の値の名前が「型.名前」でない物がある");
             if (!r.Fields.Keys.Any(k => k.StartsWith(infoType + ".", StringComparison.Ordinal))) d.Add($"{infoType} の値が無い");
             var keys = r.Fields.Keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
             foreach (var s in r.Samples)

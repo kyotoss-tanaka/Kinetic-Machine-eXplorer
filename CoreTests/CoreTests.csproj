@@ -18,6 +18,7 @@
     <Compile Include="..\Godot\Shared\KmxUnitBuild.cs" Link="Shared\KmxUnitBuild.cs" />
     <Compile Include="..\Godot\Shared\ExMechLooseParts.cs" Link="Shared\ExMechLooseParts.cs" />
     <Compile Include="..\Godot\Shared\LooseRecord.cs" Link="Shared\LooseRecord.cs" />
+    <Compile Include="..\Godot\Shared\MainAxisManual.cs" Link="Shared\MainAxisManual.cs" />
     <Compile Include="..\Godot\Shared\FrameParallelLinkRig.cs" Link="Shared\FrameParallelLinkRig.cs" />
   </ItemGroup>
   <ItemGroup>

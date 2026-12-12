@@ -44,6 +44,8 @@ namespace Kmx.Shared
         {
             public float target, offset, stroke, time;
             public int dir;
+            /// <summary>動作完了の名前（手動の位置の名前に出す）</summary>
+            public string endName = "";
         }
 
         /// <summary>KMX の UnitActionSetting（主軸の動かし方に使う欄）。mode：0＝直線、1＝回転、2＝外部（直線）、3＝外部（回転）</summary>
@@ -53,7 +55,13 @@ namespace Kmx.Shared
             public int mode, axis, dir, offset;
             public bool exModeChange, useStroke, file;
             public float strokeMin, strokeMax, loopLength;
+            /// <summary>外部動作の倍率（1 m・1° あたりのタグの数。0 は 1000 とみなす）</summary>
+            public double rate;
             public List<UnitAction> actions = new();
+
+            // KMX の AppParameter と同じ見分け
+            public bool isInternal => (mode == 0 || mode == 1) && !file;
+            public bool isExternal => (mode == 2 || mode == 3) && !file;
         }
 
         /// <summary>同じユニットの設定を引く（KMX の Find(d => d.mechId == ... &amp;&amp; d.name == ...)。最初に当たった物）</summary>
@@ -102,6 +110,7 @@ namespace Kmx.Shared
                 strokeMin = Float(e, "strokeMin"),
                 strokeMax = Float(e, "strokeMax"),
                 loopLength = Float(e, "loopLength"),
+                rate = Get(e, "rate") is { ValueKind: JsonValueKind.Number } r ? r.GetDouble() : 0,
                 actions = Array(Get(e, "actions")).Select(a => new UnitAction
                 {
                     target = Float(a, "target"),
@@ -109,6 +118,7 @@ namespace Kmx.Shared
                     stroke = Float(a, "stroke"),
                     time = Float(a, "time"),
                     dir = Int(a, "dir"),
+                    endName = Str(a, "endName"),
                 }).ToList(),
             }).ToList();
         }
