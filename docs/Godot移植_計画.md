@@ -38,6 +38,8 @@ Kinetic-Machine-eXplorer/
 - 決まったこと：Godot 版の描画は Mobile（M3 の組み合わせ。田中さんが触って確認）。普段は 60fps 上限・VSync 切り（Unity と同じ）。カメラの操作は KMX の CameraController・InputManager の写し。
 - 次は 2. の最初の Core。分担：順番と時期は unity-プランちゃん、Assets から Core へ動かすのは unity-コーダ君、Core の試験と Godot 側で使う所は godot-コーダ君。
 - Core を置くブランチ（12/12 田中さん決定）：Core は refine-URP で作り、godot-port は refine-URP を取り込んで受け取る。Core の中身を直すのは refine-URP だけ（二つのブランチで同じファイルを直して食い違わないように）。Core の試験（CoreTests/）と Godot 側で使う所は godot-port で作る。
+- 12/12 夜、2. の最初の Core が済んだ。refine-URP の 4b17687（下準備）・82df0ff（SwingSolver）を godot-port に取り込み（5547431）、Unity で書き出した 7603 の答え（swing_*.json、CAD\Test の中）と Core の答えが一致した（6ab6e3a）。maxDev だけは float の誤差（Unity 5.08 µm・.NET 84.7 µm、本当は 0.04 µm）で違うので、合否と 0.1 mm 以内を見る。Godot 版の土台（Godot/App：M3 の見え方・KMX のカメラ・非表示・部品ごとの選択と非表示・床）と座標の変換（Godot/Bridge）もできた。
+- 可動部の引き方は、KMX と同じく KMXTool が書き出す UnitInfo.json の path で引く形に直す（Core の動作とつなぐ時）。
 - 12/12 に移植を始めた。unity-コーダ君：Core の下準備（package.json・asmdef・数学の型・ログ、A のファイル 1 つで確かめる）→ ExMechSwingInfo を Core へ。godot-コーダ君：CoreTests/ の土台と Godot の csproj の準備 → 取り込み → 試験。
 
 ## 4. 決まり
