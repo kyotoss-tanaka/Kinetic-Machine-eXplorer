@@ -130,13 +130,9 @@ public static class KmxNewProdPipeline
     /// <summary>1. SolidWorks のデータをプレハブにする</summary>
     static void Import()
     {
-        if (!PixyzImportAvailable)
-        {
-            Fail("stage1.json", $"この PC の Unity では SolidWorks のデータを変換できません（{PixyzImportMissing}）。ライセンスのある PC で行うか、変換を省いてください");
-            return;
-        }
+#if DEV_PC
         Log("SolidWorks のデータをプレハブに変換しています（Pixyz）…");
-        ImportWithPixyz(request.source, (ok, prodNo) =>
+        PrefabImporter.ImportForPipeline(request.source, (ok, prodNo) =>
         {
             if (!ok)
             {
@@ -146,24 +142,9 @@ public static class KmxNewProdPipeline
             Log($"変換が終わりました：製番 {prodNo}");
             Register(prodNo, null);
         });
-    }
-
-    /// <summary>Pixyz の変換（PrefabImporter）の型。DEV_PC と Industry Toolkit がある時だけ Kmx.PixyzImport.Editor に入る</summary>
-    static Type PixyzImporterType => AppDomain.CurrentDomain.GetAssemblies()
-        .Where(a => a.GetName().Name == "Kmx.PixyzImport.Editor")
-        .Select(a => a.GetType("PrefabImporter"))
-        .FirstOrDefault(t => t != null);
-
-    /// <summary>この PC で Pixyz の変換が使えるか</summary>
-    static bool PixyzImportAvailable => PixyzImporterType?.GetMethod("ImportForPipeline") != null;
-
-    /// <summary>使えない時の理由</summary>
-    const string PixyzImportMissing = "Pixyz の変換が無効：スクリプトの define の DEV_PC と、Industry Toolkit（com.unity.industry.toolkit）が要ります";
-
-    /// <summary>PrefabImporter.ImportForPipeline を名前で呼ぶ（Toolkit の無い PC でもコンパイルできるように、型を直接書かない）</summary>
-    static void ImportWithPixyz(string source, Action<bool, string> done)
-    {
-        PixyzImporterType.GetMethod("ImportForPipeline").Invoke(null, new object[] { source, done });
+#else
+        Fail("stage1.json", "この PC の Unity では SolidWorks のデータを変換できません（Pixyz を使うスクリプトが無効：DEV_PC）。ライセンスのある PC で行うか、変換を省いてください");
+#endif
     }
 
     /// <summary>
@@ -172,11 +153,7 @@ public static class KmxNewProdPipeline
     /// </summary>
     static void ImportFiles(int index)
     {
-        if (!PixyzImportAvailable)
-        {
-            Fail("stage1.json", $"この PC の Unity では SolidWorks のデータを変換できません（{PixyzImportMissing}）。ライセンスのある PC で行うか、図面からの変換を外してください");
-            return;
-        }
+#if DEV_PC
         if (index >= request.files.Count)
         {
             Register(request.prodNo, request.prefabs);
@@ -184,7 +161,7 @@ public static class KmxNewProdPipeline
         }
         string file = request.files[index];
         Log($"図面をプレハブに変換し直しています（{index + 1}/{request.files.Count}）：{Path.GetFileName(file)}");
-        ImportWithPixyz(file, (ok, prodNo) =>
+        PrefabImporter.ImportForPipeline(file, (ok, prodNo) =>
         {
             if (!ok)
             {
@@ -200,6 +177,9 @@ public static class KmxNewProdPipeline
             // 変換の後始末が済んでから次へ
             EditorApplication.delayCall += () => ImportFiles(index + 1);
         });
+#else
+        Fail("stage1.json", "この PC の Unity では SolidWorks のデータを変換できません（Pixyz を使うスクリプトが無効：DEV_PC）。ライセンスのある PC で行うか、図面からの変換を外してください");
+#endif
     }
 
     /// <summary>2. Addressables を作る（prefabs が null なら変換したフォルダのプレハブ全部）</summary>

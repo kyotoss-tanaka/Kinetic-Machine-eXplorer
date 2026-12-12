@@ -1,12 +1,12 @@
 # Pixyz への依り方と、Library を作り直して確かめる手順
 
-2026-12-12 unity-コーダ君。Pixyz の Industry のライセンスや Industry Toolkit が無い PC でも KMX のコンパイルが通るように直した時の調べと、田中さんが後で確かめる手順です。
+2026-12-12 unity-コーダ君。Pixyz の Industry のライセンスや Industry Toolkit が無い PC でも KMX のコンパイルが通るかを調べた結果と、田中さんが後で確かめる手順です。
 
 ## 1. 今の依り方
 
 | パッケージ | 入り方 | ライセンス | 使っている所 |
 |---|---|---|---|
-| `com.unity.industry.toolkit` 3.2.2 | manifest.json に直接 | **要る**（`packageAccessControlList.xml` にある。起動時の 401 はこれ） | `Assets/Scripts/Editor/PixyzImport/PrefabImporter.cs`：名前空間 `UnityEditor.PixyzPlugin4Unity`（RuleSet・PixyzProjectSettings・Importer・LODs・Toolbox など）<br>`Assets/Asset Transformer/Editor/Actions/ToolboxMenuItems.cs`：Pixyz が自動で作った物。`#if PIXYZ_PLUGIN_FOR_UNITY` で守られている<br>**この PC では入っていない**（Library/PackageCache に無い） |
+| `com.unity.industry.toolkit` 3.2.2 | manifest.json に直接 | **要る**（`packageAccessControlList.xml` にある。起動時の 401 はこれ） | `Assets/Scripts/Editor/PrefabImporter.cs`（`#if DEV_PC` の中）：名前空間 `UnityEditor.PixyzPlugin4Unity`（RuleSet・PixyzProjectSettings・Importer・LODs・Toolbox など）<br>`Assets/Asset Transformer/Editor/Actions/ToolboxMenuItems.cs`：Pixyz が自動で作った物。`#if PIXYZ_PLUGIN_FOR_UNITY` で守られている<br>**この PC では入っていない**（Library/PackageCache に無い） |
 | `com.unity.pixyz.unity-sdk` 5.0.1 | 前は Toolkit の依存（depth 1）だけだった。**今回 manifest.json に直接足した** | 要らない（一覧に無い。単体で取れる） | Metadata（`UnityEngine.Pixyz.UnitySDK.Components.Metadata`。asmdef `Unity.Pixyz.UnitySDK.Runtime`。autoReferenced なので Assembly-CSharp から見える）<br>実行時：StrokeEstimator・MotorLoadMonitor・XRCanvasScript<br>Editor：LineArtNavigationExporter・PrefabImporter（`UnityEngine.Pixyz.UnitySDK`・`UnityEditor.Pixyz.UnitySDK`） |
 | `com.unity.pixyz.sdk-plus` 7.0.0 | unity-sdk の依存 | 要らない | PrefabImporter（`UnityEngine.Pixyz.API`・`Algo`・`CAD`・`Core`・`Geom`・`IO`・`Material`・`Polygonal`・`Scene`。asmdef `Unity.Pixyz.SDKPlus.Editor` と PiXYZAPI.dll など。Editor だけ） |
 
@@ -18,7 +18,6 @@
 | asmdef | 場所 | versionDefines |
 |---|---|---|
 | `Unity.Pixyz.Plugin4Unity.Actions` | Assets/Asset Transformer/Editor/Actions | `com.unity.industry.toolkit` `[3.2.2]` → `PIXYZ_PLUGIN_FOR_UNITY` |
-| **`Kmx.PixyzImport.Editor`（今回足した）** | Assets/Scripts/Editor/PixyzImport | `com.unity.industry.toolkit` `0.0`（どの版でも）→ `KMX_PIXYZ_TOOLKIT` |
 | `Unity.Pixyz.UnitySDK.Editor` | パッケージ | URP → `USING_URP`、HDRP → `USING_HDRP`、`com.unity.pixyz.dev-toolkit` → `PIXYZ_DEBUG` |
 | `Unity.Pixyz.UnitySDK.Runtime` | パッケージ | なし |
 | `Kss.Parts`・`Kss.EmuClock` | Assets/Scripts | なし |
@@ -28,34 +27,19 @@
 - **前の memory の見立てと違った所が 2 つあります。**
   1. `PIXYZ_PLUGIN_FOR_UNITY` は asmdef の versionDefines で立つので、その asmdef（Asset Transformer の Actions）の中でしか効きません。PrefabImporter（asmdef の無い Assembly-CSharp-Editor）では、Toolkit があっても立ちません。
   2. PrefabImporter は `#if DEV_PC` の中です。プロジェクトの define は `_DEV_PC_`（Standalone）で、`DEV_PC` はどこにもありません。なので、**今も PrefabImporter はコンパイルされていません**。今通っているのは、Library に Pixyz が残っているからではなく、そもそも中身が無いからです。
-- 危ないのは次の 2 つでした。
-  - 誰かが `DEV_PC` を足すと、Toolkit の無い PC ではエラーになる。
+- 気を付けることは次の 2 つです。
+  - Toolkit の無い PC で `DEV_PC` を定義すると、PrefabImporter がコンパイルエラーになる（2.1 の運用で避ける）。
   - Library を作り直した時、Toolkit が 401 で取れないと、その依存の unity-sdk（Metadata）が入らないおそれがある。実行時のコード（StrokeEstimator など）がエラーになります。
 
-## 2. 直したこと
+## 2. 直したこと（12/12 田中さんの判断で、manifest の 1 行だけ）
 
-1. **PrefabImporter を自分の asmdef に分けた**
-   - `Assets/Scripts/Editor/PrefabImporter.cs` を `Assets/Scripts/Editor/PixyzImport/PrefabImporter.cs` に移しました（.meta も一緒なので GUID は同じ）。
-   - 同じフォルダに `Kmx.PixyzImport.Editor.asmdef` を作りました。
-     - Editor だけ。
-     - Pixyz の asmdef を名前で参照：Plugin4Unity・Plugin4Unity.Editor・Plugin4Unity.Utilities.Editor・UnitySDK.Runtime・UnitySDK.Editor・SDKPlus.Editor。
-     - versionDefines：Toolkit がある時だけ `KMX_PIXYZ_TOOLKIT` を立てる。
-   - ファイルの守りを `#if DEV_PC && KMX_PIXYZ_TOOLKIT` にしました。
-   - 使っていない using（NUnit・Oculus.Platform・TMPro・Unity.XR.CoreUtils.Editor・UnityEngine.WSA）を外しました。asmdef に分けると、その参照も要るためです。UnityEngine.WSA は Application の名前がぶつかるもとでもありました。
-   - PrefabImporter は、KMX のほかのクラスを使っていません（PrefabMeshMerger の呼び出しはコメントアウト）。なので、分けても困りません。
-2. **KmxNewProdPipeline は PrefabImporter を名前で探して呼ぶ**
-   - 型を直接書かないので、Toolkit が無くてもコンパイルが通ります。
-   - 使えない時は「DEV_PC と Industry Toolkit が要ります」と出して止めます。
-   - `#if DEV_PC` は外しました。
-3. **manifest.json に `com.unity.pixyz.unity-sdk: 5.0.1` を直接足した**
-   - Toolkit が取れなくても、Metadata のパッケージが必ず入るようにするためです。
-   - 版は今の依存と同じなので、入れ直しは起きません。
-   - Unity が開くと `packages-lock.json` の depth が 1→0 に変わります（田中さんの管理のファイルなので、このコミットには入れていません）。
-
-- 気を付ける所：
-  - asmdef の参照のうち `Unity.Pixyz.Plugin4Unity`（Toolkit の実行時の部分）は、Toolkit がこの PC に無いので、名前を推して書きました。
-  - Toolkit のある PC で、`DEV_PC` を足して PrefabImporter がコンパイルエラーになったら、Toolkit の中の asmdef の名前に合わせて直してください。
-  - 無い名前の参照は、Unity が無視します。Asset Transformer の asmdef も、同じように無い Plugin4Unity を参照したままで通っています。
+- **manifest.json に `com.unity.pixyz.unity-sdk: 5.0.1` を直接足しました。**
+  - Toolkit が 401 で取れなくても、Metadata のパッケージが必ず入るようにするためです（Library を作り直す時の保険）。
+  - 版は今の依存と同じなので、入れ直しは起きません。
+  - Unity が開くと `packages-lock.json` の depth が変わります（unity-sdk 1→0、sdk-plus 2→1）。田中さんの管理のファイルなので、コミットには入れていません。
+- PrefabImporter は今の場所（`Assets/Scripts/Editor/PrefabImporter.cs`）・今の作り（`#if DEV_PC`）のままです。
+  - 一度、PrefabImporter を自分の asmdef に分けて Toolkit がある時だけコンパイルする形にしました（728f6ff）。
+  - DEV_PC を外す運用（2.1）なら、PrefabImporter は最初からコンパイルされないので要らない、という田中さんの判断で戻しました。
 
 ## 2.1 DEV_PC の運用（12/12 田中さん）
 
@@ -63,12 +47,12 @@
 - ライセンスのある PC で変換（PrefabImporter）を使う時：
   1. Edit → Project Settings → Player → Other Settings → Scripting Define Symbols（Windows, Mac, Linux）を開く。
   2. `_DEV_PC_` を `DEV_PC` に書き換えて Apply を押す。
-  3. Industry Toolkit も入っていれば `KMX_PIXYZ_TOOLKIT` が立つので、PrefabImporter がコンパイルされます。
+  3. PrefabImporter がコンパイルされ、変換のメニューと KmxNewProdPipeline の変換が使えるようになります。
 - 共有のリポジトリには、外した形（`_DEV_PC_`）のままコミットします。
   - 書き換えると `ProjectSettings/ProjectSettings.asset` が変わります。**このファイルはうっかりコミットしないでください。**
   - コミットの前に `git status` で ProjectSettings.asset が入っていないかを見ます。入っていたら、`git restore --staged ProjectSettings/ProjectSettings.asset` で外します。
   - ほかの設定を変えるために ProjectSettings.asset をコミットしたい時は、`DEV_PC` を `_DEV_PC_` に戻してからにします。
-- DEV_PC を定義しても、Industry Toolkit が無い PC なら PrefabImporter は中身ごと外れます。コンパイルエラーにはなりません（2 章の asmdef の守り）。
+- **DEV_PC は、Industry Toolkit の入ったライセンスのある PC でだけ定義します。Toolkit が無い PC で定義すると、PrefabImporter がコンパイルエラーになります。**
 
 ## 3. 実行時の Metadata（今はそのまま）
 

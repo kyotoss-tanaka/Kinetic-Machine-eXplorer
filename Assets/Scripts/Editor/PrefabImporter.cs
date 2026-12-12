@@ -1,8 +1,7 @@
 ﻿#if UNITY_EDITOR
-// Pixyz（Industry Toolkit）を使う変換。DEV_PC を入れた PC で、Industry Toolkit（com.unity.industry.toolkit）が入っている時だけコンパイルする。
-// KMX_PIXYZ_TOOLKIT は、このフォルダの Kmx.PixyzImport.Editor.asmdef の versionDefines が、Toolkit が入っている時だけ立てる
-// （ライセンスの無い PC や Library を作り直した PC では Toolkit が取れないので、この中は無くなる。KmxNewProdPipeline は名前で探して呼ぶ）
-#if DEV_PC && KMX_PIXYZ_TOOLKIT
+#if DEV_PC
+using NUnit.Framework.Constraints;
+using Oculus.Platform;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -10,6 +9,8 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using TMPro;
+using Unity.XR.CoreUtils.Editor;
 using UnityEditor;
 using UnityEditor.Animations;
 using UnityEditor.Pixyz.UnitySDK;
@@ -32,6 +33,7 @@ using UnityEngine.Pixyz.Scene;
 using UnityEngine.Pixyz.UnitySDK;
 using UnityEngine.PixyzPlugin4Unity.Components;
 using UnityEngine.SceneManagement;
+using UnityEngine.WSA;
 using static PrefabImporter.KssPrefabImport;
 
 public class PrefabImporter
