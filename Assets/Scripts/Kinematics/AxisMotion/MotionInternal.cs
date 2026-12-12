@@ -1417,6 +1417,8 @@ public class MotionInternal : AxisMotionBase
         tickWasMoving = isMoving;
         if (!isMoving)
         {
+            // 動き始めた動作の開始タグ（形 C で予定の時刻を引く）
+            TagInfo startedTag = null;
             // 経過時間クリア
             nowTime = 0;
             // トリガ更新
@@ -1441,61 +1443,26 @@ public class MotionInternal : AxisMotionBase
                     // 動作曲線は 0 から始まる
                     travelLastPos = 0f;
                     BeginResponseLog(now);
+                    startedTag = actionIos[i]._StartInput;
                     break;
                 }
             }
             timeOffset = GlobalScript.isSystemRecorder ? GlobalScript.sysRecMilliseconds : (cycleTag == null ? 0 : GlobalScript.GetTagData(cycleTag));
+            // 形 C（2026-12-14）：内部の時計（ComInner）が開始タグを ON にした時は、曲線の経過時間をその動作の予定の時刻から数え、見つけたこのステップから動かす。
+            // 刻み（20 ms）の分だけ遅れて始まらず、どのステップの位置も 1 ms 刻みの理想の動き（MotionPlan.BuildCycle）をその時刻で読んだ値になる。
+            // 外部の時計（PLC など）・記録の再生の時は、今までどおり見つけた時刻から数える。
+            // 完了タグ → 次の動作の開始タグは刻みの粒で進むので、前の動作の終わり（完了タグが ON になったステップ）より次の予定が前か同じステップにある時は、
+            // 次の動作は開始タグが ON になったステップで見つかり、予定の時刻から数えるので曲線の途中から始まる（動作どうしが重ならない設定なら起きない）
+            if ((startedTag != null) && (cycleTag != null) && !GlobalScript.isSystemRecorder && ComInner.TryGetOnDue(startedTag, out var due)
+                && (GlobalScript.GetTagData(cycleTag) >= due))
+            {
+                timeOffset = due;
+                TickMoving(now, simNow, onComThread);
+            }
         }
         else
         {
-            // 経過測定
-            nowTime = (GlobalScript.isSystemRecorder ? GlobalScript.sysRecMilliseconds : (cycleTag == null ? (simNow - startTs) * 1000 / SimClock.Frequency : GlobalScript.GetTagData(cycleTag))) - timeOffset;
-            // 通信遅れ時間込みで終了IOをON
-            if (nowTime >= actionCurve.actCurve.Count - delayTime)
-            {
-                // 進角指令
-                var campos = camPosInfos.Find(d => d.end == actionCurve.actionIo.end);
-                if (campos != null)
-                {
-                    campos.AdvanceAngle = true;
-                }
-                if ((responseLog != null) && (responseLog.onTs == 0))
-                {
-                    responseLog.onTs = now;
-                }
-            }
-            // 位置取得
-            float pos = 0;
-            var isEnd = actionCurve.getPosition(nowTime, ref pos);
-            // 動作曲線の上で進んだ距離をためる（コンベアの送り。見た目の位置の跳びは入れない）
-            travelAccum += Math.Abs(pos - travelLastPos);
-            travelLastPos = pos;
-            if (isEnd)
-            {
-                // 動作終了
-                if (actionCurve.isContinue)
-                {
-                    // 継続動作ならインターロック
-                    isMoving = ReadTag(actionCurve.actionIo.end, ref actionCurve.actionIo._StartInput, onComThread) != 0;
-                }
-                else
-                {
-                    isMoving = false;
-                }
-            }
-            // バケットは innerPosition を使わない（経路上の進みで動かす。拡張機構モード変更時は使う）
-            if (exModeChange || !isBacketLogic)
-            {
-                if (isEnd)
-                {
-                    innerPosition = isRotate ? actionCurve.targetPos.ToUnity() * Thousand : actionCurve.targetPos.ToUnity();
-                }
-                else
-                {
-                    innerPosition = isRotate ? actionCurve.startPos.ToUnity() * Thousand + pos * moveDir : actionCurve.startPos.ToUnity() + pos * moveDir / Thousand;
-                }
-            }
-            tickPos = pos;
+            TickMoving(now, simNow, onComThread);
         }
 
         // 出力処理
@@ -1517,6 +1484,61 @@ public class MotionInternal : AxisMotionBase
             }
         }
         CheckResponseLog(now);
+    }
+
+    /// <summary>
+    /// 判定の、動いている時の分（経過時間・完了 IO・位置）。Tick から呼ぶ（logicLock の中）
+    /// </summary>
+    private void TickMoving(long now, long simNow, bool onComThread)
+    {
+        // 経過測定
+        nowTime = (GlobalScript.isSystemRecorder ? GlobalScript.sysRecMilliseconds : (cycleTag == null ? (simNow - startTs) * 1000 / SimClock.Frequency : GlobalScript.GetTagData(cycleTag))) - timeOffset;
+        // 通信遅れ時間込みで終了IOをON
+        if (nowTime >= actionCurve.actCurve.Count - delayTime)
+        {
+            // 進角指令
+            var campos = camPosInfos.Find(d => d.end == actionCurve.actionIo.end);
+            if (campos != null)
+            {
+                campos.AdvanceAngle = true;
+            }
+            if ((responseLog != null) && (responseLog.onTs == 0))
+            {
+                responseLog.onTs = now;
+            }
+        }
+        // 位置取得
+        float pos = 0;
+        var isEnd = actionCurve.getPosition(nowTime, ref pos);
+        // 動作曲線の上で進んだ距離をためる（コンベアの送り。見た目の位置の跳びは入れない）
+        travelAccum += Math.Abs(pos - travelLastPos);
+        travelLastPos = pos;
+        if (isEnd)
+        {
+            // 動作終了
+            if (actionCurve.isContinue)
+            {
+                // 継続動作ならインターロック
+                isMoving = ReadTag(actionCurve.actionIo.end, ref actionCurve.actionIo._StartInput, onComThread) != 0;
+            }
+            else
+            {
+                isMoving = false;
+            }
+        }
+        // バケットは innerPosition を使わない（経路上の進みで動かす。拡張機構モード変更時は使う）
+        if (exModeChange || !isBacketLogic)
+        {
+            if (isEnd)
+            {
+                innerPosition = isRotate ? actionCurve.targetPos.ToUnity() * Thousand : actionCurve.targetPos.ToUnity();
+            }
+            else
+            {
+                innerPosition = isRotate ? actionCurve.startPos.ToUnity() * Thousand + pos * moveDir : actionCurve.startPos.ToUnity() + pos * moveDir / Thousand;
+            }
+        }
+        tickPos = pos;
     }
 
     /// <summary>

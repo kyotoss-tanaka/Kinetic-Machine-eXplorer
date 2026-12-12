@@ -13,6 +13,12 @@ using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
 using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
 using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
 
+/// <summary>
+/// 内部の時計。FixedUpdate はどのユニット（MotionInternal など順位 0 の物）よりも先に回す（2026-12-14）。
+/// ユニットは曲線の経過時間をこの時刻（サイクルタグ）から読むので、ユニットが先に回ると前のステップの時刻を読んで 20 ms 遅れる。
+/// 7603 の記録では、もともと全部のユニットがこの後に回っていた（この順にしても動きは変わらない）。EmuTimeLink（−32000）はこれより先
+/// </summary>
+[DefaultExecutionOrder(-100)]
 public class ComInner : ComBaseScript, ITagCom
 {
 
@@ -193,6 +199,24 @@ public class ComInner : ComBaseScript, ITagCom
     /// ON にするタグ。毎回 new せず Clear して使い回す
     /// </summary>
     private readonly List<TagInfo> onTags = new();
+
+    /// <summary>
+    /// 開始タグを ON にした時の、その動作の予定の時刻（ms。形 C。2026-12-14 田中さんが決めた）。
+    /// 内部の動作（MotionInternal）は、開始タグを見つけた時にここから予定の時刻を引き、曲線の経過時間を「今の時刻 − 予定の時刻」で数える。
+    /// こうすると刻みが 20 ms でも、どのステップの位置も 1 ms 刻みの理想の動き（MotionPlan.BuildCycle。干渉の見張り・モータ負荷と同じ）をその時刻で読んだ値になる。
+    /// 開始タグを OFF にした時に消す（ほかの物（スイッチなど）が後で同じタグを ON にしても、古い予定を使わないように）。
+    /// 外部の時計（PLC など）の時は入らないので、今までどおり見つけた時刻から数える
+    /// </summary>
+    private static readonly Dictionary<TagInfo, long> onDue = new();
+
+    /// <summary>開始タグ tag を ON にした時の予定の時刻（内部の時計が ON にした物だけ）</summary>
+    public static bool TryGetOnDue(TagInfo tag, out long due)
+    {
+        lock (onDue)
+        {
+            return onDue.TryGetValue(tag, out due);
+        }
+    }
 
     /// <summary>
     /// OFF にするタグ。毎回 new せず Clear して使い回す
@@ -469,7 +493,8 @@ public class ComInner : ComBaseScript, ITagCom
                 // 今のタイミングを始める予定の時刻（初め・時刻が戻った時は、今の時刻から決め直す）
                 if ((act.due < 0) || (elapsedMilliseconds < prevRenewTime))
                 {
-                    act.due = NextOccurrence(elapsedMilliseconds, act.timings[act.no].trg, act.cycle);
+                    // 初めの予定は時刻 0 から決める（読み込みの後の最初の更新（約 20 ms）より前の予定（trg 0 など）も 1 サイクル目に入れる。形 C）
+                    act.due = NextOccurrence((prevRenewTime < 0) ? 0 : elapsedMilliseconds, act.timings[act.no].trg, act.cycle);
                     act.lateLogged = false;
                 }
                 if (mechTags[input].Value == 1)
@@ -506,6 +531,10 @@ public class ComInner : ComBaseScript, ITagCom
                             act.due = elapsedMilliseconds - (elapsedMilliseconds - act.due) % act.cycle;
                         }
                         onTags.Add(mechTags[input]);
+                        lock (onDue)
+                        {
+                            onDue[mechTags[input]] = act.due;
+                        }
                     }
                 }
                 act.prvCycle = act.nowCycle;
@@ -520,6 +549,10 @@ public class ComInner : ComBaseScript, ITagCom
             foreach (var tag in offTags)
             {
                 tag.Value = 0;
+                lock (onDue)
+                {
+                    onDue.Remove(tag);
+                }
             }
             using (markerInspector.Auto())
             {
