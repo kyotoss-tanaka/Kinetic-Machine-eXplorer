@@ -5,6 +5,7 @@ using System.Linq;
 using Kmx.Core.Math3D;
 using Kmx.Core.Mechanisms;
 using Kmx.CoreTests.Frames;
+using Kmx.Shared;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -13,7 +14,7 @@ namespace Kmx.CoreTests.Mechanisms
     /// <summary>
     /// ピストンクランク・揺動の部品を置く所（Core の PistonCrankSolver・SwingSolver の Setup・Renew。refine-URP 56a4d85）を、
     /// Unity の答えの "pose"（置いた後の各スロットの様子）と比べる。pose の input のスロット・作業エリア・指令のモデルの姿勢で TestFrame を組み、
-    /// Unity の Initialize と同じ順（drive.Capture → TryDir → TryGetPoint → ChooseAxis → Geom → Setup）で置いてから、
+    /// Godot と同じ FrameStrokeRig（Unity の Initialize と同じ順：drive.Capture → TryGetPoint → TryDir → ChooseAxis → Geom → Setup）で置いてから、
     /// ExMechTestRecord.StrokePose と同じく指令のモデルをロッドの向きへストローク分動かして Renew し、スロットの root・モデルのワールドの位置・姿勢を比べる。
     /// 可動範囲（lo・hi）と回る軸の候補の座標（frames）は、答えの input の値を使う（pose の input に rangeLocal・回転中心の部品の姿勢が無いため）
     /// </summary>
@@ -116,69 +117,59 @@ namespace Kmx.CoreTests.Mechanisms
             if (x > LengthTol) d.Add($"{what}が {x * 1000:0.######}mm 違う（答え {e}・こちら {a}）");
         }
 
-        public static List<string> ComparePiston(string file, out (double pos, double rot) max)
+        /// <summary>Rig（Godot と同じ FrameStrokeRig）で置いて、基準点・ロッドの向きも答えと比べる</summary>
+        static List<string> CompareRig(ExMechRecord pose, Scene sc, StrokeDrive drive, FrameStrokeRig.Parts p, bool piston,
+            (Vec3 a, Vec3 b, Vec3 c, Vec3 dir0) want, string[] names, out (double pos, double rot) max)
         {
             var d = new List<string>();
             max = (0, 0);
-            var rec = PistonRecord.Load(file);
-            var pose = ExMechRecord.LoadPose(file, "piston");
-            if (pose == null) return d;
-            var sc = Build(pose);
-            var drive = new StrokeDrive { command = sc.Command, driveAxisLocal = ExMechRecord.Vec(pose.InputFields, "ExMechPistonCrankInfo.driveAxisLocal") };
-            drive.Capture();
-            var rod = sc.Slot("axis0", rec.J0);
-            var crank = sc.Slot("axis1", rec.C);
-            var pin = sc.Slot("axis2", rec.K0);
-            var solver = new PistonCrankSolver(new PistonCrankSolver.Parts { frame = sc.WorkSpace, rod = rod, crank = crank, pin = pin, drive = drive });
-            if (!rod.TryGetPoint(out var j0) || !crank.TryGetPoint(out var c) || !pin.TryGetPoint(out var k0)) { d.Add("基準点が取れない"); return d; }
-            Near(d, "J0 ", rec.J0, j0);
-            Near(d, "C ", rec.C, c);
-            Near(d, "K0 ", rec.K0, k0);
-            if (!drive.TryDir(out var dir0)) { d.Add("ロッドの向きが取れない"); return d; }
-            Near(d, "ロッドの向き", rec.Dir0, dir0);
-            var choice = PistonCrankSolver.ChooseAxis(j0, c, k0, dir0, pose.Lo, pose.Hi, rec.Frames);
-            if (choice.fail != null) { d.Add("解けない：" + choice.fail); return d; }
-            var geom = new PistonCrankSolver.Geom(j0, c, k0, choice.axis, dir0);
-            solver.Setup(geom);
-            max = CompareSamples(pose, sc, drive, geom.dir0, () =>
+            var rig = piston ? FrameStrokeRig.Piston(p) : FrameStrokeRig.Swing(p);
+            if (p.a.TryGetPoint(out var a)) Near(d, names[0], want.a, a);
+            if (p.b.TryGetPoint(out var b)) Near(d, names[1], want.b, b);
+            if (p.c.TryGetPoint(out var c)) Near(d, names[2], want.c, c);
+            if (!rig.Ready) { d.Add("置けない：" + rig.Status); return d; }
+            Near(d, "ロッドの向き", want.dir0, rig.Dir0);
+            max = CompareSamples(pose, sc, drive, rig.Dir0, () =>
             {
-                bool moved = solver.Renew(out var s, out var th, out var ok);
+                bool moved = rig.Renew(out var s, out var th, out var ok);
                 return (moved, s, th, ok);
             }, d);
             return d;
         }
 
+        public static List<string> ComparePiston(string file, out (double pos, double rot) max)
+        {
+            max = (0, 0);
+            var rec = PistonRecord.Load(file);
+            var pose = ExMechRecord.LoadPose(file, "piston");
+            if (pose == null) return new List<string>();
+            var sc = Build(pose);
+            var drive = new StrokeDrive { command = sc.Command, driveAxisLocal = ExMechRecord.Vec(pose.InputFields, "ExMechPistonCrankInfo.driveAxisLocal") };
+            var p = new FrameStrokeRig.Parts
+            {
+                frame = sc.WorkSpace, drive = drive,
+                a = sc.Slot("axis0", rec.J0), b = sc.Slot("axis1", rec.C), c = sc.Slot("axis2", rec.K0),
+                range = (pose.Lo, pose.Hi), frames = rec.Frames,
+            };
+            return CompareRig(pose, sc, drive, p, true, (rec.J0, rec.C, rec.K0, rec.Dir0), new[] { "J0 ", "C ", "K0 " }, out max);
+        }
+
         public static List<string> CompareSwing(string file, out (double pos, double rot) max)
         {
-            var d = new List<string>();
             max = (0, 0);
             var rec = SwingRecord.Load(file);
             var pose = ExMechRecord.LoadPose(file, "swing");
-            if (pose == null) return d;
+            if (pose == null) return new List<string>();
             var sc = Build(pose);
+            if (!sc.Slots.TryGetValue("main", out var main)) return new List<string> { "主軸のモデル（ロッド）が無い" };
             var drive = new StrokeDrive { command = sc.Command, driveAxisLocal = ExMechRecord.Vec(pose.InputFields, "ExMechSwingInfo.driveAxisLocal") };
-            drive.Capture();
-            var body = sc.Slot("axis0", rec.A);
-            var arm = sc.Slot("axis1", rec.C);
-            var link = sc.Slot("axis2", rec.J0);
-            if (!sc.Slots.TryGetValue("main", out var main)) { d.Add("主軸のモデル（ロッド）が無い"); return d; }
-            var solver = new SwingSolver(new SwingSolver.Parts { frame = sc.WorkSpace, body = body, arm = arm, link = link, rod = main.model, drive = drive });
-            if (!body.TryGetPoint(out var a) || !arm.TryGetPoint(out var c) || !link.TryGetPoint(out var j0)) { d.Add("基準点が取れない"); return d; }
-            Near(d, "A ", rec.A, a);
-            Near(d, "C ", rec.C, c);
-            Near(d, "J0 ", rec.J0, j0);
-            if (!drive.TryDir(out var dir0)) { d.Add("ロッドの向きが取れない"); return d; }
-            Near(d, "ロッドの向き", rec.Dir0, dir0);
-            var choice = SwingSolver.ChooseAxis(a, c, j0, dir0, pose.Lo, pose.Hi, rec.Frames);
-            if (choice.fail != null) { d.Add("解けない：" + choice.fail); return d; }
-            var geom = new SwingSolver.Geom(a, c, j0, choice.axis, dir0);
-            solver.Setup(geom, j0);
-            max = CompareSamples(pose, sc, drive, geom.dir0, () =>
+            var p = new FrameStrokeRig.Parts
             {
-                bool moved = solver.Renew(out var s, out var th, out var ok);
-                return (moved, s, th, ok);
-            }, d);
-            return d;
+                frame = sc.WorkSpace, drive = drive,
+                a = sc.Slot("axis0", rec.A), b = sc.Slot("axis1", rec.C), c = sc.Slot("axis2", rec.J0), rod = main.model,
+                range = (pose.Lo, pose.Hi), frames = rec.Frames,
+            };
+            return CompareRig(pose, sc, drive, p, false, (rec.A, rec.C, rec.J0, rec.Dir0), new[] { "A ", "C ", "J0 " }, out max);
         }
 
         void Run(string prefix, string sub, Func<string, (List<string> d, (double pos, double rot) max)> compare)

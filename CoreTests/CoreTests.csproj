@@ -20,6 +20,7 @@
     <Compile Include="..\Godot\Shared\LooseRecord.cs" Link="Shared\LooseRecord.cs" />
     <Compile Include="..\Godot\Shared\MainAxisManual.cs" Link="Shared\MainAxisManual.cs" />
     <Compile Include="..\Godot\Shared\FrameParallelLinkRig.cs" Link="Shared\FrameParallelLinkRig.cs" />
+    <Compile Include="..\Godot\Shared\FrameStrokeRig.cs" Link="Shared\FrameStrokeRig.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.2" />
