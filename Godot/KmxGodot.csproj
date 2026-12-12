@@ -6,4 +6,9 @@
     <Nullable>disable</Nullable>
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
+  <!-- Unity 版と共通の計算（refine-URP で作る Core。左手系）。リポジトリ直下の Core/ を取り込む。
+       Core がまだ無い間は何も当たらないので、そのままビルドが通る -->
+  <ItemGroup>
+    <Compile Include="..\Core\**\*.cs" Exclude="..\Core\**\bin\**;..\Core\**\obj\**" Link="Core\%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
 </Project>
