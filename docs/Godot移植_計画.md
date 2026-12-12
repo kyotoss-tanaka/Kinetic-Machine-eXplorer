@@ -1,0 +1,42 @@
+# KMX の Godot への移植（計画と決まり）
+
+2026-12-12 作成。ブランチ `godot-port`。作業フォルダは `c:\Users\momos\source\repos\Kinetic-Machine-eXplorer-godot`（git worktree。Unity 版の作業フォルダとは別）。
+
+## 1. なぜ移すか
+
+- Unity は 1 ライセンス年 100 万円 × 開発者 3 人＝年 300 万円。規約上 Pro に下げられない（12/12 田中さん）。
+- Godot 4（.NET 版・C#・MIT ライセンス・無料）へ、試験をしながら少しずつ移す。最終的にはこのリポジトリが Godot 版の Kinetic-Machine-eXplorer になる。
+- まず評価（読み込み・描画・計算の速さを Unity 版と比べる）。結果を見て、本当に移すかを田中さんが決める。
+
+## 2. 形
+
+```
+Kinetic-Machine-eXplorer/
+├─ Assets/ Packages/ ProjectSettings/   … Unity 版（移し終わるまで動かし続ける）
+├─ Core/          … エンジンに依らない C#（Unity 版と Godot 版の両方が同じソースを使う）
+│   └─ Tests/     … Core の試験（dotnet test）
+├─ Godot/         … Godot 版のプロジェクト（project.godot・C#）
+└─ docs/
+```
+
+- Unity は `Assets` の外を読まないので、`Godot/`・`Core/` を置いても Unity 版に影響しない。
+- `Core/` は Unity からはローカルのパッケージ（`Packages/manifest.json` に `file:../Core`、package.json と asmdef）として読む。Godot からは csproj で `../Core/**/*.cs` を含める。
+- 機構の解き方などは同じコードを使い、「Unity 版と同じ結果か」を同じ試験で確かめながら移す。
+
+## 3. 進め方
+
+1. **評価**（まだ Core は作らない）
+   - 7603 の機械を Godot で読み込んで表示する。読み込み時間・メモリ・fps（全部表示してカメラを回す）を測る。
+   - 公平に比べるため、3D は Unity のプレハブと同じ細かさにする（KMXTool の GLB は面を減らしてあるので、それで測ると Godot が有利に出る）。Unity から細かいままの GLB を書き出すか、Pixyz なし変換（`docs/SolidWorksからプレハブ変換_Pixyzなし_引継ぎ.md`）の途中のファイルを使う。
+   - 同じ PC で Unity 版の数字も測って並べる。
+2. **最初の Core**：揺動機構の解き方（`ExMechSwingInfo`）を Core に移し、Unity 版と Godot 版で同じ結果か試験で確かめる。
+3. その後、機構・通信・モータ負荷・タイムチャートの順に移す（順は田中さんと決める）。
+
+## 4. 決まり
+
+- **Unity 版の作業とぶつからないように：** Unity 版は `refine-URP`（元の作業フォルダ。Unity Editor が開いている）。この worktree を Unity で開かない。`Assets` の中のファイルを Core へ動かすのは、計画の担当（KMX の計画のセッション）と順番を決めてから。KMXTool は触らない。
+- **客先のデータはコミットしない：** プレハブ・GLB・プロジェクトの JSON・.sldasm は、リポジトリの外（D:\Work など）から読む。`Godot/.godot/` と取り込んだ 3D は `.gitignore` で外す。D:\Work に書いてよいのは田中さんが許した所だけ（`D:\Work\7603 リニューアルKTB初号機_オプション\CAD\Test`）。
+- **コミット・push：** コミットはこの変更のファイルだけ。push は田中さんの指示があってから。コミットの最後に `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`。
+- **ソフトを入れる時は先に聞く**（Godot .NET 版は田中さんが入れる。.NET SDK 9.0・10.0 はこの PC にある）。
+- **画面の言葉は現場の用語**（可動部・固定部・動作モデル・子モデル・取付先。「動く物」は使わない）。機構の種類は正式な名前だけ（スライダークランク機構・ピストンクランク機構・ゼネバ機構・レバー機構・並行リンク機構・揺動機構）。
+- 返事は日本語。
