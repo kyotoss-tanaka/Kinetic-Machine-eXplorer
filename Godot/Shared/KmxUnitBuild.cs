@@ -73,6 +73,8 @@ namespace Kmx.Shared
         {
             public UnitDef Def;
             public IFrame unitObject, moveObject, attachObject;
+            /// <summary>入れ物の下の MovableObject_機番（KMX の可動部の整理で一番上の入れ物を探す印。整理の後に消す）</summary>
+            public IFrame movableMarker;
             /// <summary>KMX の unitSetting.children の childObject（同じ並び。引けなければ null）</summary>
             public readonly List<IFrame> childObjects = new();
             /// <summary>KMX の childrenObject（動作モデルがある時だけ集める）</summary>
@@ -224,6 +226,73 @@ namespace Kmx.Shared
             yield return new Step(Units.Count, Units.Count, "", true);
         }
 
+        // ───────── 5. 可動部の整理（ParameterLoader の Organize Units） ─────────
+
+        /// <summary>機番ごとの "#機番"（KMX の movableObjs。可動部の整理で一番上の入れ物を移す先）</summary>
+        public readonly Dictionary<string, IFrame> MechRoots = new();
+        /// <summary>"#機番" の下の UndefinedUnits（KMX は入れ物が静的の時ここへ移す。KMX では入れ物は静的にならないので使われない）</summary>
+        public readonly Dictionary<string, IFrame> UndefinedUnits = new();
+        /// <summary>枠を消す（KMX の Destroy。印の MovableObject_機番 を消す時に呼ぶ。null なら親から外さず残す）</summary>
+        public Action<IFrame> DestroyFrame;
+
+        /// <summary>整理の順（KMX と同じく、印の親＝入れ物の名前の順。消したユニットは除く）。呼ぶ側はこの順に「Organize Unit : 名前」を出す</summary>
+        public List<Unit> OrganizeOrder(Comparison<string> compare = null)
+        {
+            compare ??= (a, b) => string.Compare(a, b, StringComparison.CurrentCulture);
+            var list = Units.Where(u => !u.destroyed && u.movableMarker != null && u.unitObject != null).ToList();
+            list.Sort((a, b) => compare(a.unitObject.name, b.unitObject.name));
+            return list;
+        }
+
+        /// <summary>
+        /// 一番上の入れ物か（KMX：入れ物の祖先のどれか（一番上の物と自分は除く）が、印 MovableObject_ をすぐ下の子に持てば一番上ではない）
+        /// </summary>
+        public bool IsTopMost(Unit u)
+        {
+            var markers = new HashSet<IFrame>(Units.Where(x => !x.destroyed && x.movableMarker != null).Select(x => x.movableMarker));
+            for (var p = u.unitObject.parent; p != null; p = p.parent)
+            {
+                if (p.parent == null) continue;   // 一番上（KMX の p.parent == null）は見ない
+                if (p.children.Any(markers.Contains)) return false;
+            }
+            return true;
+        }
+
+        /// <summary>移した入れ物と、移す前と後のワールドの位置・向きの差の最大（確かめ用）</summary>
+        public sealed class OrganizeResult
+        {
+            public readonly List<Unit> Moved = new();
+            public double MaxPosDiff, MaxRotDiffDeg;
+        }
+
+        /// <summary>
+        /// 可動部の整理（KMX の Organize Units）：一番上の入れ物を "#機番" の下へ移し（ワールドの位置・向きは保つ）、印の MovableObject_ を全部消す。
+        /// KMX は入れ物の isStatic を見て UndefinedUnits へ移すが、入れ物は new GameObject で静的にならないので、いつも "#機番"。
+        /// 写していない所：Rigidbody の整理（衝突検知）、DeviceObjects を消す所（Godot には無い）
+        /// </summary>
+        public OrganizeResult Organize(IEnumerable<Unit> order = null)
+        {
+            var res = new OrganizeResult();
+            var list = (order ?? OrganizeOrder()).ToList();
+            var tops = list.Where(IsTopMost).ToList();
+            foreach (var u in tops)
+            {
+                var root = MechRoots.TryGetValue(u.Def.mechId, out var r) ? r : null;
+                if (root == null) { Notes.Add($"{u.Def.name}: 機番 {u.Def.mechId} の入れ先が無い（KMX ではここで止まる）"); continue; }
+                var (p0, q0) = (u.unitObject.position, u.unitObject.rotation);
+                u.unitObject.parent = root;
+                res.MaxPosDiff = Math.Max(res.MaxPosDiff, (u.unitObject.position - p0).magnitude);
+                res.MaxRotDiffDeg = Math.Max(res.MaxRotDiffDeg, Quat.Angle(q0, u.unitObject.rotation));
+                res.Moved.Add(u);
+            }
+            foreach (var u in Units.Where(x => x.movableMarker != null))
+            {
+                DestroyFrame?.Invoke(u.movableMarker);
+                u.movableMarker = null;
+            }
+            return res;
+        }
+
         readonly List<Unit> pendingStarts = new();
 
         /// <summary>まだ Start していない拡張機構のユニット（付けた順）を取り出す</summary>
@@ -249,7 +318,16 @@ namespace Kmx.Shared
             {
                 u.unitObject = create(u.Def.name);
                 var movable = create("MovableObject_" + u.Def.mechId);
+                u.movableMarker = movable;
                 movable.parent = u.unitObject;
+                // 機番と紐づけ（"#機番" と、その下の UndefinedUnits。可動部の整理で一番上の入れ物を移す先）
+                if (!MechRoots.ContainsKey(u.Def.mechId))
+                {
+                    MechRoots[u.Def.mechId] = create("#" + u.Def.mechId);
+                    var undefined = create("UndefinedUnits");
+                    undefined.parent = MechRoots[u.Def.mechId];
+                    UndefinedUnits[u.Def.mechId] = undefined;
+                }
                 if (u.Def.isRoboTimeChart)
                 {
                     u.moveObject = create("RoboTimeChart");

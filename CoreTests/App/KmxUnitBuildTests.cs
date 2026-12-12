@@ -182,6 +182,50 @@ namespace Kmx.CoreTests.App
         }
 
         [Fact]
+        public void 可動部の整理は_一番上の入れ物だけを機番の下へ移し_印を消す()
+        {
+            var t = new Tree();
+            t.Add("P/Base", new Vec3(0, 1, 0), Quat.Euler(0, 10, 0));
+            var arm = t.Add("P/Base/Arm", new Vec3(1, 1, 0), Quat.Euler(0, 40, 0));
+            var grip = t.Add("P/Base/Grip", new Vec3(2, 1, 0), Quat.Euler(0, 0, 20));
+            var units = new List<KmxUnitBuild.UnitDef>
+            {
+                new() { mechId = "M", name = "A", path = "P/Base/Arm", parent = "P", children = { new() { name = "B", isUnit = true } } },
+                new() { mechId = "M", name = "B", path = "P/Base/Grip", parent = "P" },
+                // 動作モデルが無く parent も無い：入れ物は一番上のまま（KMX でも移される）
+                new() { mechId = "M", name = "E" },
+            };
+            var b = t.Build(units, new() { Act("A", 1, 1), Act("B", 0, 0) });
+            var (a, bu, e) = (b.Units.Single(u => u.Def.name == "A"), b.Units.Single(u => u.Def.name == "B"), b.Units.Single(u => u.Def.name == "E"));
+            var (armPos, armRot, gripPos) = (arm.position, arm.rotation, grip.position);
+            var markers = b.Units.Select(u => u.movableMarker).ToList();
+            var gone = new List<Kmx.Core.Mechanisms.IFrame>();
+            b.DestroyFrame = f => { f.parent = null; gone.Add(f); };
+
+            Assert.Equal(new[] { "A", "B", "E" }, b.OrganizeOrder().Select(u => u.Def.name));
+            Assert.True(b.IsTopMost(a));
+            Assert.False(b.IsTopMost(bu));   // A の動作モデルの下にある
+            Assert.True(b.IsTopMost(e));
+            var res = b.Organize();
+
+            var root = b.MechRoots["M"];
+            Assert.Equal("#M", root.name);
+            Assert.Contains(root.children, c => c.name == "UndefinedUnits");
+            Assert.Equal(new[] { "A", "E" }, res.Moved.Select(u => u.Def.name));
+            Assert.Same(root, a.unitObject.parent);
+            Assert.Same(root, e.unitObject.parent);
+            Assert.Same(arm, bu.unitObject.parent);
+            // 位置・向きは変わらない
+            Near(armPos, arm.position);
+            Near(armRot, arm.rotation);
+            Near(gripPos, grip.position);
+            Assert.True(res.MaxPosDiff < Tol && res.MaxRotDiffDeg < 1e-3);
+            // 印は全部消す
+            Assert.Equal(markers, gone);
+            Assert.All(b.Units, u => Assert.Null(u.movableMarker));
+        }
+
+        [Fact]
         public void 並行リンクの拡張機構の親子と回転中心()
         {
             var t = new Tree();

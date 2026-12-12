@@ -405,13 +405,22 @@ namespace Kmx.App
         async System.Threading.Tasks.Task OrganizeUnits()
         {
             if (_build == null) return;
-            var names = _build.Units.Where(u => !u.destroyed && u.unitObject != null).Select(u => u.Def.name).ToList();
-            names.Sort((a, b) => a.CompareTo(b));
-            for (int i = 0; i < names.Count; i++)
+            // KMX の可動部の整理（Organize Units）：入れ物の名前の順に「Organize Unit : 名前」を出し、一番上の入れ物を "#機番" の下へ移して、印を消す
+            var order = _build.OrganizeOrder((a, b) => a.CompareTo(b));
+            for (int i = 0; i < order.Count; i++)
             {
-                KmxLoad.SetLabel($"Organize Unit : {names[i]}");
-                if (KmxLoad.SetProgress(3, LoadStages, (float)i / names.Count)) await NextFrame();
+                KmxLoad.SetLabel($"Organize Unit : {order[i].unitObject.name}");
+                if (KmxLoad.SetProgress(3, LoadStages, (float)i / order.Count)) await NextFrame();
             }
+            _build.DestroyFrame = f =>
+            {
+                if (f is not NodeFrame nf || !IsInstanceValid(nf.Node)) return;
+                nf.Node.GetParent()?.RemoveChild(nf.Node);
+                nf.Node.QueueFree();
+            };
+            var res = _build.Organize(order);
+            GD.Print($"[KMX] 可動部の整理：一番上の入れ物 {res.Moved.Count} を #機番 の下へ移した（{string.Join("・", _build.MechRoots.Keys.Select(k => "#" + k))}）・" +
+                     $"移す前と後の差 位置 {res.MaxPosDiff * 1e6:0.###}µm・向き {res.MaxRotDiffDeg:0.######}°");
         }
 
         /// <summary>KMX の ParameterLoader の棒の段の数（devMax）</summary>
