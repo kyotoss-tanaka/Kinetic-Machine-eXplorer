@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "jp.co.kyotoss.kmx.core": "file:../Core",
     "com.meta.xr.mrutilitykit": "78.0.0",
     "com.meta.xr.sdk.audio": "78.0.0",
     "com.meta.xr.sdk.core": "78.0.0",
