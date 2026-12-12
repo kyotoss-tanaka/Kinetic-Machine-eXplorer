@@ -133,6 +133,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
             WarnMissingModelsOnce();
             return;
         }
+        // 試験の数字の入力（書き出す所を選んだ時だけ。診断で動かす前に取る）
+        var recIn = ParallelLinkTestRecord.Capture(this, isDouble);
 
         // 制御対象オブジェクトを作成
         // ※位置はroot（回転中心指定があればピボット）で取る。RenewPosがrootをこの点へ動かすため、
@@ -235,6 +237,79 @@ public class ExMechParallelLinkInfo : ExMechInfo
         }
         report.Finish($"並行リンク機構 {DiagUnitName}",
             $"{(isDouble ? "ダブル、" : "")}回る軸 {diagAxisText}、{diagRangeText}、{(legacyMotion ? "従来の動かし方" : (linkSolverReady ? "四節リンク" : "主軸と同じ角度"))}", true);
+        if (recIn != null)
+        {
+            RecordTest(recIn);
+        }
+    }
+
+    /// <summary>
+    /// 試験の数字を書き出す（ログを出した後）：主軸を可動範囲の等分と ±180° の WideStep 刻みの角度に置き、
+    /// 今の動きと同じ計算（PlaceForDiag。表があれば表に近い組み方なので、置く順に左右されない）で各部を置いた時の root の位置・姿勢を取る。
+    /// Transform と計算の値は、診断と同じく終わったら初めに戻す
+    /// </summary>
+    private void RecordTest(ParallelLinkTestRecord.Input recIn)
+    {
+        var ans = new ParallelLinkTestRecord.Answer
+        {
+            solver = legacyMotion ? "legacy" : (linkSolverReady ? "fourBar" : "sameAngle"),
+            linkN = linkN,
+            linkU = linkU,
+            linkV = linkV,
+            linkR = linkR,
+            rodLenInPlane = rodLenInPlane,
+            initJ2 = initJ2,
+            initDir1 = initDir1,
+            initDir3 = initDir3,
+            dirs = new List<Vector3>(dirs),
+            offsets = new List<Vector3>(offsets),
+            logLine = report.LastLine,
+            logFull = report.LastFull,
+        };
+        (ans.lo, ans.hi, ans.rangeNote) = DiagRange();
+        if (hasTable)
+        {
+            ans.tableStep = TableStep;
+            ans.tableJ.AddRange(tableJ);
+            ans.tablePlate.AddRange(tablePlate);
+        }
+        var angles = new List<float>();
+        for (var i = 0; i <= ParallelLinkTestRecord.RangeSamples; i++)
+        {
+            angles.Add(ans.lo + ((ans.hi - ans.lo) * i / ParallelLinkTestRecord.RangeSamples));
+        }
+        for (var a = -180f; a <= 180f + 1e-3f; a += ParallelLinkTestRecord.WideStep)
+        {
+            angles.Add(a);
+        }
+        if (mainDir != Vector3.zero)
+        {
+            var main = mainAxis.model.transform;
+            var saved = ExMechDiag.Save(this, main, mainAxis.root);
+            try
+            {
+                foreach (var a in angles)
+                {
+                    main.localRotation = initMainRot * Quaternion.AngleAxis(a, mainDir.normalized);
+                    solveOk = true;
+                    PlaceForDiag();
+                    var s = new ParallelLinkTestRecord.Sample { angle = a, ok = solveOk, roots = new List<ParallelLinkTestRecord.Pose>() };
+                    for (var i = 0; i < axisInfos.Count; i++)
+                    {
+                        s.roots.Add(HasModel(i) ? ParallelLinkTestRecord.Pose.Of(axisInfos[i].root) : new ParallelLinkTestRecord.Pose());
+                    }
+                    s.dev1 = Vector3.Distance(pntObj2_0.transform.position, pntObj2_1.transform.position);
+                    s.dev2 = isDouble ? Vector3.Distance(pntObj5_3.transform.position, pntObj5_4.transform.position) : 0f;
+                    ans.samples.Add(s);
+                }
+            }
+            finally
+            {
+                saved.Restore();
+                solveOk = true;
+            }
+        }
+        ParallelLinkTestRecord.Write(DiagUnitName, recIn, ans);
     }
 
     /// <summary>1 行のログに出す、回る軸と可動範囲の試しの結果（診断が入れる）</summary>
