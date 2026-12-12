@@ -39,7 +39,8 @@ Kinetic-Machine-eXplorer/
 - 次は 2. の最初の Core。分担：順番と時期は unity-プランちゃん、Assets から Core へ動かすのは unity-コーダ君、Core の試験と Godot 側で使う所は godot-コーダ君。
 - Core を置くブランチ（12/12 田中さん決定）：Core は refine-URP で作り、godot-port は refine-URP を取り込んで受け取る。Core の中身を直すのは refine-URP だけ（二つのブランチで同じファイルを直して食い違わないように）。Core の試験（CoreTests/）と Godot 側で使う所は godot-port で作る。
 - 12/12 夜、2. の最初の Core が済んだ。refine-URP の 4b17687（下準備）・82df0ff（SwingSolver）を godot-port に取り込み（5547431）、Unity で書き出した 7603 の答え（swing_*.json、CAD\Test の中）と Core の答えが一致した（6ab6e3a）。maxDev が float の誤差で違った（Unity 5.08 µm・.NET 84.7 µm）ので、Core の角度を atan2・倍精度に直し（refine-URP f314d02）、答えを書き出し直した。今は maxDev 0.061 µm で Unity と同じ、残る違いはアーム角の 3e-5° だけ。試験の許す差は角度 1e-4°・maxDev 0.01 µm・長さ 1 µm（7e8bb73）。Godot 版の土台（Godot/App：M3 の見え方・KMX のカメラ・非表示・部品ごとの選択と非表示・床）と座標の変換（Godot/Bridge）もできた。
-- 可動部の引き方は、KMX と同じく KMXTool が書き出す UnitInfo.json の path で引く形に直す（Core の動作とつなぐ時）。
+- 可動部の引き方は、KMX と同じく KMXTool が書き出す UnitInfo.json の path で引く形に直した（32114bd。7603 で可動部 44 が全部引けた）。
+- 機構の Core の順（unity-プランちゃんと決めた）：揺動 → ピストンクランク → スライダークランク → レバー → ゼネバ → 並行リンク。ピストンクランク（refine-URP 822349f、揺動と共通の所は AxisSearch にまとめた）は、7603 の 4 つで Unity の答えと違い 0（0337c88）。
 - 12/12 に移植を始めた。unity-コーダ君：Core の下準備（package.json・asmdef・数学の型・ログ、A のファイル 1 つで確かめる）→ ExMechSwingInfo を Core へ。godot-コーダ君：CoreTests/ の土台と Godot の csproj の準備 → 取り込み → 試験。
 
 ## 4. 決まり
