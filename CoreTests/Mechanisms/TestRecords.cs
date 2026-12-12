@@ -20,6 +20,8 @@ namespace Kmx.CoreTests.Mechanisms
         public const string Mech7603BeforeCore = "7603_before_core";
         /// <summary>7603 の、新しい Core（f35b227）での答え（12/13 の再生。motion_internal・piston・swing・parallel・loose・timeline）</summary>
         public const string Mech7603AfterCore = "7603_after_core";
+        /// <summary>7603 の、KMX を形 C（曲線の経過時間を予定の時刻から数える。refine-URP 628f62f）にした後の答え（12/13 の再生。timeline・motion_internal など）</summary>
+        public const string Mech7603AfterC = "7603_after_c";
 
         /// <summary>客先の名前（ファイル名・部品名）を出してよいか（KMX_TEST_VERBOSE=1 の時だけ）</summary>
         public static bool Verbose => Environment.GetEnvironmentVariable("KMX_TEST_VERBOSE") == "1";
