@@ -5,7 +5,10 @@ using Kmx.Core.Mechanisms;
 using Kmx.CoreTests.Frames;
 using Kmx.Shared;
 using Xunit;
-using static Kmx.Shared.KmxSettings;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<Kmx.Core.Mechanisms.IFrame>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<Kmx.Core.Mechanisms.IFrame>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<Kmx.Core.Mechanisms.IFrame>;
 
 namespace Kmx.CoreTests.App
 {
@@ -112,7 +115,7 @@ namespace Kmx.CoreTests.App
             var ex = new ExMechSetting
             {
                 mechId = "M", name = "L", type = 3,
-                datas =
+                datas = new()
                 {
                     new() { path = "P/Base/Arm1", children = { new() { path = "P/Base/Arm1/C", type = 1 } } },
                     new() { path = "P/Base/Arm2" },
@@ -170,7 +173,7 @@ namespace Kmx.CoreTests.App
             var ex = new ExMechSetting
             {
                 mechId = "M", name = "S", type = 4,
-                datas = { new() { path = "P/Base/Body" }, new() { path = "P/Base/Swing" }, new() { path = "P/Base/Link" } },
+                datas = new() { new() { path = "P/Base/Body" }, new() { path = "P/Base/Swing" }, new() { path = "P/Base/Link" } },
             };
             var b = t.Build(units, new() { Act("S", 0, 0) }, new() { ex });
             var m = b.Units[0].ex;

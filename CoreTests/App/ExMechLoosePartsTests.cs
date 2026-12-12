@@ -5,7 +5,10 @@ using Kmx.Core.Mechanisms;
 using Kmx.CoreTests.Frames;
 using Kmx.Shared;
 using Xunit;
-using static Kmx.Shared.KmxSettings;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<Kmx.Core.Mechanisms.IFrame>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<Kmx.Core.Mechanisms.IFrame>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<Kmx.Core.Mechanisms.IFrame>;
 
 namespace Kmx.CoreTests.App
 {
@@ -69,7 +72,7 @@ namespace Kmx.CoreTests.App
             var es = new ExMechSetting
             {
                 mechId = "M", name = "S", type = 4,
-                datas =
+                datas = new()
                 {
                     new() { path = "P/Base/Arm1", children = { new() { path = "P/Base/Bolt", type = 0 } } },
                     new() { path = "P/Base/Arm2" },
@@ -141,7 +144,7 @@ namespace Kmx.CoreTests.App
             t.Add("P/Base/Arm", Vec3.zero, Quat.Euler(0, 0, 45), new Vec3(0.2f, 0.01f, 0.01f));
             t.Add("P/Base/Off", new Vec3(0.12f, 0.02f, 0), Quat.identity, new Vec3(0.005f, 0.005f, 0.005f));
             t.Add("P/Base/On", new Vec3(0.106f, 0.106f, 0), Quat.identity, new Vec3(0.005f, 0.005f, 0.005f));
-            var es = new ExMechSetting { mechId = "M", name = "S", type = 4, datas = { new() { path = "P/Base/Arm" } } };
+            var es = new ExMechSetting { mechId = "M", name = "S", type = 4, datas = new() { new() { path = "P/Base/Arm" } } };
             var plan = ExMechLooseParts.Make(es, t.Obj, null, new List<IFrame>(), new List<IFrame>(), t.Mesh);
             Assert.Equal(new[] { "On" }, plan.Attach.Select(a => a.part.name));
             Assert.Equal("Arm 27/27 点", plan.Attach[0].detail);
@@ -161,7 +164,7 @@ namespace Kmx.CoreTests.App
             // Head にだけ入る継手と、ほかのユニットの入れ物を含む物（除く）
             t.Add("P/Base/Joint", new Vec3(0, 0.36f, 0), Quat.identity, new Vec3(0.01f, 0.01f, 0.01f));
             var other = t.Add("P/Base/Other", new Vec3(0, 0, 0), Quat.identity, new Vec3(0.01f, 0.01f, 0.01f));
-            var es = new ExMechSetting { mechId = "M", name = "S", type = 4, datas = { new() { path = "P/Base/Arm" } } };
+            var es = new ExMechSetting { mechId = "M", name = "S", type = 4, datas = new() { new() { path = "P/Base/Arm" } } };
             var plan = ExMechLooseParts.Make(es, t.Obj, null, new List<IFrame> { head }, new List<IFrame> { other }, t.Mesh);
             Assert.Equal(new[] { "Joint" }, plan.Attach.Select(a => a.part.name));
             Assert.Same(head, plan.Attach[0].link);

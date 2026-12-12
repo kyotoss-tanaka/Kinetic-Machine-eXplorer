@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using Kmx.Core.Math3D;
 using Kmx.Core.Mechanisms;
-using static Kmx.Shared.KmxSettings;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<Kmx.Core.Mechanisms.IFrame>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<Kmx.Core.Mechanisms.IFrame>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<Kmx.Core.Mechanisms.IFrame>;
 
 namespace Kmx.Shared
 {
@@ -171,8 +174,8 @@ namespace Kmx.Shared
         // ───────── 1. ParameterLoader.CreateUnitObject ─────────
 
         // 拡張機構のスロットのモデル（ExMechSetting の datas・children・main.children の path ごとに引いた物）
-        readonly Dictionary<ExMechChildren, IFrame> exObjects = new();
-        IFrame Obj(ExMechChildren c) => c != null && exObjects.TryGetValue(c, out var f) ? f : null;
+        /// <summary>設定の欄に結んだノード（KMX と同じく gameObject に持つ）</summary>
+        static IFrame Obj(ExMechChildren c) => c?.gameObject;
 
         void CreateUnitObject()
         {
@@ -220,13 +223,13 @@ namespace Kmx.Shared
             {
                 foreach (var data in ex.datas)
                 {
-                    if (!string.IsNullOrEmpty(data.path)) exObjects[data] = Find(data.path);
+                    if (!string.IsNullOrEmpty(data.path)) data.gameObject = Find(data.path);
                     foreach (var child in data.children)
-                        if (!string.IsNullOrEmpty(child.path)) exObjects[child] = Find(child.path);
+                        if (!string.IsNullOrEmpty(child.path)) child.gameObject = Find(child.path);
                 }
                 if (ex.main != null)
                     foreach (var child in ex.main.children)
-                        if (!string.IsNullOrEmpty(child.path)) exObjects[child] = Find(child.path);
+                        if (!string.IsNullOrEmpty(child.path)) child.gameObject = Find(child.path);
             }
             SortUnitSettings(unitNames, Units.ToList(), tmp);
             Units.Clear();
@@ -273,8 +276,8 @@ namespace Kmx.Shared
             }
             for (int i = 0; i < d.children.Count; i++)
                 if (u.childObjects[i] != null && !IsDestroyed(u.childObjects[i])) u.childrenObject.Add(u.childObjects[i]);
-            u.exMech = FindExMech(exMechs, d.mechId, d.name);
-            u.action = FindAction(actions, d.mechId, d.name);
+            u.exMech = SettingsFiles.FindExMech(exMechs, d.mechId, d.name);
+            u.action = SettingsFiles.FindAction(actions, d.mechId, d.name);
             if (extras.hasChuck(d.mechId, d.name)) Notes.Add($"{d.name}: チャックの設定があるが、チャックの子の親子は写していない");
             if (u.action != null)
             {

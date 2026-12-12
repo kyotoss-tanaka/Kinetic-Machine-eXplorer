@@ -9,7 +9,10 @@ using Kmx.CoreTests.Motion;
 using Kmx.Shared;
 using Xunit;
 using Xunit.Abstractions;
-using static Kmx.Shared.KmxSettings;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<Kmx.Core.Mechanisms.IFrame>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<Kmx.Core.Mechanisms.IFrame>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<Kmx.Core.Mechanisms.IFrame>;
 
 namespace Kmx.CoreTests.App
 {

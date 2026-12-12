@@ -10,6 +10,8 @@ using Kmx.Bridge;
 using Kmx.Core.Mechanisms;
 using Kmx.Eval;
 using Kmx.Shared;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<Kmx.Core.Mechanisms.IFrame>;
 
 namespace Kmx.App
 {
@@ -36,8 +38,8 @@ namespace Kmx.App
 
         UnitModels _units;
         HiddenModels _hidden;
-        List<KmxSettings.ExMechSetting> _exMechs;
-        List<KmxSettings.UnitActionSetting> _actions;
+        List<ExMechSetting> _exMechs;
+        List<UnitActionSetting> _actions;
         List<KmxUnitBuild.UnitDef> _unitDefs;
         KmxUnitBuild _build;
         ExMechRuntime _mechs;
@@ -169,8 +171,8 @@ namespace Kmx.App
             // 拡張機構・動作設定（KMX の ParameterLoader と同じく mechId＋name でユニットに結ぶ。機構をつなぐのは次の段）
             try
             {
-                if (_s.ExMech != "") _exMechs = KmxSettings.LoadExMech(_s.ExMech);
-                if (_s.Actions != "") _actions = KmxSettings.LoadActions(_s.Actions);
+                if (_s.ExMech != "") _exMechs = SettingsFiles.LoadExMech(_s.ExMech);
+                if (_s.Actions != "") _actions = SettingsFiles.LoadActions(_s.Actions);
             }
             catch (Exception e) { Fail("拡張機構・動作設定（ExMechInfo.json・ActionInfo.json）を読めませんでした: " + e.Message); }
             // ユニットの入れ物・拡張機構の親子は、動作設定がある時だけ KMX と同じに組む（無いと KMX と違う組み方になるので組まない）
@@ -185,7 +187,7 @@ namespace Kmx.App
                         if (data.path != "") _units.ExtraPaths.Add(data.path);
                         foreach (var c in data.children.Where(c => c.path != "")) _units.ExtraPaths.Add(c.path);
                     }
-                    foreach (var c in ex.main?.children.Where(c => c.path != "") ?? Enumerable.Empty<KmxSettings.ExMechChildren>()) _units.ExtraPaths.Add(c.path);
+                    foreach (var c in ex.main?.children.Where(c => c.path != "") ?? Enumerable.Empty<Kmx.Core.Settings.ExMechChildren<IFrame>>()) _units.ExtraPaths.Add(c.path);
                 }
             }
 

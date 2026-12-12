@@ -3,7 +3,10 @@ using System.Collections.Generic;
 using System.Linq;
 using Kmx.Core.Math3D;
 using Kmx.Core.Mechanisms;
-using static Kmx.Shared.KmxSettings;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<Kmx.Core.Mechanisms.IFrame>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<Kmx.Core.Mechanisms.IFrame>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<Kmx.Core.Mechanisms.IFrame>;
 
 namespace Kmx.Shared
 {

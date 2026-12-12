@@ -14,7 +14,7 @@
     <!-- 座標の変換の 1 か所（Godot に頼らない分だけ） -->
     <Compile Include="..\Godot\Bridge\UnityCoords.cs" Link="Bridge\UnityCoords.cs" />
     <Compile Include="..\Godot\Shared\KmxTransformFind.cs" Link="Shared\KmxTransformFind.cs" />
-    <Compile Include="..\Godot\Shared\KmxSettings.cs" Link="Shared\KmxSettings.cs" />
+    <Compile Include="..\Godot\Shared\SettingsFiles.cs" Link="Shared\SettingsFiles.cs" />
     <Compile Include="..\Godot\Shared\KmxUnitBuild.cs" Link="Shared\KmxUnitBuild.cs" />
     <Compile Include="..\Godot\Shared\ExMechLooseParts.cs" Link="Shared\ExMechLooseParts.cs" />
     <Compile Include="..\Godot\Shared\LooseRecord.cs" Link="Shared\LooseRecord.cs" />

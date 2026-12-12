@@ -5,16 +5,16 @@ using Xunit;
 namespace Kmx.CoreTests.App
 {
     /// <summary>
-    /// ExMechInfo.json・ActionInfo.json の読み込み（KMX の AppParameter の写し）を、手で作った形で確かめる（客先の名前・数字は使わない）
+    /// ExMechInfo.json・ActionInfo.json を Core の設定の型（Kmx.Core.Settings）で読めるかを、手で作った形で確かめる（客先の名前・数字は使わない）
     /// </summary>
-    public class KmxSettingsTests
+    public class SettingsFilesTests
     {
         static byte[] J(string s) => Encoding.UTF8.GetBytes(s);
 
         [Fact]
         public void 拡張機構の設定を読む()
         {
-            var list = KmxSettings.ParseExMech(J(@"[
+            var list = SettingsFiles.ParseExMech(J(@"[
               { ""mechId"": ""M1"", ""name"": ""U1"", ""type"": 3, ""isVertical"": false, ""swingAxis"": 0,
                 ""datas"": [
                   { ""model"": ""a"", ""group"": ""g"", ""path"": ""P/g/a"", ""type"": 0,
@@ -35,14 +35,14 @@ namespace Kmx.CoreTests.App
             Assert.Equal(("P/g/p", 2), (u1.main.children[0].path, u1.main.children[0].type));
             // main の無い古いデータは null（KMX の exMechSetting.main != null の見分け）
             Assert.Null(list[1].main);
-            Assert.Same(list[1], KmxSettings.FindExMech(list, "M1", "U2"));
-            Assert.Null(KmxSettings.FindExMech(list, "M2", "U2"));
+            Assert.Same(list[1], SettingsFiles.FindExMech(list, "M1", "U2"));
+            Assert.Null(SettingsFiles.FindExMech(list, "M2", "U2"));
         }
 
         [Fact]
         public void 動作設定を読む()
         {
-            var list = KmxSettings.ParseActions(J(@"[
+            var list = SettingsFiles.ParseActions(J(@"[
               { ""mechId"": ""M1"", ""name"": ""U1"", ""mode"": 1, ""axis"": 2, ""dir"": -1, ""offset"": 0,
                 ""exModeChange"": true, ""useStroke"": true, ""strokeMin"": -10.5, ""strokeMax"": 90, ""file"": false,
                 ""actions"": [ { ""trg"": 0, ""target"": 45, ""offset"": 5, ""dir"": 1, ""stroke"": 45, ""time"": 0.5 } ] },
@@ -59,7 +59,7 @@ namespace Kmx.CoreTests.App
             var b = list[1];
             Assert.Equal((0, 0, 0, false), (b.mode, b.axis, b.dir, b.useStroke));
             Assert.Empty(b.actions);
-            Assert.Same(b, KmxSettings.FindAction(list, "M1", "U2"));
+            Assert.Same(b, SettingsFiles.FindAction(list, "M1", "U2"));
         }
     }
 }
