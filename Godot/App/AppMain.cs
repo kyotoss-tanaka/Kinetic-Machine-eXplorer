@@ -410,6 +410,8 @@ namespace Kmx.App
                 await NextFrame();
                 // --shot-splash：ユニットを組む段の半ばで 1 回撮る（読み込み画面の途中）
                 if (_s.ShotSplash && !_splashMidShot && !step.Attached && step.Index * 2 >= step.Count) { SaveSplashShot("mid"); _splashMidShot = true; }
+                // Start の順は KMX の DefaultExecutionOrder と同じ：ユニット（0。腕の長さを測る）→ ExMechScript（100。ApplyPivot・機構の Initialize）
+                MeasureArmsAtStart();
                 foreach (var u in _build.TakePendingStarts())
                 {
                     _build.StartExMech(u);
@@ -656,7 +658,7 @@ namespace Kmx.App
             return new UnitTimelineRunner(_build.Units.Where(u => !u.destroyed), _actions ?? new(), masters,
                 m => ip == null ? null : UnitTimelineRunner.IoTimingsOf(ip, m),
                 m => dev == null ? null : UnitTimelineRunner.InternalInputsOf(dev, m),
-                (m, n) => _backets.Contains((m, n)), ArmRadiusMm, fixedDeltaTime, 1f,
+                (m, n) => _backets.Contains((m, n)), ArmAtStart, fixedDeltaTime, 1f,
                 UnitTimeline.StepOrder.ComFirst, due ? UnitTimeline.TimeBase.Due : UnitTimeline.TimeBase.StepTime,
                 null, w => GD.Print("[KMX] 動作: " + w));
         }
@@ -678,6 +680,27 @@ namespace Kmx.App
             catch (Exception e) { Fail("BacketInfo.json を読めませんでした: " + e.Message); }
             return set;
         }
+
+        /// <summary>
+        /// 腕の長さを測った値（可動部 → mm）。KMX は MotionInternal の Start（RenewMoveDir → Derive）で 1 回だけ測って持ち続ける。
+        /// Start は、ユニットを組んだ後の最初のフレームの区切りで走る（取付先への付け替え・可動部の整理・非表示の部品を外す、より前）ので、
+        /// 同じ区切り（読み込みの輪の NextFrame の後）で、組み終えた回転の内部の動作のユニットを測る
+        /// </summary>
+        readonly Dictionary<IFrame, float> _armAtStart = new();
+
+        void MeasureArmsAtStart()
+        {
+            foreach (var u in _build.Units)
+            {
+                var s = u.action;
+                if (!u.hasMotion || u.destroyed || s == null || !s.isInternal || u.moveObject == null) continue;
+                if (!(s.mode == 1 || s.mode == 3) || _armAtStart.ContainsKey(u.moveObject)) continue;
+                _armAtStart[u.moveObject] = ArmRadiusMm(u.moveObject, UnitPose.MoveDirOf(s.axis));
+            }
+        }
+
+        /// <summary>UnitTimelineRunner に渡す腕の長さ（Start の時に測った値。無ければ今の姿で測る）</summary>
+        float ArmAtStart(IFrame move, Vec3 moveDir) => _armAtStart.TryGetValue(move, out var v) ? v : ArmRadiusMm(move, moveDir);
 
         /// <summary>
         /// KMX の MotionInternal.ArmRadiusMm の写し：可動部の下のメッシュの箱の 8 隅から、回る軸（可動部の位置を通る、親から見た動く向き）までの一番遠い距離 [mm]。
@@ -735,13 +758,15 @@ namespace Kmx.App
                 using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(path));
                 if (!doc.RootElement.TryGetProperty("input", out var inp) || !inp.TryGetProperty("armRadiusMm", out var am) || am.ValueKind != System.Text.Json.JsonValueKind.Number) continue;
                 var want = am.GetSingle();
-                var got = ArmRadiusMm(e.Unit.moveObject, UnitPose.MoveDirOf(e.Unit.action.axis));
+                var got = ArmAtStart(e.Unit.moveObject, UnitPose.MoveDirOf(e.Unit.action.axis));
+                var late = ArmRadiusMm(e.Unit.moveObject, UnitPose.MoveDirOf(e.Unit.action.axis));
                 armCmp++;
                 var d = Math.Abs(want - got);
                 armMax = Math.Max(armMax, d);
                 if (d > 0) armOff++;
-                armLines.Add($"腕の長さ：{e.Unit.Def.name} 答え {want:R}mm・こちら {got:R}mm・差 {d:G3}mm" +
-                             (e.Unit.action.acl != 1 && e.Unit.action.acl != 2 ? "（加速度を G で入れている＝腕の長さを使う）" : "（腕の長さは使わない）"));
+                armLines.Add($"腕の長さ：{e.Unit.Def.name} 答え {want:R}mm・こちら（Start の時）{got:R}mm・差 {d:G3}mm・読み込みの後に測ると {late:R}mm" +
+                             (e.Unit.action.acl == 1 || e.Unit.action.acl == 2 ? "（時間・角加速度で入れているので使わない）"
+                              : e.Unit.action.actions.Any(a => a.acl > 0 || a.dcl > 0) ? "（加速度を G で入れている＝腕の長さを使う）" : "（G だが加速度・減速度が 0 なので使わない）"));
             }
 
             // 答えのユニット → 回す物
