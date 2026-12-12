@@ -186,13 +186,17 @@ namespace Kmx.App
                 // 可動部：UnitInfo の path で引いた動作モデル（KMX の transform.Find(path)）。非表示で外す前に、glTF の木の上で引く。
                 // 非表示から外すのは動作モデルだけ（KMX の hiddenObjs.Remove(moveObject)）
                 var keep = _units?.Resolve(state) ?? new HashSet<Node3D>();
-                _hidden?.Apply(state, keep);
+                _hidden?.Mark(state, keep);
                 state.Dispose();
                 doc.Dispose();
             }
 
-            // ユニットの入れ物・拡張機構の親子（KMX の読み込みと同じ順。くっつける前に組む）
+            // ユニットの入れ物・拡張機構の親子（KMX の読み込みと同じ順。くっつける前に組む）。
+            // KMX は非表示を無効にするだけなので、非表示の部品も入れて組み（腕に付ける部品の数え方も同じ）、外すのはその後
             var builtRoots = BuildUnits();
+            _hidden?.RemovePending();
+            builtRoots = builtRoots.Where(n => IsInstanceValid(n) && n.IsInsideTree()).ToList();
+            if (_build != null) _mechs = new ExMechRuntime(_build);
 
             // 可動部：引けた動作モデルのうち、場面に残っている物（親が非表示で外れた物は、KMX でも見えない）
             var childNodes = new List<Node3D>();
@@ -256,8 +260,16 @@ namespace Kmx.App
             if (_unitDefs == null) return roots;
             NodeFrame.World = _modelRoot;
             IFrame Find(string p) => _units.Found.TryGetValue(p, out var n) && IsInstanceValid(n) && n.IsInsideTree() ? NodeFrame.Of(n) : null;
-            _build = new KmxUnitBuild(_unitDefs, _actions, _exMechs, Find, NodeFrame.Create)
+            // 作った枠も、頼んだ名前を元の名前として取っておく（Godot はノードの名前の一部の字を直すので、path・名前は KMX の名前で出す）
+            IFrame Create(string name)
             {
+                var f = NodeFrame.Create(name);
+                _units.OriginalNames[((NodeFrame)f).Node] = name;
+                return f;
+            }
+            _build = new KmxUnitBuild(_unitDefs, _actions, _exMechs, Find, Create)
+            {
+                NameOf = f => f is NodeFrame nf && _units.OriginalNames.TryGetValue(nf.Node, out var on) ? on : f.name,
                 // ExMechLooseParts：メッシュの箱（MeshInstance3D の AABB を Unity の座標に）と、書き出しと同じ見方の path
                 MeshBounds = f => f is NodeFrame { Node: MeshInstance3D { Mesh: { } mesh } } ? UnityBox(mesh.GetAabb()) : null,
                 PathOf = f => f is NodeFrame nf ? _units.PathOf(nf.Node) : ExMechLooseParts.FullPath(f),
@@ -268,7 +280,6 @@ namespace Kmx.App
             foreach (var n in _build.Notes.Distinct()) GD.Print("[KMX] 組み方: " + n);
             foreach (var u in _build.Units.Where(u => u.ex != null))
                 foreach (var d in u.ex.details) GD.Print($"[KMX] 拡張機構 {u.Def.name}: {d}");
-            _mechs = new ExMechRuntime(_build);
             return roots;
         }
 

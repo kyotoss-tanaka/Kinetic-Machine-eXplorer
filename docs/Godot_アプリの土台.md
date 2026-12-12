@@ -374,7 +374,8 @@ Core に入る前は Transform に頼らない計算だけの写し（`ExMechUni
   - **腕に付ける部品（`Godot/Shared/ExMechLooseParts.cs`）**：KMX の ExMechLooseParts の写し（refine-URP 5e9ab01）。KMX と同じく SetExMechSetting の初め（主軸のピボットの前）に計画を作り、終わり（子のユニットを動作端へ移した後）に付け替える。
     - メッシュの箱は呼ぶ側が渡す（`KmxUnitBuild.MeshBounds`）。アプリでは MeshInstance3D の Mesh の AABB を Unity の座標に直した物（鏡写しなので軸に沿ったまま）。渡さない時は付け替えない（ログに出す）。
     - KMX の面の接し方の関数（Surfaces・Contact・ClosestOnTriangle）は Make から呼ばれていないので写していない。
-    - 違うかもしれない所：KMX は非表示の部品も（無効のまま）数えるが、アプリは非表示を場面から外すので数えない。部品の名前は Godot のノードの名前（点の数の文に出る。path は glTF の元の名前で出す）。
+    - 非表示の部品：KMX は非表示を無効にするだけなので、腕に付ける部品の数え方にも入り、付け替えもされる。アプリも合わせて、非表示は GLB を読む時に印を付けるだけにし（`HiddenModels.Mark`）、ユニットの入れ物・拡張機構の親子（付け替えも）を組んだ後で場面から外す（`RemovePending`。今の親子で外側から外すので、付け替えで外の物の下から出た物は残り、外す物の下に入った物は一緒に外れる。KMX の無効と同じ）。外した数は印を付けた時に数えるので、前と同じ数になる。非表示で外れた機構は動かさない。
+    - 名前：文（点の数・付けなかった物）と書き出しの部品・付け先の名前は、glTF の元の名前（KMX の GameObject の名前）で出す（`KmxUnitBuild.NameOf`。Godot はノードの名前の一部の字を直すため）。アプリが作った枠（入れ物・ピボットなど）は頼んだ名前を元の名前として取っておく。path も同じ名前で出す。
     - 答えとの比べ：Unity の書き出し（loose_ユニット名.json。unity-コーダ君）を `--check-loose=フォルダ` で渡すと、写しの結果を同じ形で `loose/` に書き、違いを app_loose_check_<時刻>.txt に書く（`Godot/Shared/LooseRecord.cs`。部品は path で組にし、付け先・ローカル（0.01mm・0.001°）・点の数を比べる）。
     - 試験：`CoreTests/App/ExMechLoosePartsTests.cs`（手で作った木。一番多い腕・2 回目で腕に付いた部品に付く継手・土台・2 つの腕・斜めの腕・子のユニット・読み込みの中での付け替え）、`LooseRecordTests.cs`（読み・書き・比べ）。
   - アプリでは ActionInfo.json がある時だけ、GLB を読んだ後・くっつける前に組む。入れ物を付けたユニットは部品のまま残す。

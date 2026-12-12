@@ -17,6 +17,7 @@ namespace Kmx.App
     /// - parent が空でなければ、場面の経路（名前を "/" でつないだ物）に parent が含まれている物だけ
     /// - ユニットの動作モデルそのものは隠さない（KMX の hiddenObjs.Remove(moveObject)。親が隠れれば一緒に隠れるのも KMX と同じ）
     /// 隠し方は、見えなくするのではなく場面から外す（Unity は無効にしているので、描画にもカリングにも入らない形に合わせる）。
+    /// 外すのは、ユニットの入れ物・拡張機構の親子を組んだ後（Mark で印を付け、RemovePending で外す。KMX は無効の物も入れて組むため）。
     /// ノードの名前は glTF の元の名前（GltfNode.OriginalName）。KMX の GameObject の名前と同じ。
     /// 重なりの組立を隠す行（KMXTool の DuplicateFinder が足す行）も、HiddenUnitInfo.json に入っているのでそのまま当たる。
     /// </summary>
@@ -59,8 +60,12 @@ namespace Kmx.App
             return h;
         }
 
-        /// <summary>GLB 1 本に当てて、当たったノード（とその下）を場面から外す。keep は隠さないノード（ユニットの動作モデル）</summary>
-        public void Apply(GltfState state, HashSet<Node3D> keep)
+        /// <summary>
+        /// GLB 1 本に当てて、当たったノードを外す物として取っておき、外す数を数える（外すのは RemovePending）。keep は隠さないノード（ユニットの動作モデル）。
+        /// KMX は非表示を無効にするだけで、ユニットの入れ物・拡張機構の親子（腕に付ける部品の数え方も）は非表示の部品も含めて組むので、
+        /// 外すのはそれを組んだ後にする
+        /// </summary>
+        public void Mark(GltfState state, HashSet<Node3D> keep)
         {
             var nodes = state.GetNodes();
             var paths = new string[nodes.Count];
@@ -120,6 +125,29 @@ namespace Kmx.App
                         }
                     }
                 }
+            }
+            _pending.AddRange(hit.Select(h => h.node));
+        }
+
+        readonly List<Node3D> _pending = new();
+
+        /// <summary>
+        /// Mark で取っておいたノード（とその下）を場面から外す。組んだ後の今の親子で、外側から外す
+        /// （付け替えで外の物の下から出た物は残り、外す物の下に入った物は一緒に外れる。KMX の無効と同じ）
+        /// </summary>
+        public void RemovePending()
+        {
+            var valid = _pending.Where(GodotObject.IsInstanceValid).ToList();
+            _pending.Clear();
+            var set = new HashSet<Node>(valid);
+            var outer = valid.Where(n =>
+            {
+                for (var x = n.GetParent(); x != null; x = x.GetParent())
+                    if (set.Contains(x)) return false;
+                return true;
+            }).ToList();
+            foreach (var n in outer)
+            {
                 n.GetParent()?.RemoveChild(n);
                 n.Free();
             }

@@ -16,7 +16,8 @@ namespace Kmx.Shared
     /// 違う所：
     /// - メッシュの箱は呼ぶ側が渡す（meshBounds。Godot では MeshInstance3D の Mesh の AABB を Unity の座標に直した物）。
     /// - KMX の Surfaces・Contact・Vertices・ClosestOnTriangle（面の接し方）は Make から呼ばれていないので写していない。
-    /// - KMX は非表示の部品も（無効のまま）数える。Godot のアプリは非表示を場面から外すので、外した部品は数えない。
+    /// - 名前は nameOf で出す（アプリでは glTF の元の名前＝KMX の名前）。
+    /// 非表示の部品も KMX と同じく数え・付け替える（アプリは非表示を、組んだ後で場面から外す）。
     /// </summary>
     public static class ExMechLooseParts
     {
@@ -86,6 +87,8 @@ namespace Kmx.Shared
         public sealed class Item
         {
             public IFrame part, link;
+            /// <summary>部品・付け先の名前（nameOf で出した物。アプリでは glTF の元の名前＝KMX の名前）</summary>
+            public string partName = "", linkName = "";
             /// <summary>付け先の腕："main"（主軸の moveObject）・"datas[i]"（ExMechInfo の datas の i 番目）・"childUnit"</summary>
             public string slot = "";
             /// <summary>付け替える前の path（pathOf で出した物）</summary>
@@ -108,14 +111,15 @@ namespace Kmx.Shared
         /// mainModel：主軸で動く腕のモデル（回転中心のピボットで包む前の物）。
         /// datas：ExMechInfo の datas（並びのまま）と、その path で引いたモデル（obj）。
         /// childrenObject：KMX の unitSetting.childrenObject。allUnitFrames：KMX の GlobalScript.unitSettings の unitObject と moveObject。
-        /// meshBounds：その枠にメッシュがあれば、その座標の箱（無ければ null）
+        /// meshBounds：その枠にメッシュがあれば、その座標の箱（無ければ null）。nameOf：文に出す名前（既定は IFrame.name）
         /// </summary>
         public static Plan Make(ExMechSetting es, Func<ExMechChildren, IFrame> obj, IFrame mainModel, IEnumerable<IFrame> childrenObject,
-            IEnumerable<IFrame> allUnitFrames, Func<IFrame, Box?> meshBounds, Func<IFrame, string> pathOf = null)
+            IEnumerable<IFrame> allUnitFrames, Func<IFrame, Box?> meshBounds, Func<IFrame, string> pathOf = null, Func<IFrame, string> nameOf = null)
         {
             var plan = new Plan();
             if (es?.datas == null) return plan;
             pathOf ??= FullPath;
+            nameOf ??= f => f.name;
             var links = new List<(IFrame root, List<Obb> obbs, float volume)>();
             var specs = new List<(IFrame root, List<IFrame> parts, string slot)>();
             if (mainModel != null) specs.Add((mainModel, new List<IFrame> { mainModel }, "main"));
@@ -172,7 +176,7 @@ namespace Kmx.Shared
                 // 土台（一番大きい腕より大きい物）
                 var bases = loose.Where(c => WorldVolume(new[] { c }, meshBounds) > maxLinkVolume).ToList();
                 var baseObbs = bases.SelectMany(b => MeshObbs(b, meshBounds)).ToList();
-                foreach (var b in bases) plan.Undecided.Add($"{b.name}（どの腕より大きい）");
+                foreach (var b in bases) plan.Undecided.Add($"{nameOf(b)}（どの腕より大きい）");
                 var parts = loose.Where(c => !bases.Contains(c)).ToList();
                 var pts = parts.ToDictionary(c => c, c => SamplePoints(c, meshBounds));
                 var own = parts.ToDictionary(c => c, c => MeshObbs(c, meshBounds));
@@ -199,10 +203,10 @@ namespace Kmx.Shared
                         var best = scored[0];
                         var second = scored.Count > 1 ? scored[1].n : 0;
                         var onBase = CountInside(p, baseObbs);
-                        var detail = string.Join("・", scored.Where(s => s.n > 0).Take(3).Select(s => $"{s.root.name} {s.n}")) + $"/{p.Count} 点";
+                        var detail = string.Join("・", scored.Where(s => s.n > 0).Take(3).Select(s => $"{nameOf(s.root)} {s.n}")) + $"/{p.Count} 点";
                         if (best.n < Math.Max(2, (int)Math.Ceiling(p.Count * MinShare)))
                         {
-                            if (best.n > 0) notes[c] = $"{c.name}（腕に少し触れているだけ：{detail}）";
+                            if (best.n > 0) notes[c] = $"{nameOf(c)}（腕に少し触れているだけ：{detail}）";
                             continue;
                         }
                         if (scored.Count > 1 && best.n < second * Dominance)
@@ -223,12 +227,12 @@ namespace Kmx.Shared
                         }
                         if (best.n < second * Dominance)
                         {
-                            notes[c] = $"{c.name}（2 つの腕に付いている：{detail}）";
+                            notes[c] = $"{nameOf(c)}（2 つの腕に付いている：{detail}）";
                             continue;
                         }
                         if (onBase >= best.n)
                         {
-                            notes[c] = $"{c.name}（土台の中の方が多い 土台 {onBase}・{detail}）";
+                            notes[c] = $"{nameOf(c)}（土台の中の方が多い 土台 {onBase}・{detail}）";
                             continue;
                         }
                         decided[c] = best.root;
@@ -241,7 +245,7 @@ namespace Kmx.Shared
                     if (decided.TryGetValue(c, out var link))
                         plan.Attach.Add(new Item
                         {
-                            part = c, link = link, slot = slotOf.TryGetValue(link, out var s) ? s : "",
+                            part = c, link = link, partName = nameOf(c), linkName = nameOf(link), slot = slotOf.TryGetValue(link, out var s) ? s : "",
                             path = pathOf(c), linkPath = pathOf(link), detail = notes[c],
                         });
                     else if (notes.TryGetValue(c, out var why))
@@ -264,7 +268,7 @@ namespace Kmx.Shared
             }
             var msg = $"組立の直下で腕に入っていない部品 {plan.Attach.Count} 個を、付いている腕に付けました";
             if (plan.Attach.Count > 0)
-                msg += "：" + string.Join("、", plan.Attach.Select(a => $"{a.part.name}→{a.link.name}（{a.detail}）"));
+                msg += "：" + string.Join("、", plan.Attach.Select(a => $"{a.partName}→{a.linkName}（{a.detail}）"));
             if (plan.Undecided.Count > 0)
                 msg += $"。付けなかった {plan.Undecided.Count} 個：" + string.Join("、", plan.Undecided);
             return msg;

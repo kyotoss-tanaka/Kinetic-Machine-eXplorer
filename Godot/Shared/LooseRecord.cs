@@ -61,7 +61,7 @@ namespace Kmx.Shared
             foreach (var a in plan.Attach)
                 r.attach.Add(new Attach
                 {
-                    part = a.part?.name ?? "", path = a.path, link = a.link?.name ?? "", linkPath = a.linkPath, slot = a.slot,
+                    part = a.partName, path = a.path, link = a.linkName, linkPath = a.linkPath, slot = a.slot,
                     detail = a.detail, localPos = a.localPos, localRot = a.localRot,
                 });
             r.undecided.AddRange(plan.Undecided);

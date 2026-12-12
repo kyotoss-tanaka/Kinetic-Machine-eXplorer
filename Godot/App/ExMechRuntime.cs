@@ -30,6 +30,13 @@ namespace Kmx.App
             {
                 var m = new Mech { Unit = u };
                 Mechs.Add(m);
+                // 非表示で外れた機構（入れ物か腕の入れ物が場面に無い）は動かさない（KMX でも無効の物は FixedUpdate が回らない）
+                if (!InScene(u.unitObject) || !InScene(u.ex.exObj))
+                {
+                    m.Status = "非表示で場面から外れたので動かさない";
+                    GD.Print($"[KMX] 機構 {u.Def.name}: {m.Status}");
+                    continue;
+                }
                 switch (u.ex.type)
                 {
                     case 3: InitParallel(m); break;
@@ -40,6 +47,8 @@ namespace Kmx.App
                 GD.Print($"[KMX] 機構 {u.Def.name}: {m.Status}");
             }
         }
+
+        static bool InScene(IFrame f) => f is NodeFrame nf && GodotObject.IsInstanceValid(nf.Node) && nf.Node.IsInsideTree();
 
         void InitParallel(Mech m)
         {

@@ -120,6 +120,8 @@ namespace Kmx.Shared
         public Func<IFrame, ExMechLooseParts.Box?> MeshBounds;
         /// <summary>付け替えの書き出しに使う path（KMX の PrefabObjects からの path。null なら一番上からの path）</summary>
         public Func<IFrame, string> PathOf;
+        /// <summary>付け替えの文に出す名前（KMX の GameObject の名前。null なら IFrame.name）</summary>
+        public Func<IFrame, string> NameOf;
         /// <summary>写していない所を使っていた時などの知らせ</summary>
         public readonly List<string> Notes = new();
 
@@ -356,7 +358,7 @@ namespace Kmx.Shared
             // 腕に付いているのに CAD では組立の直下にある部品を、どの腕に付けるか先に決めておく（付け替えはこの関数の終わり）
             if (MeshBounds != null)
                 ex.loosePlan = ExMechLooseParts.Make(es, Obj, u.moveObject, u.childrenObject,
-                    Units.SelectMany(x => new[] { x.unitObject, x.moveObject }), MeshBounds, PathOf);
+                    Units.SelectMany(x => new[] { x.unitObject, x.moveObject }), MeshBounds, PathOf, NameOf);
             // 主軸の回転中心（主軸のタブの種別＝回転中心の子モデル）：動作モデルをピボットで包んで差し替える
             var mainPivot = es.main?.children?.Find(d => d.type >= 1 && Obj(d) != null);
             if (mainPivot != null)

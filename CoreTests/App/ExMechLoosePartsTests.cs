@@ -98,6 +98,24 @@ namespace Kmx.CoreTests.App
         }
 
         [Fact]
+        public void 文と書き出しの名前はnameOfで出す()
+        {
+            // アプリでは Godot が直したノードの名前ではなく、glTF の元の名前（KMX の名前）を出す
+            var (t, es) = Scene();
+            string NameOf(IFrame f) => f.name switch { "Pipe" => "配管:1", "Arm1" => "腕.1", "Both" => "両方@1", _ => f.name };
+            var plan = ExMechLooseParts.Make(es, t.Obj, t.ByPath["P/Base/Rod"], new List<IFrame>(), new List<IFrame>(), t.Mesh, nameOf: NameOf);
+            Assert.Equal("腕.1 9/27 点", plan.Attach[0].detail);
+            Assert.Equal("配管:1", plan.Attach[0].partName);
+            Assert.Equal("腕.1", plan.Attach[0].linkName);
+            Assert.Contains("両方@1（2 つの腕に付いている：腕.1 9・Arm2 9/27 点）", plan.Undecided);
+            var msg = ExMechLooseParts.Apply(plan);
+            Assert.Contains("配管:1→腕.1（腕.1 9/27 点）", msg);
+            var rec = LooseRecord.From("S", plan);
+            Assert.Equal("配管:1", rec.attach[0].part);
+            Assert.Equal("腕.1", rec.attach[0].link);
+        }
+
+        [Fact]
         public void 付け替えてもワールドの位置と向きは変わらない()
         {
             var (t, es) = Scene();
