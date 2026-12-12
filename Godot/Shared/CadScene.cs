@@ -124,8 +124,8 @@ namespace Kmx.Shared
             };
             worldParent.AddChild(new WorldEnvironment { Environment = env });
 
-            // Unity の向き (50, -30, 0) の前方は Unity で (-0.321, -0.766, 0.557)。glTF（Z を反転）では (-0.321, -0.766, -0.557)
-            var dir = new Vector3(-0.3214f, -0.7660f, -0.5567f).Normalized();
+            // Unity の向き (50, -30, 0) の前方は Unity で (-0.321, -0.766, 0.557)。Godot の座標へは Kmx.Bridge で直す
+            var dir = Kmx.Bridge.GodotCoords.UnityToGodot(new Vector3(-0.3214f, -0.7660f, 0.5567f)).Normalized();
             var sun = new DirectionalLight3D { Name = "Sun", LightEnergy = 0.3f, ShadowEnabled = shadow };
             worldParent.AddChild(sun);
             sun.LookAtFromPosition(-dir, Vector3.Zero, Vector3.Up);

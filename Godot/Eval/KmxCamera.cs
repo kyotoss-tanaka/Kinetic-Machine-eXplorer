@@ -45,11 +45,13 @@ namespace Kmx.Eval
         Vector3 Right => _rot * new Vector3(1, 0, 0);
         Vector3 Up => _rot * new Vector3(0, 1, 0);
 
-        static Vector3 Mirror(Vector3 v) => new(v.X, v.Y, -v.Z);
+        // 座標の変換は Kmx.Bridge（1 か所）を通す
+        static Vector3 ToGodot(Vector3 unity) => Kmx.Bridge.GodotCoords.UnityToGodot(unity);
+        static Vector3 ToUnity(Vector3 godot) => Kmx.Bridge.GodotCoords.GodotToUnity(godot);
 
         void Apply()
         {
-            _cam.GlobalTransform = new Transform3D(Basis.LookingAt(Mirror(Forward), Mirror(Up)), Mirror(_pos));
+            _cam.GlobalTransform = new Transform3D(Basis.LookingAt(ToGodot(Forward), ToGodot(Up)), ToGodot(_pos));
         }
 
         // ── CameraController の写し ──
@@ -70,13 +72,13 @@ namespace Kmx.Eval
         public System.Func<Vector3?> SelectedPosition;
 
         /// <summary>回転中心を置く（Godot の世界の座標で渡す）。KMX の SetTargetPosition</summary>
-        public void SetTargetPosition(Vector3 godotWorld) => _target = Mirror(godotWorld);
+        public void SetTargetPosition(Vector3 godotWorld) => _target = ToUnity(godotWorld);
 
         /// <summary>F：フォーカス。選んだ部品があればそこへ、無ければ今の回転中心へ（距離は 3 と 1 を交互に）</summary>
         public void FocusTo()
         {
             var position = _target;
-            if (SelectedPosition?.Invoke() is Vector3 sel) position = Mirror(sel);
+            if (SelectedPosition?.Invoke() is Vector3 sel) position = ToUnity(sel);
             _focusDistance = _focusDistance <= 1f ? 3f : 1f;
             _pos = position - Forward * _focusDistance;
             _target = position;
