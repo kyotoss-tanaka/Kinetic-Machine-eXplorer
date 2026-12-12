@@ -19,7 +19,7 @@ namespace Kmx.Shared
     /// 3. 取付先モデル（attachPath）の下へ入れ物を移す。
     /// 4. 拡張機構の Start：スロットの回転中心のピボットを差し込む（ExMechScript.ApplyPivot）。機構の Initialize はエンジンの側（解く物ごと）で行う。
     /// 写していない所（使っていれば Notes に書く）：チャックの子の親子（PreModelRestruct・SetChuckParent）、スイッチ・シグナルタワーの位置の足し、
-    /// リニア（MotionLinear の PreModelRestruct）、段ボール、ExMechLooseParts（腕に付ける部品）、動作可能な物を機番の入れ物へ移す整理（Organize Units。
+    /// リニア（MotionLinear の PreModelRestruct）、段ボール、動作可能な物を機番の入れ物へ移す整理（Organize Units。
     /// 一番上の入れ物だけをワールドを保って移すので、位置は変わらない）。
     /// </summary>
     public sealed class KmxUnitBuild
@@ -111,9 +111,15 @@ namespace Kmx.Shared
             /// <summary>主軸が回転か（KMX の ExMechScript.IsMainRotate）</summary>
             public bool isMainRotate;
             public readonly List<string> details = new();
+            /// <summary>ExMechLooseParts の計画と、付け替えた結果（MeshBounds が無い時は null）</summary>
+            public ExMechLooseParts.Plan loosePlan;
         }
 
         public readonly List<Unit> Units = new();
+        /// <summary>ExMechLooseParts に渡すメッシュの箱（枠の座標・Unity の値。メッシュが無ければ null）。null なら付け替えを行わない</summary>
+        public Func<IFrame, ExMechLooseParts.Box?> MeshBounds;
+        /// <summary>付け替えの書き出しに使う path（KMX の PrefabObjects からの path。null なら一番上からの path）</summary>
+        public Func<IFrame, string> PathOf;
         /// <summary>写していない所を使っていた時などの知らせ</summary>
         public readonly List<string> Notes = new();
 
@@ -347,6 +353,10 @@ namespace Kmx.Shared
             }
             var ex = new ExMech { type = es.type };
             u.ex = ex;
+            // 腕に付いているのに CAD では組立の直下にある部品を、どの腕に付けるか先に決めておく（付け替えはこの関数の終わり）
+            if (MeshBounds != null)
+                ex.loosePlan = ExMechLooseParts.Make(es, Obj, u.moveObject, u.childrenObject,
+                    Units.SelectMany(x => new[] { x.unitObject, x.moveObject }), MeshBounds, PathOf);
             // 主軸の回転中心（主軸のタブの種別＝回転中心の子モデル）：動作モデルをピボットで包んで差し替える
             var mainPivot = es.main?.children?.Find(d => d.type >= 1 && Obj(d) != null);
             if (mainPivot != null)
@@ -408,7 +418,13 @@ namespace Kmx.Shared
                     if (child.children.Any(c => c.name.StartsWith("MovableObject_", StringComparison.Ordinal)))
                         child.parent = ex.parentModel;
             }
-            Notes.Add($"{u.Def.name}: ExMechLooseParts（腕に付ける部品）は写していない");
+            // 組立の直下で腕に入っていない部品を、触れている腕に付ける
+            if (ex.loosePlan != null)
+            {
+                var msg = ExMechLooseParts.Apply(ex.loosePlan);
+                if (msg != null) ex.details.Add(msg);
+            }
+            else Notes.Add($"{u.Def.name}: メッシュの箱が渡されていないので ExMechLooseParts（腕に付ける部品）を行わない");
         }
 
         /// <summary>Unity の SetParent(parent, false)：ローカルの値をそのままに親を替える</summary>

@@ -38,6 +38,31 @@ namespace Kmx.App
         public readonly HashSet<string> ExtraPaths = new(StringComparer.Ordinal);
         /// <summary>引けた path → ノード（動作モデル・子のモデル・ExtraPaths。最初に引けた GLB の物）</summary>
         public readonly Dictionary<string, Node3D> Found = new(StringComparer.Ordinal);
+        /// <summary>glTF の元の名前（KMX の GameObject の名前）</summary>
+        public readonly Dictionary<Node, string> OriginalNames = new();
+        /// <summary>glTF の一番上のノード（KMX の PrefabObjects の直下に当たる）</summary>
+        public readonly HashSet<Node> GlbRoots = new();
+
+        /// <summary>
+        /// KMX の PrefabObjects からの path（今の親子で。名前は元の名前）。glTF の一番上のノードの下に無い時は「?/」＋一番上からの path
+        /// （unity-コーダ君の loose_*.json の path・linkPath と同じ見方）
+        /// </summary>
+        public string PathOf(Node3D n)
+        {
+            var names = new List<string>();
+            for (Node x = n; x is Node3D x3; x = x.GetParent())
+            {
+                names.Add(OriginalNames.TryGetValue(x3, out var on) ? on : x3.Name);
+                if (GlbRoots.Contains(x3))
+                {
+                    names.Reverse();
+                    return string.Join("/", names);
+                }
+            }
+            names.Reverse();
+            return "?/" + string.Join("/", names);
+        }
+
         public int WithPath => Units.Count(u => u.Path != "");
         public int EmptyPath => Units.Count(u => u.Path == "");
 
@@ -83,6 +108,12 @@ namespace Kmx.App
             var roots = state.RootNodes;
             int Find(string path) => KmxTransformFind.Find(path, roots, i => nodes[i].Children, i => nodes[i].OriginalName ?? "");
             Node3D Scene(int i) => i < 0 ? null : CadScene.SceneNode(state, i) as Node3D;
+
+            // 書き出しと同じ path を出すため、glTF の元の名前と一番上のノードを取っておく（PathOf）
+            for (int i = 0; i < nodes.Count; i++)
+                if (CadScene.SceneNode(state, i) is Node n && nodes[i].OriginalName is { } on) OriginalNames[n] = on;
+            foreach (var r in roots)
+                if (Scene(r) is Node3D rn) GlbRoots.Add(rn);
 
             var moves = new HashSet<Node3D>();
             foreach (var u in Units)

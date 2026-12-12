@@ -15,6 +15,7 @@ namespace Kmx.App
     ///   --glb-dir=フォルダ  読む GLB のフォルダ（下のフォルダも含めて、名前の順に読む）
     ///   --hidden=パス       KMXTool が書き出した HiddenUnitInfo.json（KMX の非表示モデル。--datas より先に効く）
     ///   --check-hidden=パス Unity 版で非表示だった部品の経路の一覧（hidden_paths.txt）。外した物と比べて、違いを書き出す（確かめ用）
+    ///   --check-loose=フォルダ  Unity の ExMechLooseParts の答え（loose_ユニット名.json）のフォルダ。写しの付け替えと比べ、違いを書き出す（確かめ用）
     ///   --out=フォルダ      確かめの結果・画面を書くフォルダ（既定 user://app_out）
     ///   --shot=1            読み終えて少し待ち、画面を撮って閉じる（確かめ用）
     ///   --small-cull-pct=N  画面の高さの何 % より小さく映ったら描かないか（KMX と同じ 1）
@@ -30,6 +31,7 @@ namespace Kmx.App
         /// <summary>ExMechInfo.json・ActionInfo.json（--datas のフォルダにあれば。無ければ ""）</summary>
         public string ExMech = "", Actions = "";
         public string CheckHidden = "";
+        public string CheckLoose = "";
         public string OutDir = DefaultOut;
         public bool Shot;
         public float SmallCullPct = 1f;
@@ -60,6 +62,7 @@ namespace Kmx.App
                     case "glb-dir": s.GlbDir = val; break;
                     case "hidden": s.Hidden = val; break;
                     case "check-hidden": s.CheckHidden = val; break;
+                    case "check-loose": s.CheckLoose = val; break;
                     case "out": s.OutDir = val; break;
                     case "shot": s.Shot = val == "" || val == "1"; break;
                     case "test-select": s.TestSelect = val; break;

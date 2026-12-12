@@ -233,6 +233,7 @@ namespace Kmx.App
             _pickable = parts.Count;
 
             if (!string.IsNullOrEmpty(_s.CheckHidden)) CheckHidden();
+            if (!string.IsNullOrEmpty(_s.CheckLoose)) CheckLoose();
             if (_units != null) WriteUnmatched();
             ApplyTests();
 
@@ -255,7 +256,12 @@ namespace Kmx.App
             if (_unitDefs == null) return roots;
             NodeFrame.World = _modelRoot;
             IFrame Find(string p) => _units.Found.TryGetValue(p, out var n) && IsInstanceValid(n) && n.IsInsideTree() ? NodeFrame.Of(n) : null;
-            _build = new KmxUnitBuild(_unitDefs, _actions, _exMechs, Find, NodeFrame.Create);
+            _build = new KmxUnitBuild(_unitDefs, _actions, _exMechs, Find, NodeFrame.Create)
+            {
+                // ExMechLooseParts：メッシュの箱（MeshInstance3D の AABB を Unity の座標に）と、書き出しと同じ見方の path
+                MeshBounds = f => f is NodeFrame { Node: MeshInstance3D { Mesh: { } mesh } } ? UnityBox(mesh.GetAabb()) : null,
+                PathOf = f => f is NodeFrame nf ? _units.PathOf(nf.Node) : ExMechLooseParts.FullPath(f),
+            };
             _build.Build();
             foreach (var u in _build.Units.Where(u => u.hasMotion && !u.destroyed))
                 roots.Add(((NodeFrame)u.unitObject).Node);
@@ -264,6 +270,14 @@ namespace Kmx.App
                 foreach (var d in u.ex.details) GD.Print($"[KMX] 拡張機構 {u.Def.name}: {d}");
             _mechs = new ExMechRuntime(_build);
             return roots;
+        }
+
+        /// <summary>Godot の AABB（ノードの座標）→ Unity の座標の箱（角を直して取り直す。鏡写しなので軸に沿ったまま）</summary>
+        static ExMechLooseParts.Box UnityBox(Aabb a)
+        {
+            var p = a.Position.ToUnityPosition();
+            var q = a.End.ToUnityPosition();
+            return new ExMechLooseParts.Box(Kmx.Core.Math3D.Vec3.Min(p, q), Kmx.Core.Math3D.Vec3.Max(p, q));
         }
 
         void BuildSmallCuller()
@@ -317,6 +331,48 @@ namespace Kmx.App
             sb.AppendLine("── 外したが一覧にない ──");
             foreach (var p in extra) sb.AppendLine(p);
             File.WriteAllText(Path.Combine(dir, $"app_hidden_check_{stamp}.txt"), sb.ToString());
+        }
+
+        // ExMechLooseParts の答え（Unity の loose_*.json。中の unit で組にする）と写しの付け替えを比べる。
+        // 写しの結果は同じ形で loose/ の下に、違いは app_loose_check_<時刻>.txt に書く
+        void CheckLoose()
+        {
+            if (_build == null) { Fail("付け替えの確かめ：ユニットを組んでいない（--datas に ActionInfo.json が無い）"); return; }
+            var answers = new Dictionary<string, LooseRecord>(StringComparer.Ordinal);
+            try
+            {
+                foreach (var file in Directory.EnumerateFiles(_s.CheckLoose, "loose_*.json"))
+                {
+                    var r = LooseRecord.Parse(File.ReadAllText(file));
+                    answers[r.unit] = r;
+                }
+            }
+            catch (Exception e) { Fail("付け替えの答えを読めませんでした: " + e.Message); return; }
+            var dir = _s.OutDirAbsolute;
+            Directory.CreateDirectory(Path.Combine(dir, "loose"));
+            var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            var sb = new StringBuilder();
+            int units = 0, bad = 0, attachOurs = 0, attachAnswer = 0;
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            int n = 0;
+            foreach (var u in _build.Units.Where(u => u.ex != null))
+            {
+                var ours = LooseRecord.From(u.Def.name, u.ex.loosePlan);
+                File.WriteAllText(Path.Combine(dir, "loose", $"loose_{++n}.json"), ours.ToJson());
+                attachOurs += ours.attach.Count;
+                units++;
+                if (!answers.TryGetValue(u.Def.name, out var ans)) { sb.AppendLine($"{u.Def.name}：答えが無い"); bad++; continue; }
+                seen.Add(u.Def.name);
+                attachAnswer += ans.attach.Count;
+                var diffs = LooseRecord.Compare(ans, ours);
+                sb.AppendLine($"{u.Def.name}：付ける 答え {ans.attach.Count}・こちら {ours.attach.Count}／付けない 答え {ans.undecided.Count}・こちら {ours.undecided.Count}／違い {diffs.Count}");
+                foreach (var x in diffs) sb.AppendLine("  " + x);
+                if (diffs.Count > 0) bad++;
+            }
+            foreach (var k in answers.Keys.Where(k => !seen.Contains(k))) { sb.AppendLine($"{k}：答えだけにある"); bad++; }
+            var head = $"付け替えの確かめ：機構のユニット {units}・答え {answers.Count}・付ける 答え {attachAnswer}・こちら {attachOurs}・違いのあるユニット {bad}";
+            File.WriteAllText(Path.Combine(dir, $"app_loose_check_{stamp}.txt"), head + "\n" + sb);
+            GD.Print("[KMX] " + head);
         }
 
         // 引けなかった可動部（UnitInfo の path があるのに、どの GLB にもそのノードが無い物）と、引けなかった子のモデル。

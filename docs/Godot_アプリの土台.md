@@ -370,7 +370,13 @@ Core に入る前は Transform に頼らない計算だけの写し（`ExMechUni
   - Core に移るまでの仮の写し。動作の ②（MotionInternal を Core へ移す時）にこれらの型が Core に出る（JSON の名前と形は同じ）。出たら写しを消して Core に向ける。
 - **ユニットの入れ物と拡張機構の親子（`Godot/Shared/KmxUnitBuild.cs`）**：KMX と同じ順で組む（refine-URP 5e9ab01 の時の ParameterLoader.CreateUnitObject・読み込みの輪・AxisMotionBase.PreModelRestruct・SetExMechSetting・ExMechScript.SetParameter・ApplyPivot の写し）。
   - エンジン側で部品を組む所なので Godot 側に置く。ただ IFrame の上で組んでいるので、将来 Core に寄せる余地がある。
-  - 写していない所（チャックの子の親子・スイッチ／シグナルタワーの位置の足し・リニア・ExMechLooseParts・Organize Units）は、使っていればログ（`[KMX] 組み方:`）に出す。7603 で出るかを見て、写すかを相談する。
+  - 写していない所（チャックの子の親子・スイッチ／シグナルタワーの位置の足し・リニア・Organize Units）は、使っていればログ（`[KMX] 組み方:`）に出す。7603 で出るかを見て、写すかを相談する。
+  - **腕に付ける部品（`Godot/Shared/ExMechLooseParts.cs`）**：KMX の ExMechLooseParts の写し（refine-URP 5e9ab01）。KMX と同じく SetExMechSetting の初め（主軸のピボットの前）に計画を作り、終わり（子のユニットを動作端へ移した後）に付け替える。
+    - メッシュの箱は呼ぶ側が渡す（`KmxUnitBuild.MeshBounds`）。アプリでは MeshInstance3D の Mesh の AABB を Unity の座標に直した物（鏡写しなので軸に沿ったまま）。渡さない時は付け替えない（ログに出す）。
+    - KMX の面の接し方の関数（Surfaces・Contact・ClosestOnTriangle）は Make から呼ばれていないので写していない。
+    - 違うかもしれない所：KMX は非表示の部品も（無効のまま）数えるが、アプリは非表示を場面から外すので数えない。部品の名前は Godot のノードの名前（点の数の文に出る。path は glTF の元の名前で出す）。
+    - 答えとの比べ：Unity の書き出し（loose_ユニット名.json。unity-コーダ君）を `--check-loose=フォルダ` で渡すと、写しの結果を同じ形で `loose/` に書き、違いを app_loose_check_<時刻>.txt に書く（`Godot/Shared/LooseRecord.cs`。部品は path で組にし、付け先・ローカル（0.01mm・0.001°）・点の数を比べる）。
+    - 試験：`CoreTests/App/ExMechLoosePartsTests.cs`（手で作った木。一番多い腕・2 回目で腕に付いた部品に付く継手・土台・2 つの腕・斜めの腕・子のユニット・読み込みの中での付け替え）、`LooseRecordTests.cs`（読み・書き・比べ）。
   - アプリでは ActionInfo.json がある時だけ、GLB を読んだ後・くっつける前に組む。入れ物を付けたユニットは部品のまま残す。
   - 試験：`CoreTests/App/KmxUnitBuildTests.cs`（手で作った木。入れ物の位置・子のモデルと子のユニットの親・並行リンクの親子と回転中心・揺動の指令のダミー）。
 - **並行リンクのつなぎ（`Godot/Shared/FrameParallelLinkRig.cs`・`Godot/App/ExMechRuntime.cs`）**：IFrame の上の汎用の Rig（Unity の ExMechParallelLinkInfo.Rig の写し。点は新しい枠をモデルの子にして置く、主軸の軸は InverseTransformPoint の差、取っておき・戻しは localPosition と localEulerAngles）で ParallelLinkSolver を組み、毎フレーム Renew する。
