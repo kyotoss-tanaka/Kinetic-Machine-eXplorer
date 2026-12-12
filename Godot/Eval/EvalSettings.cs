@@ -17,11 +17,13 @@ namespace Kmx.Eval
     ///   --out=DIR         測った数字を書くフォルダ（既定: user://eval_results）
     ///   --orbit-deg=N     自動で回す速さ（度/秒。既定 18 = 20 秒で 1 周）
     ///   --pitch-deg=N     見下ろす角度（既定 25）
+    ///   --zoom=N          全体が入る距離に掛ける倍率（既定 1。0.5 で倍に寄る。画面の写し用。比べる時は 1）
     ///   --warmup=N        測り始めるまでの秒（既定 3）
     ///   --measure=N       測る秒（既定 20）
     ///   --vsync           垂直同期を入れる（既定は切る。fps の上限を外すため）
     ///   --quit-when-done  測り終えたら閉じる（続けて何度も測る時に。Godot の --quit とは別）
     ///   --probe=NAME      この名前（または "親/子" の経路の終わり）の部品のワールドの位置・向きを出す（";" で区切って複数。同じ物が複数なら最初の 1 つ）
+    ///   --lines=0|1       線（輪郭線）を描く／描かない（既定 1。--no-lines でも描かない）
     ///   --shadow          影を入れる（既定は切。--no-shadow でも切る）
     /// </summary>
     public sealed class EvalSettings
@@ -35,11 +37,13 @@ namespace Kmx.Eval
         public string OutDir = "user://eval_results";
         public float OrbitDegPerSec = 18f;
         public float PitchDeg = 25f;
+        public float Zoom = 1f;
         public float WarmupSec = 3f;
         public float MeasureSec = 20f;
         public bool Vsync;
         public bool QuitWhenDone;
         public List<string> Probes = new();
+        public bool Lines = true;  // 線（輪郭線）を描く。--lines=0 か --no-lines で描かない（線の面をメッシュから外す）
         public bool Shadow;  // 既定は切（KMX・KMXTool の画面に影が無いため。--shadow で入れる）
 
         public static EvalSettings Load()
@@ -97,6 +101,7 @@ namespace Kmx.Eval
                 case "out": OutDir = val; break;
                 case "orbit-deg": OrbitDegPerSec = ParseF(val, OrbitDegPerSec); break;
                 case "pitch-deg": PitchDeg = ParseF(val, PitchDeg); break;
+                case "zoom": Zoom = ParseF(val, Zoom); break;
                 case "warmup": WarmupSec = ParseF(val, WarmupSec); break;
                 case "measure": MeasureSec = ParseF(val, MeasureSec); break;
                 case "vsync": Vsync = ParseB(val); break;
@@ -104,6 +109,8 @@ namespace Kmx.Eval
                 case "no-shadow": Shadow = !ParseB(val); break;
                 case "shadow": Shadow = ParseB(val); break;
                 case "probe": Probes.AddRange(SplitList(val)); break;
+                case "lines": Lines = ParseB(val); break;
+                case "no-lines": Lines = !ParseB(val); break;
             }
         }
 

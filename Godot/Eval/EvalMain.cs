@@ -60,6 +60,11 @@ namespace Kmx.Eval
         readonly List<double> _drawCalls = new();
         readonly List<double> _primitives = new();
         readonly List<double> _objects = new();
+        // 1 フレームの時間（ms）。CPU の描画＝フレームの準備＋ビューポートの描画（RenderingServer が測る）、
+        // GPU＝ビューポートの描画、スクリプト＝この評価の _Process にかかった時間
+        readonly List<double> _cpuMs = new();
+        readonly List<double> _gpuMs = new();
+        readonly List<double> _procMs = new();
         double _hudTimer;
         string _resultPath = "";
         string _lastError = "";
@@ -73,6 +78,7 @@ namespace Kmx.Eval
             public string Error;
             public string Look;          // 色の付け方: kmxtool（CadLook）／gltf（GLB の材質のまま）
             public int GltfMaterials;    // GLB に入っていた材質の数
+            public double StripLinesMs;  // --lines=0 で線を外した時間
         }
 
         readonly List<Dictionary<string, object>> _probes = new();
@@ -109,6 +115,7 @@ namespace Kmx.Eval
             DisplayServer.WindowSetVsyncMode(_s.Vsync ? DisplayServer.VSyncMode.Enabled : DisplayServer.VSyncMode.Disabled);
             _pitchDeg = _s.PitchDeg;
 
+            SetupQuality();
             BuildWorld();
             BuildUi();
 
@@ -119,7 +126,78 @@ namespace Kmx.Eval
 
         // ───────── 場面の用意 ─────────
 
+        // 描画の質の設定（どちらの見え方でも同じ）：MSAA・FXAA・TAA なし、レンダースケール 1.0、fps の上限なし。
+        // Unity 版 KMX（refine-URP docs/描画設定_Unity版.md）に合わせる。Forward+ は中で HDR の形で描くので、HDR だけは切れない
+        void SetupQuality()
+        {
+            var vp = GetViewport();
+            vp.Msaa3D = Viewport.Msaa.Disabled;
+            vp.ScreenSpaceAA = Viewport.ScreenSpaceAAEnum.Disabled;
+            vp.UseTaa = false;
+            vp.Scaling3DScale = 1.0f;
+            Engine.MaxFps = 0;
+            // 1 フレームの CPU・GPU の描画の時間を測る
+            RenderingServer.ViewportSetMeasureRenderTime(vp.GetViewportRid(), true);
+        }
+
         void BuildWorld()
+        {
+            _modelRoot = new Node3D { Name = "Model" };
+            AddChild(_modelRoot);
+
+            _camera = new Camera3D { Fov = 60, Current = true };
+            AddChild(_camera);
+        }
+
+        Node _worldNodes;
+
+        // 読んだ GLB の種類で、背景・光を決める（最初のフレームの前に呼ぶ）
+        void ApplyWorld(string look)
+        {
+            _worldNodes?.QueueFree();
+            _worldNodes = new Node { Name = "World" };
+            AddChild(_worldNodes);
+            if (look == "kmxtool") BuildKmxToolWorld();
+            else BuildUnityWorld();
+        }
+
+        // 本番の GLB（look＝gltf）：Unity 版 KMX の描画の設定に合わせる（refine-URP docs/描画設定_Unity版.md）。
+        // 空＝Unity 既定の Procedural Sky に近い ProceduralSkyMaterial、環境光は空から・強さ 1、トーンマップ Linear、
+        // ポストプロセス（グロー・SSAO・SSR・SSIL・SDFGI・ボリュメトリックフォグ・フォグ）はすべて切。
+        // 光は平行光源 2 つで影なし：場面に固定の 0.3（Unity の既定の向き (50, -30, 0)）と、カメラの子のヘッドライト 0.2
+        void BuildUnityWorld()
+        {
+            var env = new Godot.Environment
+            {
+                BackgroundMode = Godot.Environment.BGMode.Sky,
+                Sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() },
+                AmbientLightSource = Godot.Environment.AmbientSource.Sky,
+                AmbientLightEnergy = 1.0f,
+                ReflectedLightSource = Godot.Environment.ReflectionSource.Sky,
+                TonemapMode = Godot.Environment.ToneMapper.Linear,
+                GlowEnabled = false,
+                SsaoEnabled = false,
+                SsrEnabled = false,
+                SsilEnabled = false,
+                SdfgiEnabled = false,
+                FogEnabled = false,
+                VolumetricFogEnabled = false,
+            };
+            _worldNodes.AddChild(new WorldEnvironment { Environment = env });
+
+            // Unity の向き (50, -30, 0) の前方は Unity で (-0.321, -0.766, 0.557)。glTF（Z を反転）では (-0.321, -0.766, -0.557)
+            var dir = new Vector3(-0.3214f, -0.7660f, -0.5567f).Normalized();
+            var sun = new DirectionalLight3D { Name = "Sun", LightEnergy = 0.3f, ShadowEnabled = _s.Shadow };
+            _worldNodes.AddChild(sun);
+            sun.LookAtFromPosition(-dir, Vector3.Zero, Vector3.Up);
+
+            // ヘッドライト：カメラの子で、カメラの向き（-Z）を照らす
+            var head = new DirectionalLight3D { Name = "Headlight", LightEnergy = 0.2f, ShadowEnabled = false };
+            _camera.AddChild(head);
+        }
+
+        // KMXTool の GLB（look＝kmxtool）：KMXTool の画面に合わせる
+        void BuildKmxToolWorld()
         {
             // 背景は KMX（Unity）の画面に近い薄い青のグラデーション（地面の側も同じ色にして茶色を出さない）。
             // 光は KMXTool の viewer.js と同じ組：半球の光（空 白・地面 #445566・1.5）＋平行光源（白・1.4・(3.5, 6.5, 7) から）。
@@ -143,17 +221,35 @@ namespace Kmx.Eval
                 AmbientLightEnergy = 1.0f,
                 TonemapMode = Godot.Environment.ToneMapper.Linear,
             };
-            AddChild(new WorldEnvironment { Environment = env });
+            _worldNodes.AddChild(new WorldEnvironment { Environment = env });
 
             var sun = new DirectionalLight3D { ShadowEnabled = _s.Shadow, LightEnergy = 0.9f };
-            AddChild(sun);
+            _worldNodes.AddChild(sun);
             sun.LookAtFromPosition(new Vector3(3.5f, 6.5f, 7f), Vector3.Zero, Vector3.Up);
+        }
 
-            _modelRoot = new Node3D { Name = "Model" };
-            AddChild(_modelRoot);
+        // 本番の GLB の線（Lines・LineStrip）の材質を、Unity 版と同じ unshaded・黒・アルファ 0.5 にする（1 ピクセル）。
+        // GLB の "Default Line Material" を置き換える。メッシュのリソースの材質を替えるので、使い回しは崩さない
+        static readonly StandardMaterial3D UnityLineMat = new()
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            AlbedoColor = new Color(0, 0, 0, 0.5f),
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+            CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+        };
 
-            _camera = new Camera3D { Fov = 60, Current = true };
-            AddChild(_camera);
+        static void SetLineMaterial(Node root)
+        {
+            var done = new HashSet<Mesh>();
+            foreach (var mi in Walk(root).OfType<MeshInstance3D>())
+            {
+                if (mi.Mesh is not ArrayMesh am || !done.Add(am)) continue;
+                for (int i = 0; i < am.GetSurfaceCount(); i++)
+                {
+                    var prim = am.SurfaceGetPrimitiveType(i);
+                    if (prim is Mesh.PrimitiveType.Lines or Mesh.PrimitiveType.LineStrip) am.SurfaceSetMaterial(i, UnityLineMat);
+                }
+            }
         }
 
         void BuildUi()
@@ -243,6 +339,16 @@ namespace Kmx.Eval
                 // 色の付け方は GLB で分ける。KMXTool の GLB（asset.extras に colors か hmx がある）は KMXTool と同じ色を付ける（時間は「場面を作る」に入れる）。
                 // それ以外（本番の細かい GLB）は GLB の材質をそのまま使い、まとめ直さない（材質の数を Unity と同じにして比べるため）
                 fl.GltfMaterials = state.GetMaterials().Count;
+                _statesToCount.Add(state);   // 中身を数えるのは最初のフレームの後（読み込み時間に入れない）
+
+                // --lines=0 なら線を外す（時間は別に測る。最初に描けるまでの時間には入る）
+                if (!_s.Lines)
+                {
+                    sw.Restart();
+                    StripLines(node);
+                    fl.StripLinesMs = sw.Elapsed.TotalMilliseconds;
+                }
+
                 if (CadLook.IsKmxToolGlb(state))
                 {
                     fl.Look = "kmxtool";
@@ -250,9 +356,19 @@ namespace Kmx.Eval
                     CadLook.Apply(node, state);
                     fl.GenerateMs += sw.Elapsed.TotalMilliseconds;
                 }
-                else fl.Look = "gltf";
+                else
+                {
+                    // 本番の GLB：材質はそのまま。線だけ Unity 版と同じ材質に替える（時間は「場面を作る」に入れる）
+                    fl.Look = "gltf";
+                    sw.Restart();
+                    SetLineMaterial(node);
+                    fl.GenerateMs += sw.Elapsed.TotalMilliseconds;
+                }
                 _modelRoot.AddChild(node);
             }
+
+            // 背景・光は読んだ GLB で決める（混ざっていたら最初の GLB に合わせる）
+            ApplyWorld(_loads.FirstOrDefault(l => l.Look != null)?.Look ?? "gltf");
 
             // 全体が入る距離にカメラを置いてから、最初のフレームを待つ
             ComputeBounds();
@@ -263,7 +379,10 @@ namespace Kmx.Eval
 
             _memAfterLoad = MemSnap.Take();
             CountScene();
+            foreach (var st in _statesToCount) _gltf.Add(st);
+            _statesToCount.Clear();
             Probe();
+            FindOutliers();
 
             if (_loads.All(l => l.Error != null))
             {
@@ -273,6 +392,47 @@ namespace Kmx.Eval
                 return;
             }
             BeginWarmup();
+        }
+
+        // 本体から離れて置かれている部品を探す（GLB を作る時の位置のずれを見つけるため）。
+        // 部品の中心の 5〜95% の箱を、その大きさの半分だけ広げた外にある物を「離れている」とする
+        readonly List<Dictionary<string, object>> _outliers = new();
+        int _outlierCount;
+
+        void FindOutliers()
+        {
+            var items = Walk(_modelRoot).OfType<MeshInstance3D>()
+                .Where(mi => mi.Mesh != null && mi.Mesh.GetSurfaceCount() > 0)
+                .Select(mi => (mi, box: mi.GlobalTransform * mi.GetAabb()))
+                .ToList();
+            if (items.Count < 20) return;
+            float Pct(IEnumerable<float> v, float q)
+            {
+                var s = v.OrderBy(x => x).ToList();
+                return s[(int)Math.Clamp(Math.Round(q * (s.Count - 1)), 0, s.Count - 1)];
+            }
+            var cs = items.Select(i => i.box.GetCenter()).ToList();
+            var lo = new Vector3(Pct(cs.Select(c => c.X), 0.05f), Pct(cs.Select(c => c.Y), 0.05f), Pct(cs.Select(c => c.Z), 0.05f));
+            var hi = new Vector3(Pct(cs.Select(c => c.X), 0.95f), Pct(cs.Select(c => c.Y), 0.95f), Pct(cs.Select(c => c.Z), 0.95f));
+            var pad = (hi - lo) * 0.5f + Vector3.One * 0.05f;
+            var core = new Aabb(lo - pad, hi - lo + pad * 2);
+            var far = items.Where(i => !core.HasPoint(i.box.GetCenter()))
+                .OrderByDescending(i => i.box.GetCenter().DistanceTo(core.GetCenter()))
+                .ToList();
+            _outlierCount = far.Count;
+            foreach (var (mi, box) in far.Take(20))
+            {
+                var c = box.GetCenter();
+                _outliers.Add(new Dictionary<string, object>
+                {
+                    ["path"] = _modelRoot.GetPathTo(mi).ToString(),
+                    ["center"] = new[] { R6(c.X), R6(c.Y), R6(c.Z) },
+                    ["size"] = new[] { R6(box.Size.X), R6(box.Size.Y), R6(box.Size.Z) },
+                    ["distance_from_core_center"] = R6(c.DistanceTo(core.GetCenter())),
+                });
+                GD.Print($"[KMX 評価] 離れている部品: {_modelRoot.GetPathTo(mi)}  中心 {c}  大きさ {box.Size}");
+            }
+            if (far.Count > 0) GD.Print($"[KMX 評価] 離れている部品 {far.Count} 個（本体の範囲 {core.Position} ～ {core.End}）");
         }
 
         void ComputeBounds()
@@ -292,10 +452,12 @@ namespace Kmx.Eval
             _camera.Far = _fitDistance * 4f + _radius * 4f;
         }
 
+        // 場面で描いている物を数える（--lines=0 なら線を外した後）
         void CountScene()
         {
             var meshes = new HashSet<Mesh>();
             var mats = new HashSet<Material>();
+            _sceneNodes = Walk(_modelRoot).Count() - 1;
             foreach (var mi in Walk(_modelRoot).OfType<MeshInstance3D>())
             {
                 var mesh = mi.Mesh;
@@ -307,12 +469,111 @@ namespace Kmx.Eval
                 for (int i = 0; i < n; i++)
                 {
                     _sceneTriangles += SurfaceTriangles(mesh, i);
+                    _sceneLineSegments += SurfaceLineSegments(mesh, i);
                     var m = mi.GetActiveMaterial(i);
                     if (m != null) mats.Add(m);
                 }
             }
             _uniqueMeshes = meshes.Count;
             _materials = mats.Count;
+        }
+
+        // GLB の中身（Godot が読んだ glTF）を数える。線を外す前の数で、GLB を作った側の数と比べるため。
+        // 「メッシュごと」は glTF のメッシュ 1 つずつ、「延べ」はメッシュを使うノードの数だけ足した物
+        sealed class GltfCounts
+        {
+            public long Nodes, Meshes, Prims, TriPrims, LinePrims, OtherPrims, PrimsInst;
+            public long TriUnique, TriInst, LineUnique, LineInst, VertUnique, VertInst;
+
+            public void Add(GltfState state)
+            {
+                var gmeshes = state.GetMeshes();
+                var per = new (long prims, long tri, long line, long vert)[gmeshes.Count];
+                for (int m = 0; m < gmeshes.Count; m++)
+                {
+                    var im = gmeshes[m].Mesh;
+                    if (im == null) continue;
+                    for (int i = 0; i < im.GetSurfaceCount(); i++)
+                    {
+                        var arrays = im.GetSurfaceArrays(i);
+                        long verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array().Length;
+                        var ix = arrays[(int)Mesh.ArrayType.Index];
+                        long n = ix.VariantType == Variant.Type.PackedInt32Array ? ix.AsInt32Array().Length : verts;
+                        per[m].prims++;
+                        per[m].vert += verts;
+                        switch (im.GetSurfacePrimitiveType(i))
+                        {
+                            case Mesh.PrimitiveType.Triangles: per[m].tri += n / 3; TriPrims++; break;
+                            case Mesh.PrimitiveType.Lines: per[m].line += n / 2; LinePrims++; break;
+                            case Mesh.PrimitiveType.LineStrip: per[m].line += Math.Max(0, n - 1); LinePrims++; break;
+                            default: OtherPrims++; break;
+                        }
+                    }
+                    Prims += per[m].prims;
+                    TriUnique += per[m].tri;
+                    LineUnique += per[m].line;
+                    VertUnique += per[m].vert;
+                }
+                Meshes += gmeshes.Count;
+                var nodes = state.GetNodes();
+                Nodes += nodes.Count;
+                foreach (var gn in nodes)
+                {
+                    if (gn.Mesh < 0 || gn.Mesh >= per.Length) continue;
+                    var p = per[gn.Mesh];
+                    PrimsInst += p.prims;
+                    TriInst += p.tri;
+                    LineInst += p.line;
+                    VertInst += p.vert;
+                }
+            }
+
+            public Dictionary<string, object> ToDict() => new()
+            {
+                ["nodes"] = Nodes,
+                ["meshes"] = Meshes,
+                ["primitives"] = Prims,
+                ["primitives_triangles"] = TriPrims,
+                ["primitives_lines"] = LinePrims,
+                ["primitives_other"] = OtherPrims,
+                ["primitives_instanced"] = PrimsInst,
+                ["triangles_unique"] = TriUnique,
+                ["triangles_instanced"] = TriInst,
+                ["line_segments_unique"] = LineUnique,
+                ["line_segments_instanced"] = LineInst,
+                ["vertices_unique"] = VertUnique,
+                ["vertices_instanced"] = VertInst,
+            };
+        }
+
+        readonly GltfCounts _gltf = new();
+        readonly List<GltfState> _statesToCount = new();
+        int _sceneNodes;
+        long _sceneLineSegments;
+
+        static long SurfaceLineSegments(Mesh mesh, int surface)
+        {
+            if (mesh is not ArrayMesh am) return 0;
+            var prim = am.SurfaceGetPrimitiveType(surface);
+            if (prim != Mesh.PrimitiveType.Lines && prim != Mesh.PrimitiveType.LineStrip) return 0;
+            int idx = am.SurfaceGetArrayIndexLen(surface);
+            int n = idx > 0 ? idx : am.SurfaceGetArrayLen(surface);
+            return prim == Mesh.PrimitiveType.Lines ? n / 2 : Math.Max(0, n - 1);
+        }
+
+        // --lines=0 の時、線の面（Lines・LineStrip）をメッシュから外す（描かない）
+        static void StripLines(Node root)
+        {
+            var done = new HashSet<Mesh>();
+            foreach (var mi in Walk(root).OfType<MeshInstance3D>())
+            {
+                if (mi.Mesh is not ArrayMesh am || !done.Add(am)) continue;
+                for (int i = am.GetSurfaceCount() - 1; i >= 0; i--)
+                {
+                    var prim = am.SurfaceGetPrimitiveType(i);
+                    if (prim is Mesh.PrimitiveType.Lines or Mesh.PrimitiveType.LineStrip) am.SurfaceRemove(i);
+                }
+            }
         }
 
         // --probe で名前を渡した部品の、ワールドの位置・向きを測る（GLB を作った側が書き添える値と比べるため）。
@@ -337,10 +598,12 @@ namespace Kmx.Eval
                     d["position"] = new[] { R6(g.Origin.X), R6(g.Origin.Y), R6(g.Origin.Z) };
                     d["euler_deg"] = new[] { R6(e.X), R6(e.Y), R6(e.Z) };
                     d["scale"] = new[] { R6(sc.X), R6(sc.Y), R6(sc.Z) };
+                    var q = g.Basis.GetRotationQuaternion();
+                    d["quaternion_xyzw"] = new[] { R6(q.X), R6(q.Y), R6(q.Z), R6(q.W) };
                 }
                 _probes.Add(d);
                 GD.Print($"[KMX 評価] 部品の位置 {name}: " + (hits.Count == 0 ? "見つからない" :
-                    $"位置 {hits[0].GlobalPosition}  向き(度) {hits[0].GlobalRotationDegrees}  同じ名前 {hits.Count} 個"));
+                    $"位置 {hits[0].GlobalPosition}  向き(度) {hits[0].GlobalRotationDegrees}  四元数 {hits[0].GlobalTransform.Basis.GetRotationQuaternion()}  同じ名前 {hits.Count} 個"));
             }
         }
 
@@ -376,17 +639,24 @@ namespace Kmx.Eval
             _yawDeg = 0;
             _manualTouched = false;
             _auto = true;
-            _distance = _fitDistance;
+            _distance = _fitDistance * _s.Zoom;
             _pitchDeg = _s.PitchDeg;
             _frameMs.Clear();
             _drawCalls.Clear();
             _primitives.Clear();
             _objects.Clear();
+            _cpuMs.Clear();
+            _gpuMs.Clear();
+            _procMs.Clear();
             _frameClock.Restart();
         }
 
+        readonly Stopwatch _scriptClock = new();
+
         public override void _Process(double delta)
         {
+            _scriptClock.Restart();
+            bool measuring = _phase == Phase.Measuring;
             if (_phase == Phase.Warmup || _phase == Phase.Measuring || _phase == Phase.Done)
             {
                 if (_auto) _yawDeg += _s.OrbitDegPerSec * (float)delta;
@@ -412,6 +682,9 @@ namespace Kmx.Eval
                 _drawCalls.Add(Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame));
                 _primitives.Add(Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame));
                 _objects.Add(Performance.GetMonitor(Performance.Monitor.RenderTotalObjectsInFrame));
+                var (cpu, gpu) = FrameTimes();
+                _cpuMs.Add(cpu);
+                _gpuMs.Add(gpu);
                 if (_phaseTime >= _s.MeasureSec) FinishMeasure();
             }
 
@@ -421,6 +694,9 @@ namespace Kmx.Eval
                 _hudTimer = 0;
                 UpdateHud();
             }
+
+            // 評価のスクリプト自身の時間（カメラ・数を取る・画面の数字）。測りの重さが結果を乱していないかを見るため
+            if (measuring && _phase == Phase.Measuring) _procMs.Add(_scriptClock.Elapsed.TotalMilliseconds);
         }
 
         void FinishMeasure()
@@ -440,7 +716,7 @@ namespace Kmx.Eval
 
         void ResetCamera()
         {
-            _distance = _fitDistance;
+            _distance = _fitDistance * _s.Zoom;
             PlaceCamera();
         }
 
@@ -515,14 +791,19 @@ namespace Kmx.Eval
                               $"   （読む {_loads.Sum(l => l.AppendMs) / 1000.0:0.000} 秒・場面を作る {_loads.Sum(l => l.GenerateMs) / 1000.0:0.000} 秒）");
                 sb.AppendLine($"部品の表示: {_meshInstances:N0}   メッシュ: {_uniqueMeshes:N0}   面の組: {_surfaces:N0}   材質: {_materials:N0}" +
                               $"（GLB の中 {_loads.Sum(l => l.GltfMaterials):N0}）   色の付け方: {LookSummary()}");
+                if (_outlierCount > 0) sb.AppendLine($"本体から離れている部品: {_outlierCount} 個（ログと JSON の outliers）");
                 foreach (var p in _probes)
                     sb.AppendLine($"部品の位置 {p["name"]}: " + (p.TryGetValue("position", out var pos)
                         ? $"({string.Join(", ", ((double[])pos).Select(v => v.ToString("0.0000")))}) m" +
                           $"  向き ({string.Join(", ", ((double[])p["euler_deg"]).Select(v => v.ToString("0.00")))})°"
                         : "見つからない"));
-                sb.AppendLine($"三角形（場面の全部）: {_sceneTriangles:N0}");
+                sb.AppendLine($"三角形（場面の全部）: {_sceneTriangles:N0}   線分: {_sceneLineSegments:N0}（線: {(_s.Lines ? "描く" : "描かない")}）");
+                sb.AppendLine($"GLB の中: ノード {_gltf.Nodes:N0}  メッシュ {_gltf.Meshes:N0}  プリミティブ {_gltf.Prims:N0}（三角 {_gltf.TriPrims:N0}・線 {_gltf.LinePrims:N0}）延べ {_gltf.PrimsInst:N0}" +
+                              $"   三角形 {_gltf.TriUnique:N0}／延べ {_gltf.TriInst:N0}   線分 {_gltf.LineUnique:N0}／延べ {_gltf.LineInst:N0}");
 
-                var now = MemSnap.Take();
+                // プロセスのメモリを読むのは重い（1 回 数十 ms）ので、慣らし・測っている間は読み込み直後の値を出す
+                if (_phase is not (Phase.Warmup or Phase.Measuring)) _memHud = MemSnap.Take();
+                var now = _memHud ?? _memAfterLoad;
                 sb.AppendLine($"メモリ  プロセス: {Mb(now.ProcessPrivate)}（読み込みで +{Mb(_memAfterLoad.ProcessPrivate - _memBefore.ProcessPrivate)}）" +
                               $"   Godot 静的: {Mb((long)now.GodotStatic)}（最大 {Mb((long)now.GodotStaticPeak)}）" +
                               $"   ビデオ: {Mb((long)now.VideoMem)}");
@@ -531,6 +812,9 @@ namespace Kmx.Eval
                               $"   描画呼び出し: {Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame):N0}" +
                               $"   描いた三角形: {Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame):N0}" +
                               $"   描いた物: {Performance.GetMonitor(Performance.Monitor.RenderTotalObjectsInFrame):N0}");
+                var ft = FrameTimes();
+                sb.AppendLine($"1 フレーム  CPU（描画）: {ft.cpu:0.00} ms   GPU: {ft.gpu:0.00} ms" +
+                              $"   メッシュの使い回し: {(MeshShared ? "できている" : "できていない")}（固有 {_uniqueMeshes:N0}／GLB {_gltf.Meshes:N0}）");
             }
 
             switch (_phase)
@@ -542,6 +826,10 @@ namespace Kmx.Eval
                     var st = FrameStats();
                     sb.AppendLine($"結果  平均 {st.avgFps:0.0} fps   1% low {st.low1Fps:0.0} fps   描画呼び出し 平均 {Avg(_drawCalls):N0}" +
                                   (_manualTouched ? "   （手で動かしたので比べる数字には使わない）" : ""));
+                    var (c, cw) = MsStats(_cpuMs);
+                    var (g, gw) = MsStats(_gpuMs);
+                    var (p, pw) = MsStats(_procMs);
+                    sb.AppendLine($"      CPU（描画） 平均 {c:0.00} ms・遅い 1% {cw:0.00} ms   GPU 平均 {g:0.00} ms・遅い 1% {gw:0.00} ms   評価のスクリプト 平均 {p:0.00} ms・遅い 1% {pw:0.00} ms");
                     if (_resultPath != "") sb.AppendLine($"書いた所: {_resultPath}");
                     break;
             }
@@ -557,8 +845,31 @@ namespace Kmx.Eval
             return looks.Count == 0 ? "-" : looks.Count == 1 ? looks[0] : "mixed";
         }
 
+        // 同じ glTF のメッシュを使うノードが、Godot でも 1 つのメッシュのリソースを共有しているか
+        // （固有のメッシュの数が GLB のメッシュの数を超えていなければ、複製していない）
+        bool MeshShared => _gltf.Meshes > 0 && _uniqueMeshes <= _gltf.Meshes;
+
         static string Mb(long bytes) => $"{bytes / 1048576.0:N0} MB";
         static double Avg(List<double> v) => v.Count == 0 ? 0 : v.Average();
+
+        MemSnap? _memHud;
+
+        // 前のフレームの CPU の描画（フレームの準備＋ビューポート）と GPU の時間（ms）。
+        // Performance の TIME_PROCESS は 1 秒に 1 回しか替わらないので、1 フレームずつには使わない
+        (double cpu, double gpu) FrameTimes()
+        {
+            var rid = GetViewport().GetViewportRid();
+            return (RenderingServer.GetFrameSetupTimeCpu() + RenderingServer.ViewportGetMeasuredRenderTimeCpu(rid),
+                    RenderingServer.ViewportGetMeasuredRenderTimeGpu(rid));
+        }
+
+        // 平均と、遅い方の 1%（いちばん遅いフレームから 1% の数の平均。fps の 1% low と同じ取り方）
+        static (double avg, double worst1) MsStats(List<double> v)
+        {
+            if (v.Count == 0) return (0, 0);
+            int n = Math.Max(1, v.Count / 100);
+            return (v.Average(), v.OrderByDescending(x => x).Take(n).Average());
+        }
 
         (double avgFps, double low1Fps, double avgMs, double maxMs) FrameStats()
         {
@@ -595,6 +906,7 @@ namespace Kmx.Eval
                 ["manual"] = _manualTouched,
                 ["orbit_deg_per_sec"] = _s.OrbitDegPerSec,
                 ["pitch_deg"] = _s.PitchDeg,
+                ["zoom"] = _s.Zoom,
                 ["warmup_sec"] = _s.WarmupSec,
                 ["measure_sec"] = _s.MeasureSec,
                 ["files"] = _loads.Select(l => new Dictionary<string, object>
@@ -606,6 +918,7 @@ namespace Kmx.Eval
                     ["error"] = l.Error,
                     ["look"] = l.Look,
                     ["gltf_materials"] = l.GltfMaterials,
+                    ["strip_lines_ms"] = Math.Round(l.StripLinesMs, 1),
                 }).ToList(),
                 ["load_first_frame_ms"] = Math.Round(_firstFrameMs, 1),
                 ["load_append_ms"] = Math.Round(_loads.Sum(l => l.AppendMs), 1),
@@ -616,7 +929,13 @@ namespace Kmx.Eval
                 ["look"] = LookSummary(),
                 ["materials"] = _materials,
                 ["gltf_materials"] = _loads.Sum(l => l.GltfMaterials),
+                ["lines"] = _s.Lines,
+                ["gltf_counts"] = _gltf.ToDict(),
+                ["scene_nodes"] = _sceneNodes,
+                ["scene_line_segments"] = _sceneLineSegments,
                 ["probes"] = _probes,
+                ["outlier_count"] = _outlierCount,
+                ["outliers"] = _outliers,
                 ["scene_triangles"] = _sceneTriangles,
                 ["mem_before"] = MemDict(_memBefore),
                 ["mem_after_load"] = MemDict(_memAfterLoad),
@@ -630,6 +949,19 @@ namespace Kmx.Eval
                 ["draw_calls_max"] = _drawCalls.Count == 0 ? 0 : _drawCalls.Max(),
                 ["drawn_triangles_avg"] = Math.Round(Avg(_primitives), 0),
                 ["drawn_objects_avg"] = Math.Round(Avg(_objects), 1),
+                ["cpu_render_ms_avg"] = Math.Round(MsStats(_cpuMs).avg, 3),
+                ["cpu_render_ms_1pct"] = Math.Round(MsStats(_cpuMs).worst1, 3),
+                ["gpu_ms_avg"] = Math.Round(MsStats(_gpuMs).avg, 3),
+                ["gpu_ms_1pct"] = Math.Round(MsStats(_gpuMs).worst1, 3),
+                ["script_ms_avg"] = Math.Round(MsStats(_procMs).avg, 3),
+                ["script_ms_1pct"] = Math.Round(MsStats(_procMs).worst1, 3),
+                ["mesh_shared"] = MeshShared,
+                ["mesh_instances_per_unique"] = _uniqueMeshes == 0 ? 0 : Math.Round((double)_meshInstances / _uniqueMeshes, 2),
+                ["max_fps"] = Engine.MaxFps,
+                ["msaa"] = GetViewport().Msaa3D.ToString(),
+                ["screen_space_aa"] = GetViewport().ScreenSpaceAA.ToString(),
+                ["taa"] = GetViewport().UseTaa,
+                ["render_scale"] = GetViewport().Scaling3DScale,
             };
 
             var jsonPath = Path.Combine(dir, $"eval_{stamp}.json");
@@ -641,26 +973,42 @@ namespace Kmx.Eval
 
             // 何回も測った分を並べて見られるように、1 回 1 行の CSV にも足す
             var csvPath = Path.Combine(dir, "eval_results.csv");
+            const string header =
+                "time,engine,gpu,screen,look,lines,vsync,shadow,manual,files,file_mb,load_first_frame_ms,load_append_ms,load_generate_ms," +
+                "mesh_instances,unique_meshes,gltf_meshes,mesh_shared,materials,scene_triangles,scene_line_segments," +
+                "proc_private_mb_after_load,proc_private_delta_mb,godot_static_mb,godot_static_peak_mb,video_mb," +
+                "fps_avg,fps_1pct_low,frame_ms_max,cpu_render_ms_avg,cpu_render_ms_1pct,gpu_ms_avg,gpu_ms_1pct,script_ms_avg,script_ms_1pct," +
+                "draw_calls_avg,drawn_triangles_avg,first_file";
+            // 列が変わった古い CSV は名前を変えて残し、新しく書き始める
+            if (File.Exists(csvPath))
+            {
+                string first;
+                using (var r = new StreamReader(csvPath)) first = r.ReadLine();
+                if (first != header) File.Move(csvPath, Path.Combine(dir, $"eval_results_old_{stamp}.csv"));
+            }
             bool newFile = !File.Exists(csvPath);
             var inv = CultureInfo.InvariantCulture;
             using (var w = new StreamWriter(csvPath, append: true, new UTF8Encoding(true)))
             {
-                if (newFile)
-                    w.WriteLine("time,engine,gpu,screen,vsync,shadow,manual,files,file_mb,load_first_frame_ms,load_append_ms,load_generate_ms," +
-                                "mesh_instances,scene_triangles,proc_private_mb_after_load,proc_private_delta_mb,godot_static_mb,godot_static_peak_mb,video_mb," +
-                                "fps_avg,fps_1pct_low,frame_ms_max,draw_calls_avg,drawn_triangles_avg,first_file");
+                if (newFile) w.WriteLine(header);
+                string F(double v, string f) => v.ToString(f, inv);
                 string[] cols =
                 {
                     (string)result["time"], (string)result["engine"], Csv(RenderingServer.GetVideoAdapterName()), (string)result["screen"],
+                    LookSummary(), _s.Lines ? "1" : "0",
                     _s.Vsync ? "1" : "0", _s.Shadow ? "1" : "0", _manualTouched ? "1" : "0",
                     _loads.Count.ToString(inv), (_loads.Sum(l => l.Bytes) / 1048576.0).ToString("0.00", inv),
                     _firstFrameMs.ToString("0.0", inv), _loads.Sum(l => l.AppendMs).ToString("0.0", inv), _loads.Sum(l => l.GenerateMs).ToString("0.0", inv),
-                    _meshInstances.ToString(inv), _sceneTriangles.ToString(inv),
+                    _meshInstances.ToString(inv), _uniqueMeshes.ToString(inv), _gltf.Meshes.ToString(inv), MeshShared ? "1" : "0",
+                    _materials.ToString(inv), _sceneTriangles.ToString(inv), _sceneLineSegments.ToString(inv),
                     (_memAfterLoad.ProcessPrivate / 1048576.0).ToString("0.0", inv),
                     ((_memAfterLoad.ProcessPrivate - _memBefore.ProcessPrivate) / 1048576.0).ToString("0.0", inv),
                     (now.GodotStatic / 1048576.0).ToString("0.0", inv), (now.GodotStaticPeak / 1048576.0).ToString("0.0", inv),
                     (now.VideoMem / 1048576.0).ToString("0.0", inv),
                     st.avgFps.ToString("0.00", inv), st.low1Fps.ToString("0.00", inv), st.maxMs.ToString("0.000", inv),
+                    F(MsStats(_cpuMs).avg, "0.000"), F(MsStats(_cpuMs).worst1, "0.000"),
+                    F(MsStats(_gpuMs).avg, "0.000"), F(MsStats(_gpuMs).worst1, "0.000"),
+                    F(MsStats(_procMs).avg, "0.000"), F(MsStats(_procMs).worst1, "0.000"),
                     Avg(_drawCalls).ToString("0.0", inv), Avg(_primitives).ToString("0", inv),
                     Csv(_files.FirstOrDefault() ?? ""),
                 };
