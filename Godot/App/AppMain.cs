@@ -17,7 +17,7 @@ namespace Kmx.App
     /// 可動部（ユニットの動作モデル）は部品のまま残す。非表示モデルは KMXTool が書き出す HiddenUnitInfo.json で隠す（KMX と同じ）。
     /// カメラの操作は KMX の写し（KmxCamera）。fps の上限は project.godot の 60（KMX の MainProcess.cs と同じ）。
     /// 起動は場面を指して行う（project.godot の main_scene は評価のまま）：
-    ///   Godot --path Godot res://App/AppScene.tscn -- --project=... --glb-dir=... --hidden=...
+    ///   Godot --path Godot res://App/AppScene.tscn -- --units=UnitInfo.json --glb-dir=... --hidden=HiddenUnitInfo.json
     /// </summary>
     public partial class AppMain : Node3D
     {
@@ -31,12 +31,13 @@ namespace Kmx.App
         bool _ready;
         string _error = "";
 
-        KmxMovable _project;
+        UnitModels _units;
         HiddenModels _hidden;
         Merger _merger;
         SmallCuller _culler;
-        readonly List<(KmxMovable.Unit unit, Node3D node)> _movables = new();
-        int _movableLost;   // 引けたが、非表示モデルの中だったので可動部にしなかった物
+        readonly List<(UnitModels.Unit unit, Node3D node)> _movables = new();
+        int _movableLost;   // 引けたが、非表示モデルの中（親が外れた）だったので可動部にしなかった物
+        int _childParts;    // 可動部と一緒に動く子のモデル（部品のまま残す）
         int _glbCount, _glbFailed;
         double _loadMs;
         double _hudTimer;
@@ -49,9 +50,7 @@ namespace Kmx.App
         Selection _selection;
         int _pickable;
 
-        // 引けなかった可動部の訳（GLB をまたいだ数）
-        readonly Dictionary<KmxMovable.Unit, (int model, int group, int under)> _probe = new();
-        readonly HashSet<KmxMovable.Unit> _matchedAll = new();
+        // 引けなかった可動部（UnitInfo の path があるのに、GLB にそのノードが無い物）
         readonly List<string> _unmatched = new();
         readonly List<string> _testLog = new();
 
@@ -125,10 +124,10 @@ namespace Kmx.App
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
 
             var sw = Stopwatch.StartNew();
-            if (!string.IsNullOrEmpty(_s.Project))
+            if (!string.IsNullOrEmpty(_s.Units))
             {
-                _project = KmxMovable.Load(_s.Project);
-                if (_project.Error != null) Fail("プロジェクトの JSON を読めませんでした: " + _project.Error);
+                _units = UnitModels.Load(_s.Units);
+                if (_units.Error != null) Fail("ユニット（UnitInfo.json）を読めませんでした: " + _units.Error);
             }
             if (!string.IsNullOrEmpty(_s.Hidden))
             {
@@ -154,34 +153,30 @@ namespace Kmx.App
                 CadScene.SetLineMaterial(node, lineMat);
                 _modelRoot.AddChild(node);
 
-                // 可動部：動くユニットの動作モデル。隠さないのは、すべてのユニットの動作モデル（KMX の hiddenObjs.Remove(moveObject)）
-                if (_project != null)
-                {
-                    _movables.AddRange(_project.Match(state));
-                    // 引けなかった訳を後で書くための数（GLB をまたいで足す）
-                    foreach (var u in _project.MovingUnits)
-                    {
-                        var p = KmxMovable.Probe(state, u);
-                        _probe.TryGetValue(u, out var q);
-                        _probe[u] = (q.model + p.model, q.group + p.group, q.under + p.modelUnderGroup);
-                    }
-                }
-                if (_hidden != null)
-                {
-                    var keep = _project == null ? new HashSet<Node3D>()
-                        : new HashSet<Node3D>(_project.Match(state, _project.AllUnits).Select(x => x.node));
-                    _hidden.Apply(state, keep);
-                }
+                // 可動部：UnitInfo の path で引いた動作モデル（KMX の transform.Find(path)）。非表示で外す前に、glTF の木の上で引く。
+                // 非表示から外すのは動作モデルだけ（KMX の hiddenObjs.Remove(moveObject)）
+                var keep = _units?.Resolve(state) ?? new HashSet<Node3D>();
+                _hidden?.Apply(state, keep);
                 state.Dispose();
                 doc.Dispose();
             }
 
-            // 非表示モデルの中にあって、一緒に外れた可動部は数えない
-            foreach (var m in _movables) _matchedAll.Add(m.unit);
-            _movableLost = _movables.RemoveAll(m => !IsInstanceValid(m.node) || !m.node.IsInsideTree());
+            // 可動部：引けた動作モデルのうち、場面に残っている物（親が非表示で外れた物は、KMX でも見えない）
+            var childNodes = new List<Node3D>();
+            if (_units != null)
+            {
+                foreach (var u in _units.Units.Where(u => u.Move != null))
+                {
+                    if (!IsInstanceValid(u.Move) || !u.Move.IsInsideTree()) { _movableLost++; continue; }
+                    _movables.Add((u, u.Move));
+                    // 子のモデル：動作モデルがあるユニットの子だけが、ユニットと一緒に動く（KMX の childrenObject）
+                    childNodes.AddRange(u.Children.Where(c => IsInstanceValid(c) && c.IsInsideTree()));
+                }
+            }
 
-            // 固定部をくっつける（可動部は部品のまま）。小さい部品を描かない仕組みは、くっつけた塊の大きさの段で効く
-            var roots = new HashSet<Node3D>(_movables.Select(m => m.node));
+            // 固定部をくっつける（可動部とその子のモデルは部品のまま）。小さい部品を描かない仕組みは、くっつけた塊の大きさの段で効く
+            var roots = new HashSet<Node3D>(_movables.Select(m => m.node).Concat(childNodes));
+            _childParts = childNodes.Distinct().Count();
             roots = new HashSet<Node3D>(roots.Where(r => !roots.Any(o => o != r && o.IsAncestorOf(r))));
             // くっつけた部品は、頂点に部品の番号を入れ、材質を部品の状態を見るシェーダーに替える（部品ごとに隠す・選んだ色にするため）
             _partShader = new PartShader(CadScene.Walk(_modelRoot).OfType<MeshInstance3D>().Count());
@@ -205,7 +200,7 @@ namespace Kmx.App
             _pickable = parts.Count;
 
             if (!string.IsNullOrEmpty(_s.CheckHidden)) CheckHidden();
-            if (_project != null) WriteUnmatched();
+            if (_units != null) WriteUnmatched();
             ApplyTests();
 
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
@@ -270,19 +265,15 @@ namespace Kmx.App
             File.WriteAllText(Path.Combine(dir, $"app_hidden_check_{stamp}.txt"), sb.ToString());
         }
 
-        // 引けなかった可動部（動くユニット）と、その訳。ログと app_unmatched_<時刻>.txt に書く
+        // 引けなかった可動部（UnitInfo の path があるのに、どの GLB にもそのノードが無い物）と、引けなかった子のモデル。
+        // ログと app_unmatched_<時刻>.txt に書く（path が空の物は KMX でも動作モデル無しなので、ここには入れない）
         void WriteUnmatched()
         {
-            foreach (var u in _project.MovingUnits.Where(u => !_matchedAll.Contains(u)))
+            foreach (var u in _units.Units)
             {
-                _probe.TryGetValue(u, out var p);
-                string why =
-                    p.model == 0 ? "GLB に model の名前のノードが無い" :
-                    u.Group == "" ? $"group が空で、model の名前のノードが {p.model} 個ある（1 個の時だけ引く）" :
-                    p.group == 0 ? $"GLB に group の名前のノードが無い（model の名前のノードは {p.model} 個ある）" :
-                    p.under == 0 ? $"model の名前のノード（{p.model} 個）が、group の名前のノード（{p.group} 個）の下に無い" :
-                    "訳が分からない（数の上では引けるはず）";
-                _unmatched.Add($"{u.Name}（{u.Acts}）group={u.Group} model={u.Model}：{why}");
+                if (u.Path != "" && u.Move == null) _unmatched.Add($"{u.Name}：GLB に path のノードが無い（{u.Path}）");
+                if (u.ChildrenFound < u.ChildPaths.Count)
+                    _unmatched.Add($"{u.Name}：子のモデル {u.ChildPaths.Count - u.ChildrenFound} / {u.ChildPaths.Count} が GLB に無い");
             }
             foreach (var t in _unmatched) GD.Print("[KMX] 引けなかった可動部: " + t);
             var dir = _s.OutDirAbsolute;
@@ -336,6 +327,15 @@ namespace Kmx.App
         async System.Threading.Tasks.Task ShotAsync()
         {
             for (int i = 0; i < 30; i++) await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            // 画面の数字を消して描画呼び出し・三角形を記録する（数字を出したままだと描画呼び出しが約 400 増える）
+            bool hudWas = _hudPanel.Visible;
+            _hudPanel.Visible = false;
+            for (int i = 0; i < 10; i++) await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
+            var draws = RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TotalDrawCallsInFrame);
+            var tris = RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TotalPrimitivesInFrame);
+            GD.Print($"[KMX] 描画（画面の数字なし）: 描画呼び出し {draws:N0}・描く三角形 {tris:N0}");
+            _hudPanel.Visible = hudWas;
+            for (int i = 0; i < 5; i++) await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             var dir = _s.OutDirAbsolute;
             Directory.CreateDirectory(dir);
             var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
@@ -376,8 +376,9 @@ namespace Kmx.App
             sb.AppendLine($"GLB {_glbCount - _glbFailed}/{_glbCount}   読み込み {_loadMs / 1000:0.0} 秒");
             if (_hidden != null)
                 sb.AppendLine($"非表示モデル: 外した部品 {_hidden.RemovedInstances:N0}（行 {_hidden.RowsUsed}/{_hidden.RowsTotal}・カバー {_hidden.RowsCover} は表示）");
-            if (_project != null)
-                sb.AppendLine($"可動部: {_movables.Count}（動くユニット {_project.MovingUnits.Count}" + (_movableLost > 0 ? $"・非表示モデルの中 {_movableLost}" : "") + "）");
+            if (_units != null)
+                sb.AppendLine($"可動部: {_movables.Count}・一緒に動く子のモデル {_childParts}（UnitInfo のユニット {_units.Units.Count}：path 有 {_units.WithPath}・空 {_units.EmptyPath}" +
+                              (_movableLost > 0 ? $"・非表示モデルの中 {_movableLost}" : "") + "）");
             if (_merger != null)
                 sb.AppendLine($"固定部: くっつけた部品 {_merger.SourceInstances:N0} → 塊 {_merger.MergedMeshes:N0}");
             if (_culler != null)

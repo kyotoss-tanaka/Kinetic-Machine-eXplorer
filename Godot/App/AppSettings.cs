@@ -9,7 +9,7 @@ namespace Kmx.App
 {
     /// <summary>
     /// アプリの起動の引数（Godot の引数の "--" の後ろに書く）。
-    ///   --project=パス      KMX のプロジェクトの JSON（可動部＝ユニットの動作モデルを決める）
+    ///   --units=パス        KMXTool が書き出した UnitInfo.json（可動部＝ユニットの動作モデルを、KMX と同じに path で引く）
     ///   --glb-dir=フォルダ  読む GLB のフォルダ（下のフォルダも含めて、名前の順に読む）
     ///   --hidden=パス       KMXTool が書き出した HiddenUnitInfo.json（KMX の非表示モデル）
     ///   --check-hidden=パス Unity 版で非表示だった部品の経路の一覧（hidden_paths.txt）。外した物と比べて、違いを書き出す（確かめ用）
@@ -21,7 +21,7 @@ namespace Kmx.App
     /// </summary>
     public sealed class AppSettings
     {
-        public string Project = "";
+        public string Units = "";
         public string GlbDir = "";
         public string Hidden = "";
         public string CheckHidden = "";
@@ -50,7 +50,7 @@ namespace Kmx.App
                 var val = eq < 0 ? "" : body.Substring(eq + 1).Trim('"');
                 switch (key)
                 {
-                    case "project": s.Project = val; break;
+                    case "units": s.Units = val; break;
                     case "glb-dir": s.GlbDir = val; break;
                     case "hidden": s.Hidden = val; break;
                     case "check-hidden": s.CheckHidden = val; break;

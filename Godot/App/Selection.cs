@@ -15,7 +15,7 @@ namespace Kmx.App
     /// - MouseUpEvent：Ctrl＋右クリック（押して離すまで 5px 以内）で解除
     /// - CanvasMenuAssemblyScript.SetAssembly → SelectObject：色を替えるのは、押した部品を含む一番深い動作ユニット（無ければ押した部品）の下の、
     ///   描く物すべて。色は (1, 1/3, 0)・不透明
-    /// 動作ユニットは、今はプロジェクトの JSON から引いた動作モデル（KmxMovable。名前の組で引いた物で、KMX のコードの写しではない）で代えている。
+    /// 動作ユニットは、UnitInfo.json の path で引いた動作モデル（UnitModels。KMX の transform.Find(path) の写し）。
     /// </summary>
     public sealed class Selection
     {
