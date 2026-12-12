@@ -31,6 +31,8 @@ using Kmx.Core.Settings;
 using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
 using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
 using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
+using ChuckUnitSetting = Kmx.Core.Settings.ChuckUnitSetting<Parameters.UnitSetting>;
+using ChuckUnit = Kmx.Core.Settings.ChuckUnit<Parameters.UnitSetting>;
 
 namespace Parameters
 {

@@ -10,6 +10,8 @@ using Kmx.Core.Motion;
 using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
 using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
 using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
+using ChuckUnitSetting = Kmx.Core.Settings.ChuckUnitSetting<Parameters.UnitSetting>;
+using ChuckUnit = Kmx.Core.Settings.ChuckUnit<Parameters.UnitSetting>;
 
 public class MotionInternal : AxisMotionBase
 {

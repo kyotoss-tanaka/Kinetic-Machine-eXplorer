@@ -12,6 +12,8 @@ using UnityEngine.UI;
 //using static OVRPlugin;
 using Pipelines.Sockets.Unofficial.Arenas;
 using MongoDB.Driver;
+using ChuckUnitSetting = Kmx.Core.Settings.ChuckUnitSetting<Parameters.UnitSetting>;
+using ChuckUnit = Kmx.Core.Settings.ChuckUnit<Parameters.UnitSetting>;
 
 public class AxisMotionBase : KinematicsBase
 {
