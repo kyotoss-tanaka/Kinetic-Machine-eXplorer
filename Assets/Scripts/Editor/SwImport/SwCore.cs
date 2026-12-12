@@ -57,7 +57,10 @@ namespace Kmx.SwImport
                     list.Add(new Stream1 { Name = name, Data = o.ToArray(), Offset = at, CSize = (int)csize, USize = usize, F1 = f1, A = a });
                     seen.Add(name);
                 }
+                // 頭の印の当たりで探すので、流れでない所も拾う。展開できない物は捨てる
+                // （.NET は InvalidDataException、Unity の Mono は IOException「Corrupted data」を投げる）
                 catch (InvalidDataException) { }
+                catch (IOException) { }
             }
             return list;
         }
