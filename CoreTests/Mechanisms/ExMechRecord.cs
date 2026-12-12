@@ -79,12 +79,39 @@ namespace Kmx.CoreTests.Mechanisms
                 Unit = root.GetProperty("unit").GetString() ?? "",
                 Kind = root.GetProperty("kind").GetString() ?? "",
             };
-            var input = root.GetProperty("input");
+            ReadInput(root.GetProperty("input"), r);
+            var a = root.GetProperty("answer");
+            ReadSamples(a, r);
+            r.LogLine = a.GetProperty("logLine").GetString() ?? "";
+            r.LogFull = a.GetProperty("logFull").GetString() ?? "";
+            return r;
+        }
+
+        /// <summary>
+        /// ピストンクランク・揺動の答え（piston_／swing_*.json）の "pose" を読む（refine-URP 5e9ab01 の ExMechTestRecord.StrokePose）。
+        /// 形：{ "input": { "slots", "workSpace", "fields" }, "inputKind": "stroke", "lo", "hi", "fields", "samples": [..] }（ログの行は無い）。
+        /// pose が無い（解けなかった時・5e9ab01 より前の書き出し）時は null
+        /// </summary>
+        public static ExMechRecord LoadPose(string path, string kind)
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("answer", out var a) || !a.TryGetProperty("pose", out var pose) || pose.ValueKind != JsonValueKind.Object) return null;
+            var r = new ExMechRecord { Unit = root.GetProperty("unit").GetString() ?? "", Kind = kind };
+            ReadInput(pose.GetProperty("input"), r);
+            ReadSamples(pose, r);
+            return r;
+        }
+
+        static void ReadInput(JsonElement input, ExMechRecord r)
+        {
             foreach (var s in input.GetProperty("slots").EnumerateArray()) r.InputSlots.Add(SlotOf(s));
             r.WorkSpace = PoseOf(input.GetProperty("workSpace"));
             r.InputFields = FieldsOf(input.GetProperty("fields"));
+        }
 
-            var a = root.GetProperty("answer");
+        static void ReadSamples(JsonElement a, ExMechRecord r)
+        {
             r.InputKind = a.GetProperty("inputKind").GetString() ?? "";
             r.Lo = F(a.GetProperty("lo"));
             r.Hi = F(a.GetProperty("hi"));
@@ -102,9 +129,6 @@ namespace Kmx.CoreTests.Mechanisms
                 foreach (var x in s.GetProperty("slots").EnumerateArray()) smp.Slots.Add(SlotOf(x));
                 r.Samples.Add(smp);
             }
-            r.LogLine = a.GetProperty("logLine").GetString() ?? "";
-            r.LogFull = a.GetProperty("logFull").GetString() ?? "";
-            return r;
         }
 
         // ── 値の読み方（"型.名前" で引く。無い時は例外） ──
