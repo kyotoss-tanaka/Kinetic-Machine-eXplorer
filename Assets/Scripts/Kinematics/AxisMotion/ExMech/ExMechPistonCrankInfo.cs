@@ -1,6 +1,10 @@
 ﻿using System.Collections.Generic;
 using Kmx.Core.Mechanisms;
 using UnityEngine;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
 
 /// <summary>
 /// ピストンクランク機構（type 5。2026-12-12）：固定のシリンダのロッド（主軸・直動）の先からコンロッドを通して、クランクを回す機構。

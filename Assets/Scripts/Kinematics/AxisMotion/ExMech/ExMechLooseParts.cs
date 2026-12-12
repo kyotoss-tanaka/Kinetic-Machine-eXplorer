@@ -2,6 +2,10 @@
 using System.Linq;
 using Parameters;
 using UnityEngine;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
 
 /// <summary>
 /// 拡張機構の腕に付いているのに、CAD では腕の部品の中ではなく、その上の組立の直下に置かれている部品（継手・配管など）を、

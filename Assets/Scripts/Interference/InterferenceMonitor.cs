@@ -8,6 +8,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using Parameters;
 using UnityEngine;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
 
 namespace KMX.Interference
 {

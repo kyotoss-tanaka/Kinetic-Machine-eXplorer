@@ -11,6 +11,10 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 using PixyzMetadata = UnityEngine.Pixyz.UnitySDK.Components.Metadata;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
 
 /// <summary>
 /// サーボの軸ごとに、モータの回転数・トルク・推定負荷率を KMX の動きから出す（Ctrl+Shift+T で表）。

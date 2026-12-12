@@ -1,6 +1,10 @@
 ﻿using System.Collections.Generic;
 using Kmx.Core.Mechanisms;
 using UnityEngine;
+using Kmx.Core.Settings;
+using ExMechSetting = Kmx.Core.Settings.ExMechSetting<UnityEngine.GameObject>;
+using ExMechModel = Kmx.Core.Settings.ExMechModel<UnityEngine.GameObject>;
+using ExMechChildren = Kmx.Core.Settings.ExMechChildren<UnityEngine.GameObject>;
 
 /// <summary>
 /// 揺動機構：直動軸（シリンダ/直動モータ）の伸縮で揺動アームを振る機構。
