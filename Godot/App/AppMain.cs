@@ -215,8 +215,8 @@ namespace Kmx.App
             // ユニットの入れ物・拡張機構の親子（KMX の読み込みと同じ順。くっつける前に組む）。
             // KMX は非表示を無効にするだけなので、非表示の部品も入れて組み（腕に付ける部品の数え方も同じ）、外すのはその後
             var builtRoots = BuildUnits();
-            _hidden?.RemovePending();
-            builtRoots = builtRoots.Where(n => IsInstanceValid(n) && n.IsInsideTree()).ToList();
+            _hidden?.RemovePending(MechKeepNodes());
+            builtRoots = builtRoots.Where(n => IsInstanceValid(n) && n.IsInsideTree() && n.IsVisibleInTree()).ToList();
             if (_build != null)
             {
                 _mechs = new ExMechRuntime(_build);
@@ -231,10 +231,10 @@ namespace Kmx.App
             {
                 foreach (var u in _units.Units.Where(u => u.Move != null))
                 {
-                    if (!IsInstanceValid(u.Move) || !u.Move.IsInsideTree()) { _movableLost++; continue; }
+                    if (!IsInstanceValid(u.Move) || !u.Move.IsInsideTree() || !u.Move.IsVisibleInTree()) { _movableLost++; continue; }
                     _movables.Add((u, u.Move));
                     // 子のモデル：動作モデルがあるユニットの子だけが、ユニットと一緒に動く（KMX の childrenObject）
-                    childNodes.AddRange(u.Children.Where(c => IsInstanceValid(c) && c.IsInsideTree()));
+                    childNodes.AddRange(u.Children.Where(c => IsInstanceValid(c) && c.IsInsideTree() && c.IsVisibleInTree()));
                 }
             }
 
@@ -457,6 +457,7 @@ namespace Kmx.App
                     $"{_modelRoot.GetPathTo(sel)}（{(_merger.PartIndex.ContainsKey(sel) ? "くっつけた部品" : "部品のまま")}）" +
                     (_selection.Colored != null && _selection.Colored != sel ? $"・色を替えた動作ユニット {_selection.Colored.Name}" : "")));
             }
+            if (_s.TestManual) TestManual();
             foreach (var t in _testLog) GD.Print("[KMX] 確かめ: " + t);
             foreach (var h in _s.TestHide)
             {
@@ -465,6 +466,44 @@ namespace Kmx.App
                 if (root == null) { Fail("--test-hide の部品が見つかりません: " + h); continue; }
                 foreach (var mi in CadScene.Walk(root).OfType<MeshInstance3D>()) _selection.SetHidden(mi, true);
             }
+        }
+
+        /// <summary>
+        /// --test-manual：機構のあるユニットごとに、主軸を手で動かす所の下の端・上の端へ動かして機構を置き直し、
+        /// 機構の部品（主軸と各部位のモデル）がどれだけ動いたかを書き出す。最後は上の端に置き、最後に動かした機構の部位を選んだ形で残す
+        /// </summary>
+        void TestManual()
+        {
+            if (_mechs == null) { _testLog.Add("手で動かす: 機構が無い"); return; }
+            MeshInstance3D last = null;
+            foreach (var m in _mechs.Mechs)
+            {
+                var u = m.Unit;
+                var head = $"手で動かす {MechTypeName(u.ex.type)} {u.Def.name}: ";
+                var manual = MainAxisManual.For(u, ManualMechStatus(u));
+                if (manual == null || !manual.CanMove) { _testLog.Add(head + "動かない（" + (manual?.Reason ?? "ユニットなし") + "）"); continue; }
+                var parts = u.ex.axisInfos.Select(a => a.model).Prepend(u.ex.mainAxis?.model).OfType<NodeFrame>()
+                    .Where(f => IsInstanceValid(f.Node)).Distinct().ToList();
+                List<Vector3> Pose() => parts.Select(f => f.Node.GlobalPosition).ToList();
+                float lo = float.IsInfinity(manual.Min) ? manual.Origin - 20 : manual.Min, hi = float.IsInfinity(manual.Max) ? manual.Origin + 20 : manual.Max;
+                // 回転で 360° の幅だと端と端は同じ姿勢なので、下の端から幅の半分まで動かす
+                if (manual.UnitText == "°" && hi - lo >= 359.9f) hi = (lo + hi) / 2;
+                manual.Set(lo);
+                _mechs.Renew();
+                var a0 = Pose();
+                manual.Set(hi);
+                _mechs.Renew();
+                var a1 = Pose();
+                var moved = a0.Zip(a1, (p, q) => p.DistanceTo(q) * 1000).ToList();
+                _testLog.Add(head + $"{lo:0.##}→{hi:0.##}{manual.UnitText} で、部品の動き " + string.Join("・", moved.Select(d => $"{d:0.#}mm")) +
+                             $"（主軸と部位 {parts.Count} 個。{m.Status}）");
+                foreach (var f in parts.Skip(1))
+                {
+                    last = CadScene.Walk(f.Node).OfType<MeshInstance3D>().FirstOrDefault(mi => mi.IsVisibleInTree()) ?? last;
+                    if (last != null) break;
+                }
+            }
+            if (last != null) _selection.Select(last);
         }
 
         void Fail(string msg)
@@ -553,7 +592,7 @@ namespace Kmx.App
             sb.AppendLine($"fps {Engine.GetFramesPerSecond():0}   描画 {RenderMethod()}");
             sb.AppendLine($"GLB {_glbCount - _glbFailed}/{_glbCount}   読み込み {_loadMs / 1000:0.0} 秒");
             if (_hidden != null)
-                sb.AppendLine($"非表示モデル: 外した部品 {_hidden.RemovedInstances:N0}（行 {_hidden.RowsUsed}/{_hidden.RowsTotal}・カバー {_hidden.RowsCover} は表示）");
+                sb.AppendLine($"非表示モデル: 外した部品 {_hidden.RemovedInstances:N0}（行 {_hidden.RowsUsed}/{_hidden.RowsTotal}・カバー {_hidden.RowsCover} は表示）" + (_hidden.KeptHidden > 0 ? $"・機構の部品を含むので外さず見えなくした {_hidden.KeptHidden}" : ""));
             if (_units != null)
                 sb.AppendLine($"可動部: {_movables.Count}・一緒に動く子のモデル {_childParts}（UnitInfo のユニット {_units.Units.Count}：path 有 {_units.WithPath}・空 {_units.EmptyPath}" +
                               (_movableLost > 0 ? $"・非表示モデルの中 {_movableLost}" : "") + "）");
@@ -588,6 +627,33 @@ namespace Kmx.App
                       "R＝最初の位置  O＝視点の初期化  F＝フォーカス  Shift＋F＝選んだ部品を回転中心に  H＝この表示\n" +
                       "K・J・N＝選んだ動作ユニットの主軸を手で動かす（仮。左下に案内）");
             _hud.Text = sb.ToString().Replace("\r\n", "\n");   // Windows の改行のままだと行が空く
+        }
+
+        /// <summary>
+        /// 非表示でも外さない、機構が位置を読む・置く部品（主軸・各部位のモデル・回転中心の部品・ピボット・指令のダミー・作業エリア）。
+        /// KMX では非表示は無効にするだけなので、隠れた回転中心の部品の位置も読める（7603 のピストンクランクで要る）
+        /// </summary>
+        HashSet<Node> MechKeepNodes()
+        {
+            var keep = new HashSet<Node>();
+            if (_build == null) return keep;
+            void Add(IFrame f)
+            {
+                if (f is NodeFrame nf && IsInstanceValid(nf.Node)) keep.Add(nf.Node);
+            }
+            foreach (var ex in _build.Units.Select(u => u.ex).Where(e => e != null))
+            {
+                Add(ex.workSpace);
+                Add(ex.commandModel);
+                Add(ex.driveObject);
+                foreach (var a in new[] { ex.mainAxis, ex.guideAxis, ex.pntAAxis, ex.sliderAxis }.Concat(ex.axisInfos).Where(a => a != null))
+                {
+                    Add(a.model);
+                    Add(a.pivotSource);
+                    Add(a.pivot);
+                }
+            }
+            return keep;
         }
 
         /// <summary>選んだ部品を含む、一番奥の動作ユニット（入れ物のノードを親へたどる）</summary>
@@ -625,7 +691,9 @@ namespace Kmx.App
                     sb.AppendLine(_manual.Reason);
                 else
                 {
-                    sb.AppendLine($"今の値: {_manual.Value:0.##}{_manual.UnitText}（原点 {_manual.Origin:0.##}{_manual.UnitText}）");
+                    // 小さな負の数が「-0」と出ないように丸めてから書く
+                    static string N(float v) => (MathF.Round(v, 2) + 0f).ToString("0.##");
+                    sb.AppendLine($"今の値: {N(_manual.Value)}{_manual.UnitText}（原点 {N(_manual.Origin)}{_manual.UnitText}）");
                     foreach (var line in _manual.Note.Split('\n').Where(l => l != "")) sb.AppendLine(line);
                     if (u.ex != null) sb.AppendLine("機構は主軸に付いて動きます");
                     sb.Append("K＝＋へ  J＝−へ（押している間）  N＝原点へ");

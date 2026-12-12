@@ -131,11 +131,15 @@ namespace Kmx.App
 
         readonly List<Node3D> _pending = new();
 
+        /// <summary>外さず見えなくした物（機構の部品を含むため）の数</summary>
+        public int KeptHidden { get; private set; }
+
         /// <summary>
         /// Mark で取っておいたノード（とその下）を場面から外す。組んだ後の今の親子で、外側から外す
-        /// （付け替えで外の物の下から出た物は残り、外す物の下に入った物は一緒に外れる。KMX の無効と同じ）
+        /// （付け替えで外の物の下から出た物は残り、外す物の下に入った物は一緒に外れる。KMX の無効と同じ）。
+        /// keep（機構が位置を読む・置く部品）を含む物は外さず見えなくするだけ（KMX の無効と同じく、位置は読め、親に付いて動く。数えは同じ）
         /// </summary>
-        public void RemovePending()
+        public void RemovePending(ISet<Node> keep = null)
         {
             var valid = _pending.Where(GodotObject.IsInstanceValid).ToList();
             _pending.Clear();
@@ -148,6 +152,12 @@ namespace Kmx.App
             }).ToList();
             foreach (var n in outer)
             {
+                if (keep != null && keep.Any(k => k == n || n.IsAncestorOf(k)))
+                {
+                    if (n is Node3D n3) n3.Visible = false;
+                    KeptHidden++;
+                    continue;
+                }
                 n.GetParent()?.RemoveChild(n);
                 n.Free();
             }

@@ -55,7 +55,8 @@ namespace Kmx.App
             }
         }
 
-        static bool InScene(IFrame f) => f is NodeFrame nf && GodotObject.IsInstanceValid(nf.Node) && nf.Node.IsInsideTree();
+        // 非表示の中の機構は、部品を残しても見えなくしただけ（KMX の無効と同じく動かさない）
+        static bool InScene(IFrame f) => f is NodeFrame nf && GodotObject.IsInstanceValid(nf.Node) && nf.Node.IsInsideTree() && nf.Node.IsVisibleInTree();
 
         void InitParallel(Mech m)
         {

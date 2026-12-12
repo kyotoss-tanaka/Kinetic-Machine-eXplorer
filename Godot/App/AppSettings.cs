@@ -21,6 +21,7 @@ namespace Kmx.App
     ///   --small-cull-pct=N  画面の高さの何 % より小さく映ったら描かないか（KMX と同じ 1）
     ///   --test-select=経路の終わり  その部品を選んだ形で始める（確かめ用）
     ///   --test-hide=経路の終わり;…  その部品（とその下）を隠した形で始める（くっつけた部品はシェーダーで。確かめ用）
+    ///   --test-manual=1     機構のあるユニットの主軸を手で動かす所で端から端（回転で 360° の幅なら半分）まで動かし、機構の部品が付いて動いたかを書き出す（確かめ用。最後の機構の部品を選んだ形で残す）
     /// </summary>
     public sealed class AppSettings
     {
@@ -36,6 +37,7 @@ namespace Kmx.App
         public bool Shot;
         public float SmallCullPct = 1f;
         public string TestSelect = "";
+        public bool TestManual;
         public List<string> TestHide = new();
         public List<Vector2> TestClick = new();   // --test-click=x,y;x,y  その画面の位置を Ctrl＋左クリックした形で始める
         public List<Vector2> TestHideAt = new();  // --test-hide-at=x,y;…  その画面の位置で一番手前の部品を隠した形で始める
@@ -66,6 +68,7 @@ namespace Kmx.App
                     case "out": s.OutDir = val; break;
                     case "shot": s.Shot = val == "" || val == "1"; break;
                     case "test-select": s.TestSelect = val; break;
+                    case "test-manual": s.TestManual = val == "" || val == "1"; break;
                     case "test-click": s.TestClick.AddRange(Points(val)); break;
                     case "test-hide-at": s.TestHideAt.AddRange(Points(val)); break;
                     case "test-hide": s.TestHide.AddRange(val.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
