@@ -146,6 +146,58 @@ Core は数値を受け取って数値を返すだけにします。ログ・時
 6. 通信（ComProtocolBase を分ける・TagStore）。
 7. モータ負荷の計算（MotorLoadCalc）。
 
+### 3.1 後日：リニア（MotionLinear）とバケット（AxisMotionBase）の案
+
+2026-12-14 に田中さんが「今リニアもバケットもないので後日にしましょう」と決めたので、案だけ残します。調べた時点は 53378aa です。
+
+**分け方**
+- **MotionLinear（3,402 行）**：ムーバーの動きとポイントの処理は、エンジンに依りません。ここを Core に移せます。
+- **AxisMotionBase（3,655 行）**：ほとんどがシーンの物を扱うので、Unity に残します。シーンの物とは、部品の付け替え・バケットの物・ワークの付け外し・プッシャ・干渉です。移すのは、経路の形と、経路の上の位置を出す計算だけです。
+
+**移す順**（コミットは分けます）
+
+① **設定の型を `Kmx.Core.Settings` に移す。**
+   - 対象：`LinearSetting`（ポイントなど）と、`BacketSetting`（PathElement・ループ長・開始位置のオフセット・倍率）。
+   - 6332cdf と同じやり方で、JSON の名前と並びは変えません。移す前と後の JSON を比べます。
+
+② **リニアの計算を `Kmx.Core.Motion.LinearPlan`（仮の名前）に移す。**
+   - 移す物：
+     - 速度カーブ：`GenerateProfile`・`MotionPoint`
+     - ムーバーの動き：`SetMotion`・`RenewPosition`（前のムーバーに当たる所も）・`GetPosition`
+     - 停止ポイント：`StopPoint`
+     - ポイントの処理：`PointInfo.RenewProcess`（処理・補給・TP/TPE/MTP/MTPE）
+     - ポイントの判定とムーバーの割り当て：`FixedUpdate` の中で、時間を分けて回す所
+     - ポイントの作り方：`CreatePointInfo`・`InitPosition`
+   - 受け渡し：
+     - Core に渡す物：サイクル [ms] と、タグの値を引く関数。
+     - Core が返す物：ムーバーの位置（ループの上の距離 m）と、完了タグに出す値。
+   - Unity に残す物：
+     - タグの読み書き
+     - ムーバーの物と姿勢
+     - 状態の玉・マーカー・経路の線
+     - ワークを運ぶ所
+     - シャトル制御（位置タグの所に置くだけ）
+   - 名前：`CanvasMenuActUnitScript` は `MotionLinear.MoverInfo`・`PointInfo` を読みます。Unity 側には同じ名前の型を、Core の型から派生させて残します。
+
+③ **経路の計算を `Kmx.Core.Motion.PathGeometry`（仮の名前）に移す。**
+   - 移す物：
+     - 2D の外形：`ConvexHull2D`・`OffsetOutline`・`FindTangent`・`Centroid`・`NearestIndex`・`To2D`・`To3D`
+     - 中心線：`ClusterToCenterLine`
+     - 長さの換算：`LoopScaler`
+     - 経路の上の位置と向き：`GetPositionOnLoop`・`GetPositionOnPath`・`GetLinearPositionOnPath`
+   - `CreatePathPointsFromElements` は分けます。Transform から点を集める所は Unity に残し、点の並びから経路を作る所を Core に移します。
+
+④ **AxisMotionBase の残りは Unity に残す。**
+   - `RenewMoveDir`（軸の番号から向きを決めるだけ）だけは、Core に小さな関数を足します。
+
+**確かめ方**
+- 7603 には、バケットとリニアのユニットがありません。
+- 先に、試験の数字を書き出す仕組みを足します。
+  - `linear_<ユニット>.json`：フレームごとのサイクル・タグの値・ムーバーの位置・完了タグ
+  - `path_<ユニット>.json`：経路の点・全長・決まった距離ごとの位置と向き
+- リニアかバケットのある案件（田中さんが選ぶ）を 1 度再生してもらい、その記録を移す前の答えにします。
+- 確かめるのは 2 通りです。記録と比べることと、移す前のコードと Core をビットまで比べることです。MotionInternal（53378aa）と同じやり方です。
+
 ## 4. Unity の型の置き換え方と座標の向き
 
 ### 4.1 型
