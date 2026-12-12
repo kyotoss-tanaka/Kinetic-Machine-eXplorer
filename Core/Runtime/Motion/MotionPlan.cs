@@ -8,7 +8,34 @@ using Vector3 = Kmx.Core.Math3D.Vec3;
 namespace Kmx.Core.Motion
 {
     /// <summary>
-    /// 動作の曲線（1 ms ごとの進み。2026-12-13 Unity の MotionInternal.ActionCurveInfo から、動きを変えずに移した。動作の IO は呼ぶ側が持つ）
+    /// float の計算の丸め方をそろえる（2026-12-14）。
+    /// Unity の Mono は、float の式の途中を double で計算し、フィールド・リスト・引数に入れる時に float にする。
+    /// ローカル変数は、JIT がレジスタに double のまま持つことがあり、丸めるかどうかがメソッドの形で変わる（同じ式でも、置かれた所で答えが違う）。
+    /// .NET（Godot）・IL2CPP は演算の一つずつを float にするので、同じ式でも答えがわずかに違う（7603 で曲線の 1e-5 の丸めの境・加速度から解く速さなど）。
+    /// そこで、2 つ以上の演算がある式は明示的に double で計算し、ローカル・フィールド・リスト・引数・戻り値に入れる値には (float) を必ず書く。
+    /// こうすると Mono・.NET のどちらでもビットまで同じ答えになり、7603 の記録（Unity の答え）とすべて一致する。
+    /// 演算が 1 つの式は、double で計算して float にしても float で計算しても同じ値になる
+    /// </summary>
+    internal static class Fp
+    {
+        /// <summary>Unity の Vector3.Distance（差は float、2 乗の和は double）</summary>
+        public static float Distance(Vector3 a, Vector3 b)
+        {
+            float dx = (float)(a.x - b.x), dy = (float)(a.y - b.y), dz = (float)(a.z - b.z);
+            return (float)Math.Sqrt((double)dx * dx + (double)dy * dy + (double)dz * dz);
+        }
+
+        /// <summary>Unity の Vector3.normalized（長さの 2 乗の和は double）</summary>
+        public static Vector3 Normalized(Vector3 v)
+        {
+            float mag = (float)Math.Sqrt((double)v.x * v.x + (double)v.y * v.y + (double)v.z * v.z);
+            return mag > Vector3.kEpsilon ? v / mag : Vector3.zero;
+        }
+    }
+
+    /// <summary>
+    /// 動作の曲線（1 ms ごとの進み。2026-12-13 Unity の MotionInternal.ActionCurveInfo から、動きを変えずに移した。動作の IO は呼ぶ側が持つ）。
+    /// 式の丸め方は Fp の説明のとおり
     /// </summary>
     public class ActionCurve
     {
@@ -81,10 +108,10 @@ namespace Kmx.Core.Motion
             else
             {
                 int t1 = (int)Math.Floor(time);
-                float t2 = time - t1;
+                float t2 = (float)(time - t1);
                 float d1 = actCurve[t1];
                 float d2 = actCurve[t1 + 1];
-                pos = (d2 - d1) * t2 + d1;
+                pos = (float)(((double)d2 - d1) * t2 + d1);
             }
             return false;
         }
@@ -100,13 +127,13 @@ namespace Kmx.Core.Motion
             var k = 1f / (4f + pi);
             if (t <= 0.125f)
             {
-                return k * (pi * t - 0.25f * Mathf.Sin(4f * pi * t));
+                return (float)(k * ((double)pi * t - 0.25f * (double)Mathf.Sin((float)(4f * pi * t))));
             }
             if (t <= 0.875f)
             {
-                return k * (2f + pi * t - 2.25f * Mathf.Sin(pi / 3f + 4f * pi * t / 3f));
+                return (float)(k * (2.0 + (double)pi * t - 2.25f * (double)Mathf.Sin((float)(pi / 3f + (double)(4f * pi) * t / 3f))));
             }
-            return k * (4f + pi * t - 0.25f * Mathf.Sin(4f * pi * t));
+            return (float)(k * (4.0 + (double)pi * t - 0.25f * (double)Mathf.Sin((float)(4f * pi * t))));
         }
 
         /// <summary>
@@ -125,19 +152,19 @@ namespace Kmx.Core.Motion
             dclTime = action.dclTime;
             maxSpd = action.velocity / Thousand;
             float stroke = Math.Abs(action.stroke);
-            float acc_Msec = action.aclVal / Million;
-            float dcc_Msec = action.dclVal / Million;
+            float acc_Msec = (float)(action.aclVal / Million);
+            float dcc_Msec = (float)(action.dclVal / Million);
 
             // 定数は事前計算しておく
-            float mul_maxV_Msec_mTa = maxSpd * aclTime;
-            float strokeA = mul_maxV_Msec_mTa / 2f;
-            float mTe = totalTime - aclTime - dclTime;
-            float mul_maxV_Msec_mTe = maxSpd * mTe;
-            float sub_mTb_mMoveT = dclTime - totalTime;
-            float sub_mMoveT_mTb = totalTime - dclTime;
-            float strokeAB = strokeA + mul_maxV_Msec_mTe;
-            float maxV_Msec_Double = 2 * maxSpd;
-            float beforMMoveT = totalTime - 1;
+            float mul_maxV_Msec_mTa = (float)(maxSpd * aclTime);
+            float strokeA = (float)(mul_maxV_Msec_mTa / 2f);
+            float mTe = (float)((double)totalTime - aclTime - dclTime);
+            float mul_maxV_Msec_mTe = (float)(maxSpd * mTe);
+            float sub_mTb_mMoveT = (float)(dclTime - totalTime);
+            float sub_mMoveT_mTb = (float)(totalTime - dclTime);
+            float strokeAB = (float)(strokeA + mul_maxV_Msec_mTe);
+            float maxV_Msec_Double = (float)(2 * maxSpd);
+            float beforMMoveT = (float)(totalTime - 1);
 
             if (action.curve == 1)
             {
@@ -149,7 +176,7 @@ namespace Kmx.Core.Motion
                 // 加速・減速がどちらも 0 などで作れない時は、動作時間の中を 1 本の変形正弦曲線で動かす
                 for (int elapsedT = 0; elapsedT < totalTime; elapsedT++)
                 {
-                    actCurve.Add((stroke == 0) ? 0 : Mathf.Round(st * ModifiedSine(elapsedT / totalTime) * 100000f) / 100000f);
+                    actCurve.Add((stroke == 0) ? 0 : (float)(Mathf.Round((float)((double)st * ModifiedSine((float)(elapsedT / totalTime)) * 100000f)) / 100000f));
                 }
                 return;
             }
@@ -173,25 +200,25 @@ namespace Kmx.Core.Motion
                     if (elapsedT <= aclTime)
                     {
                         // 加速時間 0（加速度が無限大）の 0 ms 目は ∞×0＝NaN になるので 0
-                        move = (elapsedT == 0) ? 0f : (acc_Msec * elapsedT * elapsedT) / 2f;
-                        move = Mathf.Round(move * (st / stroke) * 100000f) / 100000f;
+                        move = (elapsedT == 0) ? 0f : (float)(((double)acc_Msec * elapsedT * elapsedT) / 2f);
+                        move = (float)(Mathf.Round((float)((double)move * ((double)st / stroke) * 100000f)) / 100000f);
                     }
                     // 台形左側の三角形 + tは台形真ん中の四角形内
                     else if (elapsedT > aclTime && elapsedT <= sub_mMoveT_mTb)
                     {
-                        move = strokeA + maxSpd * (elapsedT - aclTime);
-                        move = Mathf.Round(move * (st / stroke) * 100000f) / 100000f;
+                        move = (float)(strokeA + (double)maxSpd * (elapsedT - (double)aclTime));
+                        move = (float)(Mathf.Round((float)((double)move * ((double)st / stroke) * 100000f)) / 100000f);
                     }
                     // 台形左側の三角形 + 台形真ん中の四角形 + tは台形右側の三角形内
                     else if (sub_mMoveT_mTb < elapsedT && elapsedT != beforMMoveT)
                     {
-                        move = strokeAB + (maxV_Msec_Double - dcc_Msec * (elapsedT + sub_mTb_mMoveT)) * (elapsedT + sub_mTb_mMoveT) / 2f;
-                        move = Mathf.Round(move * (st / stroke) * 100000f) / 100000f;
+                        move = (float)(strokeAB + ((double)maxV_Msec_Double - (double)dcc_Msec * (elapsedT + (double)sub_mTb_mMoveT)) * (elapsedT + (double)sub_mTb_mMoveT) / 2f);
+                        move = (float)(Mathf.Round((float)((double)move * ((double)st / stroke) * 100000f)) / 100000f);
                     }
                     // tは終点：台形自体の面積(全ストローク)
                     else
                     {
-                        move = Mathf.Round(st * 100000f) / 100000f;
+                        move = (float)(Mathf.Round((float)(st * 100000f)) / 100000f);
                     }
                     actCurve.Add(move);
                 }
@@ -215,7 +242,7 @@ namespace Kmx.Core.Motion
         private static float RampArea(float tau, bool ms)
         {
             tau = Mathf.Clamp01(tau);
-            return ms ? 2f * MsRampArea * ModifiedSine(tau / 2f) : tau * tau / 2f;
+            return ms ? (float)((double)(2f * MsRampArea) * ModifiedSine((float)(tau / 2f))) : (float)((double)tau * tau / 2f);
         }
 
         /// <summary>
@@ -236,7 +263,7 @@ namespace Kmx.Core.Motion
             }
             v0 = Math.Max(0f, v0);
             var c = ms ? MsRampArea : 0.5f;
-            var e = 1f - c;
+            var e = (float)(1f - c);
             float ta, td, vm;
             if (timeMode)
             {
@@ -246,51 +273,51 @@ namespace Kmx.Core.Motion
                 {
                     return false;
                 }
-                var den = T - (ta + td) * e;
+                var den = (float)((double)T - ((double)ta + td) * e);
                 if (den <= 0f)
                 {
                     return false;
                 }
-                vm = (S - v0 * ta * e) / den;
+                vm = (float)(((double)S - (double)v0 * ta * e) / den);
             }
             else
             {
                 var pk = ms ? Mathf.PI / 2f : 1f;
-                var A = action.aclVal / Million;   // [/ms²]
-                var D = action.dclVal / Million;
-                var iA = (A > 0f && !float.IsInfinity(A)) ? pk / A : 0f;
-                var iD = (D > 0f && !float.IsInfinity(D)) ? pk / D : 0f;
+                var A = (float)(action.aclVal / Million);   // [/ms²]
+                var D = (float)(action.dclVal / Million);
+                var iA = (A > 0f && !float.IsInfinity(A)) ? (float)(pk / A) : 0f;
+                var iD = (D > 0f && !float.IsInfinity(D)) ? (float)(pk / D) : 0f;
                 if (ms && (iA <= 0f) && (iD <= 0f))
                 {
                     return false;
                 }
-                var qa = e * (iA + iD);
-                var qb = -(T + 2f * e * v0 * iA);
-                var qc = S + e * v0 * v0 * iA;
+                var qa = (float)((double)e * ((double)iA + iD));
+                var qb = (float)(-((double)T + 2f * (double)e * v0 * iA));
+                var qc = (float)((double)S + (double)e * v0 * v0 * iA);
                 if (qa <= 1e-12f)
                 {
-                    vm = -qc / qb;
+                    vm = (float)(-qc / qb);
                 }
                 else
                 {
-                    var disc = qb * qb - 4f * qa * qc;
+                    var disc = (float)((double)qb * qb - 4f * (double)qa * qc);
                     if (disc < 0f)
                     {
                         return false;
                     }
-                    vm = (-qb - (float)Math.Sqrt(disc)) / (2f * qa);
+                    vm = (float)((-(double)qb - (float)Math.Sqrt(disc)) / (2f * (double)qa));
                 }
-                ta = Math.Abs(vm - v0) * iA;
-                td = vm * iD;
+                ta = (float)(Math.Abs((float)(vm - v0)) * iA);
+                td = (float)(vm * iD);
             }
-            if (float.IsNaN(vm) || float.IsInfinity(vm) || (vm <= 0f) || (ta + td > T + 0.5f))
+            if (float.IsNaN(vm) || float.IsInfinity(vm) || (vm <= 0f) || ((double)ta + td > (double)T + 0.5f))
             {
                 return false;
             }
             var sign = (st < 0f) ? -1f : 1f;
-            var xa = v0 * ta + (vm - v0) * ta * c;           // 加速の終わりまでの距離
-            var tb = T - td;                                   // 減速の始まり
-            var xb = xa + vm * (tb - ta);                      // 減速の始まりまでの距離
+            var xa = (float)((double)v0 * ta + ((double)vm - v0) * ta * c);           // 加速の終わりまでの距離
+            var tb = (float)(T - td);                                   // 減速の始まり
+            var xb = (float)(xa + (double)vm * ((double)tb - ta));                      // 減速の始まりまでの距離
             var last = (int)Math.Ceiling(T) - 1;
             for (int t = 0; t <= last; t++)
             {
@@ -298,24 +325,24 @@ namespace Kmx.Core.Motion
                 if ((t == last) && (td > 0f))
                 {
                     // 終点
-                    actCurve.Add(Mathf.Round(st * 100000f) / 100000f);
+                    actCurve.Add((float)(Mathf.Round((float)(st * 100000f)) / 100000f));
                     continue;
                 }
                 if (t <= ta)
                 {
-                    x = (ta > 0f) ? v0 * t + (vm - v0) * ta * RampArea(t / ta, ms) : vm * t;
+                    x = (ta > 0f) ? (float)((double)v0 * t + ((double)vm - v0) * ta * RampArea((float)(t / ta), ms)) : (float)(vm * t);
                 }
                 else if (t <= tb)
                 {
-                    x = xa + vm * (t - ta);
+                    x = (float)(xa + (double)vm * (t - (double)ta));
                 }
                 else
                 {
                     // 減速は加速の形を時間で裏返した物
-                    var u = t - tb;
-                    x = xb + vm * td * (c - RampArea(1f - u / td, ms));
+                    var u = (float)(t - tb);
+                    x = (float)(xb + (double)vm * td * ((double)c - RampArea((float)(1.0 - (double)u / td), ms)));
                 }
-                actCurve.Add(Mathf.Round(sign * x * 100000f) / 100000f);
+                actCurve.Add((float)(Mathf.Round((float)((double)sign * x * 100000f)) / 100000f));
             }
             startSpeed = v0;
             maxSpd = vm;
@@ -329,7 +356,7 @@ namespace Kmx.Core.Motion
     /// <summary>
     /// 内部の動作（MotionInternal）の位置の計算（エンジンに依らない所。2026-12-13 Unity の MotionInternal から、動きを変えずに移した）。
     /// 位置の表し方：innerPosition は直動がローカルの m、回転が °。動作の targetPos・startPos はどちらも設定の値 ÷ 1000（直動 m、回転 ° ÷ 1000）。
-    /// タグ・通信・見た目に当てる所は呼ぶ側（Unity は MotionInternal）
+    /// タグ・通信・見た目に当てる所は呼ぶ側（Unity は MotionInternal）。式の丸め方は Fp の説明のとおり
     /// </summary>
     public static class MotionPlan
     {
@@ -350,12 +377,12 @@ namespace Kmx.Core.Motion
             }
             else
             {
-                action.targetPos = moveDir * (action.target * action.dir + action.offset);
+                action.targetPos = moveDir * (float)((double)action.target * action.dir + action.offset);
             }
             action.targetPos = action.targetPos / Thousand;
             // 開始位置（目標 − ストローク）。同じ向きに回り続ける軸は、前の動作の終わりではなくここから動く
-            var startValue = action.target - action.stroke;
-            action.startPos = (exModeChange ? moveDir * startValue : moveDir * (startValue * action.dir + action.offset)) / Thousand;
+            var startValue = (float)(action.target - action.stroke);
+            action.startPos = (exModeChange ? moveDir * startValue : moveDir * (float)((double)startValue * action.dir + action.offset)) / Thousand;
 
             // 基本動作設定
             if (setting.acl == 1)
@@ -364,22 +391,22 @@ namespace Kmx.Core.Motion
                 // 100（ms）が 100 秒になって台形が途中までしか進まず、動作の終わりで目標位置へ飛んでいた）
                 action.aclTime = Math.Max(0f, action.acl);
                 action.dclTime = Math.Max(0f, action.dcl);
-                var moveMs = action.time * Thousand;
+                var moveMs = (float)(action.time * Thousand);
                 if ((moveMs > 0) && (action.aclTime + action.dclTime > moveMs))
                 {
                     // 加速＋減速が動作時間より長いと台形にならない（終わりで位置が飛ぶ）ので、比を保って動作時間に収める
-                    var k = moveMs / (action.aclTime + action.dclTime);
+                    var k = (float)(moveMs / ((double)action.aclTime + action.dclTime));
                     warn?.Invoke($"[動作] {unitName}「{action.startName}→{action.endName}」: 加速 {action.acl}ms＋減速 {action.dcl}ms が動作時間 {moveMs:0}ms より長いため、" +
                         $"加速 {action.aclTime * k:0}ms・減速 {action.dclTime * k:0}ms で動かします");
                     action.aclTime *= k;
                     action.dclTime *= k;
                 }
                 // 最大速度を計算して最大速度リストに加える
-                action.velocity = Math.Abs((2 * action.stroke) / (2 * action.time * Thousand - action.aclTime - action.dclTime)) * Thousand;
+                action.velocity = (float)((double)Math.Abs((float)((double)(2 * action.stroke) / (2.0 * action.time * Thousand - action.aclTime - action.dclTime))) * Thousand);
 
                 // 加減速度を計算して動作設定に格納する
-                action.aclVal = action.velocity / action.aclTime * Thousand;
-                action.dclVal = action.velocity / action.dclTime * Thousand;
+                action.aclVal = (float)((double)action.velocity / action.aclTime * Thousand);
+                action.dclVal = (float)((double)action.velocity / action.dclTime * Thousand);
             }
             else
             {
@@ -397,9 +424,9 @@ namespace Kmx.Core.Motion
                     var armMm = armRadiusMm != null ? armRadiusMm() : 0f;
                     if (armMm > 1f)
                     {
-                        var toDeg = Mathf.Rad2Deg / armMm;
-                        action.aclVal = action.acl * 9800 * toDeg;
-                        action.dclVal = action.dcl * 9800 * toDeg;
+                        var toDeg = (float)(Mathf.Rad2Deg / armMm);
+                        action.aclVal = (float)((double)action.acl * 9800 * toDeg);
+                        action.dclVal = (float)((double)action.dcl * 9800 * toDeg);
                         if ((action.acl > 0) || (action.dcl > 0))
                         {
                             log?.Invoke($"[動作] {unitName}「{action.startName}→{action.endName}」: 回転の加速度 {action.acl}G・減速度 {action.dcl}G を腕の先（回転の中心から {armMm:0} mm）の加速度とみなし、" +
@@ -424,12 +451,12 @@ namespace Kmx.Core.Motion
                 }
                 // 解の公式における判別式の計算を行う。
                 // 加速度・減速度が 0 は「加減速なし」（瞬時に速度が出る）なので、その側の項（1/加速度）は 0 にする。
-                var invAcl = action.aclVal > 0 ? 1 / action.aclVal : 0f;
-                var invDcl = action.dclVal > 0 ? 1 / action.dclVal : 0f;
-                float a = -(invAcl + invDcl);
-                float b = 2 * action.time;
-                float c = -2 * Math.Abs(action.stroke);
-                float discriminant = Discriminant(a, b, c);
+                var invAcl = action.aclVal > 0 ? (float)(1 / action.aclVal) : 0f;
+                var invDcl = action.dclVal > 0 ? (float)(1 / action.dclVal) : 0f;
+                float a = (float)(-((double)invAcl + invDcl));
+                float b = (float)(2 * action.time);
+                float c = (float)(-2 * Math.Abs(action.stroke));
+                float discriminant = (float)Discriminant(a, b, c);
 
                 if ((invAcl == 0f) && (invDcl == 0f))
                 {
@@ -443,21 +470,21 @@ namespace Kmx.Core.Motion
                     // 実数解
                     action.velocity = QuadraticFormulaReal(discriminant, a, b, c);
                     // 加減速時間を計算して動作設定に格納する（0 の側は加減速なし＝時間 0。v/0＝∞ にしない）
-                    action.aclTime = (action.aclVal > 0) ? action.velocity / action.aclVal * Thousand : 0f;
-                    action.dclTime = (action.dclVal > 0) ? action.velocity / action.dclVal * Thousand : 0f;
+                    action.aclTime = (action.aclVal > 0) ? (float)((double)action.velocity / action.aclVal * Thousand) : 0f;
+                    action.dclTime = (action.dclVal > 0) ? (float)((double)action.velocity / action.dclVal * Thousand) : 0f;
                 }
                 else
                 {
                     // 虚数解のため時間設定に変更
                     action.isChanged = true;
-                    action.aclTime = action.time / 2 * Thousand;
-                    action.dclTime = action.time / 2 * Thousand;
+                    action.aclTime = (float)((double)action.time / 2 * Thousand);
+                    action.dclTime = (float)((double)action.time / 2 * Thousand);
                     // 最大速度を計算して最大速度リストに加える
-                    action.velocity = Math.Abs((2 * action.stroke) / (2 * action.time * Thousand - action.aclTime - action.dclTime)) * Thousand;
+                    action.velocity = (float)((double)Math.Abs((float)((double)(2 * action.stroke) / (2.0 * action.time * Thousand - action.aclTime - action.dclTime))) * Thousand);
 
                     // 加減速度を計算して動作設定に格納する
-                    action.aclVal = action.velocity / action.aclTime * Thousand;
-                    action.dclVal = action.velocity / action.dclTime * Thousand;
+                    action.aclVal = (float)((double)action.velocity / action.aclTime * Thousand);
+                    action.dclVal = (float)((double)action.velocity / action.dclTime * Thousand);
                     if (!isRotate)
                     {
                         warn?.Invoke($"[動作] {unitName}「{action.startName}→{action.endName}」: 加速度 {action.acl}G / 減速度 {action.dcl}G では " +
@@ -471,14 +498,14 @@ namespace Kmx.Core.Motion
         /// <summary>判別式 b² − 4ac（Unity の CommonFunction.Discriminant と同じ）</summary>
         public static float Discriminant(float a, float b, float c)
         {
-            float result = b * b - 4 * a * c;
+            float result = (float)((double)b * b - 4.0 * a * c);
             return result;
         }
 
         /// <summary>二次方程式のプラスの解（Unity の CommonFunction.QuadraticFormula_Real と同じ）</summary>
         public static float QuadraticFormulaReal(float discriminant, float a, float b, float c)
         {
-            return (-b + Mathf.Sqrt(discriminant)) / (2 * a);
+            return (float)((-(double)b + Mathf.Sqrt(discriminant)) / (2.0 * a));
         }
 
         /// <summary>
@@ -537,7 +564,7 @@ namespace Kmx.Core.Motion
                         segStart = inner / Thousand;
                         var prvIndex = (index + n - 1) % n;
                         var diff = (segStart - actions[prvIndex].targetPos) * Thousand;
-                        if ((int)Math.Round(diff.x + diff.y + diff.z) % 360 == 0)
+                        if ((int)Math.Round((double)diff.x + diff.y + diff.z) % 360 == 0)
                         {
                             segStart = actions[prvIndex].targetPos;
                         }
@@ -550,7 +577,7 @@ namespace Kmx.Core.Motion
                     {
                         segStart = inner;
                     }
-                    st = Vector3.Distance(targetPos, segStart) * Thousand;
+                    st = (float)(Fp.Distance(targetPos, segStart) * Thousand);
                     if (isRotate)
                     {
                         st = (int)Math.Round(st) % 360;
@@ -561,14 +588,14 @@ namespace Kmx.Core.Motion
                 {
                     segStart = isWrapAxis ? action.startPos : targetPos;
                     targetPos = action.targetPos;
-                    st = Vector3.Distance(targetPos, segStart) * Thousand;
+                    st = (float)(Fp.Distance(targetPos, segStart) * Thousand);
                 }
                 if (st <= 0.001)
                 {
                     return false;
                 }
-                var direction = (action.targetPos - segStart).normalized;
-                if (direction.x + direction.y + direction.z < 0)
+                var direction = Fp.Normalized(action.targetPos - segStart);
+                if ((double)direction.x + direction.y + direction.z < 0)
                 {
                     st = -st;
                 }
@@ -585,14 +612,14 @@ namespace Kmx.Core.Motion
                 {
                     // 速度を保つ時は、前の動作の正確な終点から続ける（減速 0 の最後の点は終点の 1 ms 手前の位置）
                     var endPoint = (hold > 0f) ? chainEnd : curve[curve.Count - 1];
-                    chainEnd = endPoint + st;
+                    chainEnd = (float)(endPoint + st);
                     for (var j = 0; j < action.stop * Thousand; j++)
                     {
                         curve.Add(endPoint);
                     }
                     foreach (var tmp in c.actCurve)
                     {
-                        curve.Add(tmp + endPoint);
+                        curve.Add((float)(tmp + endPoint));
                     }
                 }
                 prevEndSpeed = c.endSpeed;
@@ -685,10 +712,10 @@ namespace Kmx.Core.Motion
                 if (exModeChange)
                 {
                     // モード変更の値は出力側（向きとオフセットは拡張機構が持つ。動作設定の位置 ÷ 1000）
-                    return v / Thousand;
+                    return (float)(v / Thousand);
                 }
-                var x = v * dir + offset;
-                return isRotate ? x : x / Thousand;
+                var x = (float)((double)v * dir + offset);
+                return isRotate ? x : (float)(x / Thousand);
             }
             var a = Conv(lo);
             var b = Conv(hi);
