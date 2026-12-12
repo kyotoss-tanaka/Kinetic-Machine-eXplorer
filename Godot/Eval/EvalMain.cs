@@ -266,9 +266,20 @@ namespace Kmx.Eval
             _hud = new Label();
             _hud.AddThemeFontSizeOverride("font_size", 15);
             _hud.AddThemeColorOverride("font_color", Colors.White);
+            if (_s.HudSysFont)
+                _hud.AddThemeFontOverride("font", new SystemFont { FontNames = ["Yu Gothic UI", "Meiryo UI", "MS Gothic"] });
             panel.AddChild(_hud);
             _hud.Text = "準備中…";
+            _hudPanel = panel;
         }
+
+        PanelContainer _hudPanel;
+
+        // 1 フレームごとの記録（--frame-log）。遅いフレームが何と一緒に起きているかを見るため
+        record struct FrameRow(double T, double FrameMs, double CpuMs, double GpuMs, double Draws, float Yaw,
+                               int Gc0, int Gc1, int Gc2, long AllocBytes, bool Hud, double HudMs, double ScriptMs);
+        readonly List<FrameRow> _frameRows = new();
+        long _allocPrev;
 
         void OpenChooser()
         {
@@ -822,6 +833,9 @@ namespace Kmx.Eval
             _gpuMs.Clear();
             _procMs.Clear();
             _moveMs.Clear();
+            _frameRows.Clear();
+            _allocPrev = GC.GetAllocatedBytesForCurrentThread();
+            if (!_s.Hud && _hudPanel != null) _hudPanel.Visible = false;
             _animTime = 0;   // 測り直す時も同じ動きから
             _frameClock.Restart();
         }
@@ -873,15 +887,47 @@ namespace Kmx.Eval
                 if (_phaseTime >= _s.MeasureSec) FinishMeasure();
             }
 
+            bool hudNow = false;
+            double hudMs = 0;
             _hudTimer += delta;
-            if (_hudTimer >= 0.25)
+            bool hudAllowed = _s.Hud || (_phase != Phase.Warmup && _phase != Phase.Measuring);
+            if (_hudTimer >= 0.25 && hudAllowed)
             {
                 _hudTimer = 0;
+                long h0 = Stopwatch.GetTimestamp();
                 UpdateHud();
+                hudMs = Stopwatch.GetElapsedTime(h0).TotalMilliseconds;
+                hudNow = true;
             }
 
             // 評価のスクリプト自身の時間（カメラ・数を取る・画面の数字）。測りの重さが結果を乱していないかを見るため
-            if (measuring && _phase == Phase.Measuring) _procMs.Add(_scriptClock.Elapsed.TotalMilliseconds);
+            if (measuring && _phase == Phase.Measuring)
+            {
+                double scriptMs = _scriptClock.Elapsed.TotalMilliseconds;
+                _procMs.Add(scriptMs);
+                if (_s.FrameLog)
+                {
+                    long alloc = GC.GetAllocatedBytesForCurrentThread();
+                    _frameRows.Add(new FrameRow(_phaseTime, frameMs, _cpuMs[^1], _gpuMs[^1], _drawCalls[^1], _yawDeg,
+                        GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2), alloc - _allocPrev,
+                        hudNow, hudMs, scriptMs));
+                    _allocPrev = alloc;
+                }
+            }
+        }
+
+        void WriteFrameLog(string dir, string stamp)
+        {
+            if (!_s.FrameLog || _frameRows.Count == 0) return;
+            var inv = CultureInfo.InvariantCulture;
+            var sb = new StringBuilder("i,t,frame_ms,cpu_render_ms,gpu_ms,draw_calls,yaw_deg,gc0,gc1,gc2,alloc_bytes,hud,hud_ms,script_ms\n");
+            for (int i = 0; i < _frameRows.Count; i++)
+            {
+                var r = _frameRows[i];
+                sb.Append(string.Format(inv, "{0},{1:0.0000},{2:0.000},{3:0.000},{4:0.000},{5:0},{6:0.00},{7},{8},{9},{10},{11},{12:0.000},{13:0.000}\n",
+                    i, r.T, r.FrameMs, r.CpuMs, r.GpuMs, r.Draws, r.Yaw, r.Gc0, r.Gc1, r.Gc2, r.AllocBytes, r.Hud ? 1 : 0, r.HudMs, r.ScriptMs));
+            }
+            File.WriteAllText(Path.Combine(dir, $"eval_{stamp}_frames.csv"), sb.ToString(), new UTF8Encoding(false));
         }
 
         void FinishMeasure()
@@ -1213,12 +1259,16 @@ namespace Kmx.Eval
                 ["mesh_shared"] = MeshShared,
                 ["mesh_instances_per_unique"] = _uniqueMeshes == 0 ? 0 : Math.Round((double)_meshInstances / _uniqueMeshes, 2),
                 ["max_fps"] = Engine.MaxFps,
+                ["hud"] = _s.Hud,
+                ["hud_sys_font"] = _s.HudSysFont,
+                ["frame_log"] = _s.FrameLog,
                 ["msaa"] = GetViewport().Msaa3D.ToString(),
                 ["screen_space_aa"] = GetViewport().ScreenSpaceAA.ToString(),
                 ["taa"] = GetViewport().UseTaa,
                 ["render_scale"] = GetViewport().Scaling3DScale,
             };
 
+            WriteFrameLog(dir, stamp);
             var jsonPath = Path.Combine(dir, $"eval_{stamp}.json");
             File.WriteAllText(jsonPath, JsonSerializer.Serialize(result, new JsonSerializerOptions
             {

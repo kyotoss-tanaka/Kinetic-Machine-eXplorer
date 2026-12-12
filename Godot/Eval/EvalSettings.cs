@@ -50,6 +50,9 @@ namespace Kmx.Eval
         public float MeasureSec = 20f;
         public bool Vsync;
         public bool QuitWhenDone;
+        public bool Hud = true;     // --hud=0 で測っている間は画面の数字を書き換えない（窓も隠す）
+        public bool HudSysFont = true; // 既定で入。--hud-font=0 で元の字体に戻す。 HUD に日本語の入った Windows の字体を直に指す（字体の代わりを毎回探さないように）
+        public bool FrameLog;       // --frame-log で 1 フレームごとの記録を eval_<時刻>_frames.csv に出す
         public List<string> Probes = new();
         public bool Lines = true;  // 線（輪郭線）を描く。--lines=0 か --no-lines で描かない（線の面をメッシュから外す）
         public string Batch = "none";
@@ -122,6 +125,9 @@ namespace Kmx.Eval
                 case "measure": MeasureSec = ParseF(val, MeasureSec); break;
                 case "vsync": Vsync = ParseB(val); break;
                 case "quit-when-done": QuitWhenDone = ParseB(val); break;
+                case "hud": Hud = ParseB(val); break;
+                case "hud-font": HudSysFont = ParseB(val); break;
+                case "frame-log": FrameLog = ParseB(val); break;
                 case "no-shadow": Shadow = !ParseB(val); break;
                 case "shadow": Shadow = ParseB(val); break;
                 case "probe": Probes.AddRange(SplitList(val)); break;
