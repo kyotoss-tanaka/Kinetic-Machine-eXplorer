@@ -245,6 +245,7 @@ namespace Parameters
             // デバッグ時間開始
             CommonFunction.DebugInfoInit();
             CommonFunction.DebugLog($"***** Load Start *****", true);
+            KmxEval.OnLoadStart();   // 測定モードの時だけ時刻とメモリを取る（ふだんは何もしない）
             SetProgress(0, devMax, 0);
             SetProgressLabel("Loading Prefab Files");
             // ロード中は3Dの描画を止める（WebGL/Windows 両方・F5も同様）：重いシーンの毎フレーム描画が
@@ -304,6 +305,7 @@ namespace Parameters
                 // 完了するまで待つ
                 yield return new WaitUntil(() => task.IsCompleted);
                 CommonFunction.DebugLog($"***** Parameter Loaded *****", true);
+                KmxEval.Mark("param_loaded");
                 if (prefabSettings == null)
                 {
                     SetProgressLabel("Parameter Files Not Found");
@@ -992,6 +994,7 @@ namespace Parameters
             EndLoadCulling();
             Debug.Log($"[FrameRate] 実行時 targetFrameRate={Application.targetFrameRate} (webglMode={webglMode})");
             CommonFunction.DebugLog($"***** Load Finished *****", true);
+            KmxEval.OnLoadFinished();   // 測定モードの時だけ：ここから測る（フレームの上限を外す）
         }
 
         /// <summary>
@@ -1944,17 +1947,23 @@ namespace Parameters
                     continue;
                 }
 
-                // 一括ロード
+                // 一括ロード（測定モードでプレハブを絞った時だけ、読むプレハブを絞る）
+                IList<UnityEngine.ResourceManagement.ResourceLocations.IResourceLocation> locations = locationsHandle.Result;
+                if (KmxEval.HasFilter)
+                {
+                    locations = locations.Where(l => KmxEval.PrefabAllowed(l.PrimaryKey)).ToList();
+                }
+                KmxEval.SetBundles(dir, locations);
                 int index = 0;
                 var loadHandle = Addressables.LoadAssetsAsync<GameObject>(
-                    locationsHandle.Result,
+                    locations,
                     obj =>
                     {
                         index++;
-                        SetProgress(0, devMax, (float)index / locationsHandle.Result.Count);
+                        SetProgress(0, devMax, (float)index / Math.Max(1, locations.Count));
                         if (obj != null)
                         {
-                            if (prefabSettings.Find(d => d.name.Contains(obj.name)) != null)
+                            if (prefabSettings.Find(d => d.name.Contains(obj.name)) != null && KmxEval.PrefabAllowed(obj.name))
                             {
                                 prefabs.Add(obj);
                             }
@@ -2144,11 +2153,23 @@ namespace Parameters
                     }
                 }
             }
+            if (KmxEval.HasFilter)
+            {
+                prefabs.RemoveAll(p => !KmxEval.PrefabAllowed(p.name));
+            }
             if (prefabs.Count == 0)
             {
                 //                    prefabs = GlobalScript.CreateInitialModel();
+                KmxEval.SetLoadPath("addressables");
+                KmxEval.Mark("read_start");
                 yield return StartCoroutine(LoadAddressablePrefabs(prefabSettings, prefabs));
+                KmxEval.Mark("read_end");
             }
+            else
+            {
+                KmxEval.SetLoadPath("scene");
+            }
+            KmxEval.SetSourcePrefabs(prefabs);
             if (prefabs.Count == 0)
             {
                 SetProgressLabel("Prefab Files Not Found");
@@ -2156,6 +2177,7 @@ namespace Parameters
             }
             // 機番ごとの初期位置・回転（プレハブ初期オフセット）
             BuildMechPoses();
+            KmxEval.Mark("generate_start");
             foreach (var prefab in prefabs)
             {
                 if (prefab.name[0] != '_')
@@ -2177,6 +2199,7 @@ namespace Parameters
                     }
                 }
             }
+            KmxEval.Mark("generate_end");
             // 設計パス（prefab内パス）をユニット再構成前に記録する
             // （再構成後のシーンパスはKMXToolのprefabツリーと一致しないため、
             //   アセンブリ表示のダブルクリックコピーはこちらを使う）
