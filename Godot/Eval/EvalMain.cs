@@ -206,6 +206,8 @@ namespace Kmx.Eval
 
             // ヘッドライト：カメラの子で、カメラの向き（-Z）を照らす
             var head = new DirectionalLight3D { Name = "Headlight", LightEnergy = 0.2f, ShadowEnabled = false };
+            // --sky-light-only：カメラと一緒に回る光を空に入れない（空の光の向きが毎フレーム変わり、空を描き直すのを避ける）
+            if (_s.SkyLightOnly) head.SkyMode = DirectionalLight3D.SkyModeEnum.LightOnly;
             _camera.AddChild(head);
         }
 
@@ -383,6 +385,13 @@ namespace Kmx.Eval
                     fl.Error = err.ToString();
                     GD.PushError($"GLB を読めませんでした: {path} ({err})");
                     continue;
+                }
+
+                if (_s.OptimizeIndices)
+                {
+                    sw.Restart();
+                    OptimizeIndices(state);
+                    _optimizeMs += sw.Elapsed.TotalMilliseconds;
                 }
 
                 sw.Restart();
@@ -669,6 +678,73 @@ namespace Kmx.Eval
         HiddenList _hiddenList;
         readonly List<(string text, Node3D node)> _matchedPairs = new();
         double _hideMs;
+        double _optimizeMs;
+
+        // パイプラインのコンパイル数（起動からの合計）。測っている間に増えた分は、シェーダの準備で遅れたフレームの手がかり
+        static readonly (string key, RenderingServer.RenderingInfo info)[] PipeKinds =
+        {
+            ("canvas", RenderingServer.RenderingInfo.PipelineCompilationsCanvas),
+            ("mesh", RenderingServer.RenderingInfo.PipelineCompilationsMesh),
+            ("surface", RenderingServer.RenderingInfo.PipelineCompilationsSurface),
+            ("draw", RenderingServer.RenderingInfo.PipelineCompilationsDraw),
+            ("specialization", RenderingServer.RenderingInfo.PipelineCompilationsSpecialization),
+        };
+        long[] _pipeAtStart = new long[PipeKinds.Length], _pipeAtEnd = new long[PipeKinds.Length];
+        static long[] PipelineCompilations() => PipeKinds.Select(k => (long)RenderingServer.GetRenderingInfo(k.info)).ToArray();
+        static Dictionary<string, object> PipeDict(long[] v)
+        {
+            var d = new Dictionary<string, object>();
+            for (int i = 0; i < PipeKinds.Length; i++) d[PipeKinds[i].key] = v[i];
+            d["sum"] = v.Sum();
+            return d;
+        }
+        int _optimizedSurfaces;
+
+        // --optimize-indices：三角の面の索引を頂点キャッシュ向けに並べ替える（GenerateScene の前に ImporterMesh で）。
+        // 頂点の並びは変えず、索引だけを替える。線の面・索引のない面はそのまま戻す（材質・名前・圧縮の印も戻す）
+        void OptimizeIndices(GltfState state)
+        {
+            foreach (var gm in state.GetMeshes())
+            {
+                var im = gm.Mesh;
+                if (im == null) continue;
+                int n = im.GetSurfaceCount();
+                var surfs = new List<(Mesh.PrimitiveType prim, Godot.Collections.Array arr, Godot.Collections.Array<Godot.Collections.Array> blend, Material mat, string name, Mesh.ArrayFormat flags)>();
+                bool any = false;
+                for (int i = 0; i < n; i++)
+                {
+                    var prim = im.GetSurfacePrimitiveType(i);
+                    var arr = im.GetSurfaceArrays(i);
+                    var blend = new Godot.Collections.Array<Godot.Collections.Array>();
+                    for (int b = 0; b < im.GetBlendShapeCount(); b++) blend.Add(im.GetSurfaceBlendShapeArrays(i, b));
+                    var flags = (Mesh.ArrayFormat)im.GetSurfaceFormat(i) & Mesh.ArrayFormat.FlagCompressAttributes;
+                    if (prim == Mesh.PrimitiveType.Triangles && arr[(int)Mesh.ArrayType.Index].VariantType != Variant.Type.Nil
+                        && arr[(int)Mesh.ArrayType.Index].AsInt32Array().Length > 0)
+                    {
+                        var st = new SurfaceTool();
+                        st.CreateFromArrays(arr, prim);
+                        st.OptimizeIndicesForCache();
+                        var opt = st.CommitToArrays();
+                        var idx = opt[(int)Mesh.ArrayType.Index].AsInt32Array();
+                        if (idx.Length == arr[(int)Mesh.ArrayType.Index].AsInt32Array().Length
+                            && opt[(int)Mesh.ArrayType.Vertex].AsVector3Array().Length == arr[(int)Mesh.ArrayType.Vertex].AsVector3Array().Length)
+                        {
+                            arr[(int)Mesh.ArrayType.Index] = idx;
+                            any = true;
+                            _optimizedSurfaces++;
+                        }
+                    }
+                    surfs.Add((prim, arr, blend, im.GetSurfaceMaterial(i), im.GetSurfaceName(i), flags));
+                }
+                if (!any) continue;
+                var blendNames = Enumerable.Range(0, im.GetBlendShapeCount()).Select(b => im.GetBlendShapeName(b)).ToList();
+                var blendMode = im.GetBlendShapeMode();
+                im.Clear();
+                foreach (var bn in blendNames) im.AddBlendShape(bn);
+                im.SetBlendShapeMode(blendMode);
+                foreach (var s in surfs) im.AddSurface(s.prim, s.arr, s.blend, null, s.mat, s.name, (ulong)s.flags);
+            }
+        }
         int _visibleInstances;
         long _visibleTriangles;
         readonly HashSet<Node3D> _movableRoots = new();
@@ -899,6 +975,7 @@ namespace Kmx.Eval
                 if (_phaseTime >= _s.WarmupSec)
                 {
                     _phase = Phase.Measuring;
+                    _pipeAtStart = PipelineCompilations();
                     _phaseTime = 0;
                 }
             }
@@ -961,6 +1038,7 @@ namespace Kmx.Eval
         void FinishMeasure()
         {
             _phase = Phase.Done;
+            _pipeAtEnd = PipelineCompilations();
             try { _resultPath = WriteResult(); }
             catch (Exception e)
             {
@@ -1292,6 +1370,12 @@ namespace Kmx.Eval
                 ["max_fps"] = Engine.MaxFps,
                 ["hud"] = _s.Hud,
                 ["hud_sys_font"] = _s.HudSysFont,
+                ["sky_light_only"] = _s.SkyLightOnly,
+                ["optimize_indices"] = _s.OptimizeIndices,
+                ["optimize_indices_ms"] = Math.Round(_optimizeMs, 1),
+                ["optimized_surfaces"] = _optimizedSurfaces,
+                ["pipeline_compilations_total"] = PipeDict(_pipeAtEnd),
+                ["pipeline_compilations_while_measuring"] = PipeDict(_pipeAtEnd.Zip(_pipeAtStart, (a, b) => a - b).ToArray()),
                 ["frame_log"] = _s.FrameLog,
                 ["msaa"] = GetViewport().Msaa3D.ToString(),
                 ["screen_space_aa"] = GetViewport().ScreenSpaceAA.ToString(),
@@ -1319,7 +1403,7 @@ namespace Kmx.Eval
                 "merge_static,merge_ms,merged_meshes,merged_surfaces,merged_vertices," +
                 "batch,move,multimeshes,batched_instances,single_instances,batch_build_ms," +
                 "movable_source,movable_roots,movable_instances,move_ms_avg,move_ms_1pct," +
-                "renderer,depth_prepass,line_mode,hud,proc_private_mb_end,first_file";
+                "renderer,depth_prepass,line_mode,hud,proc_private_mb_end,sky_light_only,optimize_indices,optimize_indices_ms,pipeline_compilations_measuring,first_file";
             // 列が変わった古い CSV は名前を変えて残し、新しく書き始める
             if (File.Exists(csvPath))
             {
@@ -1366,6 +1450,7 @@ namespace Kmx.Eval
                     _movableSource, (_mover?.Count ?? _movableRoots.Count).ToString(inv), (_batcher?.MovableInstances ?? 0).ToString(inv),
                     F(MsStats(_moveMs).avg, "0.000"), F(MsStats(_moveMs).worst1, "0.000"),
                     RenderingMethod(), DepthPrepassOn() ? "1" : "0", _s.LineMode, _s.Hud ? "1" : "0", F(now.ProcessPrivate / 1048576.0, "0.0"),
+                    _s.SkyLightOnly ? "1" : "0", _s.OptimizeIndices ? "1" : "0", F(_optimizeMs, "0.0"), (_pipeAtEnd.Sum() - _pipeAtStart.Sum()).ToString(inv),
                     Csv(_files.FirstOrDefault() ?? ""),
                 };
                 w.WriteLine(string.Join(",", cols));

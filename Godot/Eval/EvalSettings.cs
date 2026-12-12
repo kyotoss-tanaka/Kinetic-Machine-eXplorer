@@ -55,6 +55,8 @@ namespace Kmx.Eval
         public int DepthPrepass = -1;  // --depth-prepass=0|1 深度の前処理（Forward+）。-1＝プロジェクトの設定のまま
         public string LineMode = "alpha"; // --line-mode=alpha|opaque 線を黒 α0.5 か、不透明の暗い灰で描く
         public float LineGray = 0.45f;  // --line-gray=0..1 opaque の時の灰の明るさ（sRGB）
+        public bool SkyLightOnly;   // --sky-light-only=1 カメラの子のヘッドライトを空に入れない（空を毎フレーム描き直さないように）
+        public bool OptimizeIndices; // --optimize-indices=1 読み込みの時に、三角の面の索引を頂点キャッシュ向けに並べ替える
         public bool FrameLog;       // --frame-log で 1 フレームごとの記録を eval_<時刻>_frames.csv に出す
         public List<string> Probes = new();
         public bool Lines = true;  // 線（輪郭線）を描く。--lines=0 か --no-lines で描かない（線の面をメッシュから外す）
@@ -133,6 +135,8 @@ namespace Kmx.Eval
                 case "depth-prepass": DepthPrepass = ParseB(val) ? 1 : 0; break;
                 case "line-mode": LineMode = val == "opaque" ? "opaque" : "alpha"; break;
                 case "line-gray": LineGray = ParseF(val, LineGray); break;
+                case "sky-light-only": SkyLightOnly = ParseB(val); break;
+                case "optimize-indices": OptimizeIndices = ParseB(val); break;
                 case "frame-log": FrameLog = ParseB(val); break;
                 case "no-shadow": Shadow = !ParseB(val); break;
                 case "shadow": Shadow = ParseB(val); break;
