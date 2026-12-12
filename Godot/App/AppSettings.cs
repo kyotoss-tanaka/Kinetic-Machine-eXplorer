@@ -16,6 +16,7 @@ namespace Kmx.App
     ///   --hidden=パス       KMXTool が書き出した HiddenUnitInfo.json（KMX の非表示モデル。--datas より先に効く）
     ///   --check-hidden=パス Unity 版で非表示だった部品の経路の一覧（hidden_paths.txt）。外した物と比べて、違いを書き出す（確かめ用）
     ///   --check-loose=フォルダ  Unity の ExMechLooseParts の答え（loose_ユニット名.json）のフォルダ。写しの付け替えと比べ、違いを書き出す（確かめ用）
+    ///   --check-timeline=パス  Unity の時刻ごとの動きの答え（timeline_機番.json）。書いてある物（動作部・機構の r/p/m・チャックの子）を全部引けるか、path が合うかを書き出す（確かめ用）
     ///   --out=フォルダ      確かめの結果・画面を書くフォルダ（既定 user://app_out）
     ///   --shot=1            読み終えて少し待ち、画面を撮って閉じる（確かめ用）
     ///   --small-cull-pct=N  画面の高さの何 % より小さく映ったら描かないか（KMX と同じ 1）
@@ -23,6 +24,8 @@ namespace Kmx.App
     ///   --test-hide=経路の終わり;…  その部品（とその下）を隠した形で始める（くっつけた部品はシェーダーで。確かめ用）
     ///   --shot-splash=1     読み込み画面を、読み込みの途中（ユニットを組む段の半ば）と退場の途中で撮る（確かめ用。--shot と一緒に）
     ///   --test-manual=1     機構のあるユニットの主軸を手で動かす所で端から端（回転で 360° の幅なら半分）まで動かし、機構の部品が付いて動いたかを書き出す（確かめ用。最後の機構の部品を選んだ形で残す）
+    ///   --test-time-menu=1  読み終えたら時間のメニュー（Time Controller）を開いた形で始める（確かめ用）
+    ///   --clock-step-ms=1  内部処理の時計の論理の刻み [ms]（既定は今の KMX と同じ約 20 ms）。1 フレームで回した刻みの数と論理の重さを 2 秒ごとに書き出す
     /// </summary>
     public sealed class AppSettings
     {
@@ -34,8 +37,16 @@ namespace Kmx.App
         public string ExMech = "", Actions = "";
         /// <summary>ChuckUnitInfo.json（--datas のフォルダにあれば。無ければ ""）</summary>
         public string Chucks = "";
+        /// <summary>Postgres.json・TimeChartDataList.json（時間のメニュー：内部処理があるか・機番のマスターサイクル。無ければ ""）</summary>
+        public string Postgres = "", TimeChart = "";
+        /// <summary>--test-time-menu=1：読み終えたら時間のメニューを開いた形で始める（確かめ用）</summary>
+        public bool TestTimeMenu;
+        /// <summary>--clock-step-ms：内部処理の時計の論理の刻み [ms]（0 以下は既定＝今の KMX の Fixed Timestep）</summary>
+        public float ClockStepMs;
         public string CheckHidden = "";
         public string CheckLoose = "";
+        /// <summary>--check-timeline=パス：時刻ごとの動きの答え（timeline_機番.json）の物を全部引けるか確かめる（確かめ用）</summary>
+        public string CheckTimeline = "";
         public string OutDir = DefaultOut;
         public bool Shot;
         public float SmallCullPct = 1f;
@@ -69,11 +80,14 @@ namespace Kmx.App
                     case "hidden": s.Hidden = val; break;
                     case "check-hidden": s.CheckHidden = val; break;
                     case "check-loose": s.CheckLoose = val; break;
+                    case "check-timeline": s.CheckTimeline = val; break;
                     case "out": s.OutDir = val; break;
                     case "shot": s.Shot = val == "" || val == "1"; break;
                     case "test-select": s.TestSelect = val; break;
                     case "test-manual": s.TestManual = val == "" || val == "1"; break;
                     case "shot-splash": s.ShotSplash = val == "" || val == "1"; break;
+                    case "test-time-menu": s.TestTimeMenu = val == "" || val == "1"; break;
+                    case "clock-step-ms": s.ClockStepMs = float.Parse(val, System.Globalization.CultureInfo.InvariantCulture); break;
                     case "test-click": s.TestClick.AddRange(Points(val)); break;
                     case "test-hide-at": s.TestHideAt.AddRange(Points(val)); break;
                     case "test-hide": s.TestHide.AddRange(val.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
@@ -90,6 +104,8 @@ namespace Kmx.App
                 s.ExMech = DataFile(s.Datas, "ExMechInfo.json");
                 s.Actions = DataFile(s.Datas, "ActionInfo.json");
                 s.Chucks = DataFile(s.Datas, "ChuckUnitInfo.json");
+                s.Postgres = DataFile(s.Datas, "Postgres.json");
+                s.TimeChart = DataFile(s.Datas, "TimeChartDataList.json");
             }
             return s;
         }

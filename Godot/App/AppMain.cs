@@ -74,6 +74,15 @@ namespace Kmx.App
         long _renewTicks;          // 確かめ：機構の置き直しにかかった時間の合計
         int _renewCount;
 
+        // 時間のメニュー（KMX の Time Controller）と下のメニューバー（今は BtnTime だけ）
+        CanvasLayer _uiLayer;
+        InfoMenuBar _infoMenu;
+        InfoMenuButton _btnTime;
+        TimeMenu _timeMenu;
+        TimelineClock _clock;      // 内部処理（ComInner）の時計。内部処理がある時だけ
+        TimeController _timeCtl;
+        bool _visibleInner;
+
         // 引けなかった可動部（UnitInfo の path があるのに、GLB にそのノードが無い物）
         readonly List<string> _unmatched = new();
         readonly List<string> _testLog = new();
@@ -111,6 +120,8 @@ namespace Kmx.App
         {
             var layer = new CanvasLayer();
             AddChild(layer);
+            _uiLayer = layer;
+            KmxTooltip.Install(this);
             // 窓の上でもカメラを動かせるように、マウスを受けない
             _hudPanel = new PanelContainer { Position = new Vector2(8, 8), MouseFilter = Control.MouseFilterEnum.Ignore };
             var style = new StyleBoxFlat { BgColor = new Color(0, 0, 0, 0.6f) };
@@ -129,6 +140,9 @@ namespace Kmx.App
             // 左下：主軸を手で動かす（仮）の様子と操作の案内
             _manualPanel = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore, GrowVertical = Control.GrowDirection.Begin };
             _manualPanel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomLeft, Control.LayoutPresetMode.Minsize, 8);
+            // 下のメニューバー（高さ 48）の上に出す
+            _manualPanel.OffsetTop -= 48;
+            _manualPanel.OffsetBottom -= 48;
             var mstyle = new StyleBoxFlat { BgColor = new Color(0, 0, 0, 0.6f) };
             mstyle.SetContentMarginAll(8);
             _manualPanel.AddThemeStyleboxOverride("panel", mstyle);
@@ -300,8 +314,11 @@ namespace Kmx.App
 
             if (!string.IsNullOrEmpty(_s.CheckHidden)) CheckHidden();
             if (!string.IsNullOrEmpty(_s.CheckLoose)) CheckLoose();
+            if (!string.IsNullOrEmpty(_s.CheckTimeline)) CheckTimeline();
             if (_units != null) WriteUnmatched();
             ApplyTests();
+
+            BuildMenus();
 
             // KMX の LoadParameter の終わり：棒を 100%（変わったら 1 フレーム返す）→ isLoaded → 3D を描き始める（EndLoadCulling）
             if (KmxLoad.SetProgress(LoadStages, LoadStages, 0)) await NextFrame();
@@ -314,6 +331,7 @@ namespace Kmx.App
             _ready = true;
             UpdateHud();
             UpdateManual();
+            if (_s.TestTimeMenu && _btnTime is { Interactable: true }) ToggleTimeMenu();
             GD.Print("[KMX] " + _hud.Text.Replace("\n", "\n[KMX] "));
             if (_s.Shot) _ = ShotAsync();
         }
@@ -545,6 +563,73 @@ namespace Kmx.App
             GD.Print("[KMX] " + head);
         }
 
+        /// <summary>
+        /// 時刻ごとの動きの答え（timeline_機番.json）に書いてある物を全部引けるか確かめる（TimelineTargets.CheckRecord）。
+        /// 見つからない物・path（cadPath・wrap・livePath）が違う物を数え、名前は app_timeline_check_&lt;時刻&gt;.txt にだけ書く（ログは数だけ）。
+        /// 参考：初めの刻みの姿勢（読み込み直後）とこちらの今の姿勢の違い（時刻で動かすのは Core の UnitTimeline が来てから）
+        /// </summary>
+        void CheckTimeline()
+        {
+            if (_build == null) { Fail("時刻ごとの動きの確かめ：ユニットを組んでいない（--datas に ActionInfo.json が無い）"); return; }
+            TimelineRecord rec;
+            try { rec = TimelineRecord.Load(_s.CheckTimeline); }
+            catch (Exception e) { Fail("時刻ごとの動きの答えを読めませんでした: " + e.Message); return; }
+            var targets = new TimelineTargets(_build, _exMechs);
+            var res = targets.CheckRecord(rec);
+            var sb = new StringBuilder();
+            foreach (var w in res.UnitWarns) sb.AppendLine(w);
+            int poses = 0;
+            double maxLocalPos = 0, maxLocalRot = 0, maxWorldPos = 0, maxWorldRot = 0;
+            var shiftByTop = new SortedDictionary<string, List<double>>(StringComparer.Ordinal);
+            double sx = 0, sy = 0, sz = 0, minX = double.MaxValue, maxX = double.MinValue, minY = double.MaxValue, maxY = double.MinValue, minZ = double.MaxValue, maxZ = double.MinValue;
+            var first = rec.Frames.Count > 0 ? rec.Frames[0] : null;
+            foreach (var e in res.Entries)
+            {
+                if (!e.Hit.Found) { sb.AppendLine($"見つからない：{e.Label}（{e.Hit.Warn}）"); continue; }
+                if (e.Hit.Warn != null) sb.AppendLine($"名前：{e.Hit.Warn}");
+                if (e.PathWarn != null) sb.AppendLine(e.PathWarn);
+                // 書く所の初めの姿勢を取れるか（TimelinePose）
+                _ = new TimelinePose(e.Hit.Root);
+                if (first == null) continue;
+                var uf = first.U[e.Unit];
+                var pose = e.Kind == "move" ? uf.Move
+                    : e.Kind == "slot" ? uf.Slots[res.Entries.Where(x => x.Unit == e.Unit && x.Kind == "slot").ToList().IndexOf(e)]
+                    : uf.Chuck[res.Entries.Where(x => x.Unit == e.Unit && x.Kind == "chuck").ToList().IndexOf(e)];
+                void Cmp(IFrame f, double[] r, string which)
+                {
+                    if (f == null || r == null) return;
+                    var d = TimelineTargets.Diff(f, r);
+                    poses++;
+                    maxLocalPos = Math.Max(maxLocalPos, d.LocalPos); maxLocalRot = Math.Max(maxLocalRot, d.LocalRotDeg);
+                    maxWorldPos = Math.Max(maxWorldPos, d.WorldPos); maxWorldRot = Math.Max(maxWorldRot, d.WorldRotDeg);
+                    // ワールドの位置のずれ（記録 − こちら）。全部の物で同じなら、場面の置き方の違い
+                    var wp = f.position;
+                    double ox = r[7] - wp.x, oy = r[8] - wp.y, oz = r[9] - wp.z;
+                    sx += ox; sy += oy; sz += oz;
+                    var top = targets.LivePath(f).Split('/')[0] + "/" + (targets.LivePath(f).Split('/').Length > 1 ? targets.LivePath(f).Split('/')[1] : "");
+                    if (!shiftByTop.TryGetValue(top, out var lst)) shiftByTop[top] = lst = new List<double>();
+                    lst.Add(ox);
+                    minX = Math.Min(minX, ox); maxX = Math.Max(maxX, ox); minY = Math.Min(minY, oy); maxY = Math.Max(maxY, oy); minZ = Math.Min(minZ, oz); maxZ = Math.Max(maxZ, oz);
+                    if (d.MaxPos > 1e-4 || d.MaxRotDeg > 0.01)
+                        sb.AppendLine($"初めの姿勢の違い（参考）：{e.Label} {which} ローカル {d.LocalPos * 1000:0.###}mm・{d.LocalRotDeg:0.###}°／ワールド {d.WorldPos * 1000:0.###}mm・{d.WorldRotDeg:0.###}°");
+                }
+                Cmp(e.Hit.Root, pose.R, "r");
+                Cmp(e.Hit.Pivot, pose.P, "p");
+                if (!e.Hit.RootIsModel) Cmp(e.Hit.Model, pose.M, "m");
+            }
+            var head = $"時刻ごとの動きの確かめ：版 {rec.Version}・ユニット {rec.Units.Count}・物 {res.Entries.Count}" +
+                       $"（動作部 {res.Entries.Count(e => e.Kind == "move")}・機構のスロット {res.Entries.Count(e => e.Kind == "slot")}・チャックの子 {res.Entries.Count(e => e.Kind == "chuck")}）" +
+                       $"・見つけた {res.Found}・見つからない {res.Missing}・path が違う {res.PathWarns}・名前が違う {res.NameWarns}・入れ物の livePath が違う {res.UnitWarns.Count}" +
+                       $"／刻み {rec.Frames.Count}・初めの刻みの姿勢（参考）{poses} 個：最大 ローカル {maxLocalPos * 1000:0.###}mm・{maxLocalRot:0.###}°／ワールド {maxWorldPos * 1000:0.###}mm・{maxWorldRot:0.###}°" +
+                       (poses > 0 ? $"・ワールドの位置のずれ（記録−こちら）平均 ({sx / poses * 1000:0.###}, {sy / poses * 1000:0.###}, {sz / poses * 1000:0.###})mm・幅 x {(maxX - minX) * 1000:0.###}・y {(maxY - minY) * 1000:0.###}・z {(maxZ - minZ) * 1000:0.###}mm" : "");
+            foreach (var kv in shiftByTop) sb.AppendLine($"ワールドの x のずれ（記録−こちら）{kv.Key}：{kv.Value.Count} 個・{kv.Value.Min() * 1000:0.###}〜{kv.Value.Max() * 1000:0.###}mm");
+            var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            var dir = _s.OutDirAbsolute;
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, $"app_timeline_check_{stamp}.txt"), head + "\n" + sb);
+            GD.Print("[KMX] " + head);
+        }
+
         // 引けなかった可動部（UnitInfo の path があるのに、どの GLB にもそのノードが無い物）と、引けなかった子のモデル。
         // ログと app_unmatched_<時刻>.txt に書く（path が空の物は KMX でも動作モデル無しなので、ここには入れない）
         void WriteUnmatched()
@@ -703,7 +788,86 @@ namespace Kmx.App
             GetTree().Quit();
         }
 
+        // ───────── 時間のメニュー ─────────
+
+        /// <summary>
+        /// 下のメニューバーと時間のメニューを作る（KMX の InfoMenu・CanvasMenuInfoScript.CreateCanvas・Initialize の写し）。
+        /// BtnTime は内部処理（ComInner）がある時だけ押せる。KMX が ComInner を作るのは Postgres.json に内部通信（Type 10）の行がある時。
+        /// 時間のメニューは閉じた形で始まる
+        /// </summary>
+        void BuildMenus()
+        {
+            var inner = false;
+            try { inner = _s.Postgres != "" && TimeController.HasInner(File.ReadAllBytes(_s.Postgres)); }
+            catch (Exception e) { GD.PushWarning("Postgres.json を読めませんでした（内部処理なしとして扱います）: " + e.Message); }
+
+            _infoMenu = new InfoMenuBar();
+            _uiLayer.AddChild(_infoMenu);
+            // メニューバーの上にパネルを重ねないよう、自動配置で避ける対象にする
+            KmxPanelLayout.Register(_infoMenu);
+            // InfoMenu.prefab の 2 番目（BtnSetting の右）。マウスを乗せると、開くパネルの名前（タイトル）を出す
+            _btnTime = _infoMenu.AddButton(1, "", () => TimeMenu.TitleText);
+            _btnTime.Clicked += ToggleTimeMenu;
+            _btnTime.Interactable = inner;
+
+            var cycle = 0;
+            if (inner)
+            {
+                var masters = TimeController.LoadMasterCycles(_s.TimeChart);
+                cycle = TimeController.DefaultCycleOf(_actions, masters);
+                // 論理の刻みは引数（既定は今の KMX の約 20 ms。1 ms でも回せる）
+                _clock = _s.ClockStepMs > 0 ? new TimelineClock(_s.ClockStepMs / 1000f) : new TimelineClock();
+                if (_s.ClockStepMs > 0) _clock.LogicStep = _ => { };   // 重さを測る口（論理が来たらここで回す）
+                _timeCtl = new TimeController(_clock, cycle);
+                _timeMenu = new TimeMenu(_timeCtl);
+                _uiLayer.AddChild(_timeMenu);
+                _timeMenu.Init();
+                // パネル側の閉じるボタン・Esc で閉じた時に、ボタンの押下の色と開閉の印を合わせる（SyncClosed）
+                _timeMenu.Closed += () =>
+                {
+                    _visibleInner = false;
+                    _btnTime.SetOpen(false);
+                };
+            }
+            GD.Print($"[KMX] 時間のメニュー: 内部処理 {(inner ? $"あり（初めの表示サイクル {cycle} ms）" : "なし（BtnTime は押せない）")}");
+        }
+
+        // 論理の重さの集計（--clock-step-ms の時だけ）
+        double _clkSpan; int _clkFrames, _clkSteps, _clkMaxSteps; double _clkLogicMs, _clkMaxLogicMs;
+
+        void MeasureClock(double delta)
+        {
+            _clkSpan += delta;
+            _clkFrames++;
+            _clkSteps += _clock.LastSteps;
+            _clkMaxSteps = Math.Max(_clkMaxSteps, _clock.LastSteps);
+            _clkLogicMs += _clock.LastLogicMs;
+            _clkMaxLogicMs = Math.Max(_clkMaxLogicMs, _clock.LastLogicMs);
+            if (_clkSpan < 2.0) return;
+            GD.Print($"[KMX] 時計の刻み {_s.ClockStepMs:0.###} ms: {_clkFrames} フレーム、1 フレームの刻み 平均 {(double)_clkSteps / _clkFrames:0.0}・最大 {_clkMaxSteps}、" +
+                     $"論理 平均 {_clkLogicMs / _clkFrames:0.000} ms・最大 {_clkMaxLogicMs:0.000} ms、時刻 {_clock.TimeInt} ms");
+            _clkSpan = 0; _clkFrames = _clkSteps = _clkMaxSteps = 0; _clkLogicMs = _clkMaxLogicMs = 0;
+        }
+
+        /// <summary>BtnTime（btnInner_onClick）</summary>
+        void ToggleTimeMenu()
+        {
+            _visibleInner = !_visibleInner && _btnTime.Interactable;
+            if (_timeMenu != null)
+            {
+                if (_visibleInner) _timeMenu.Open();
+                else _timeMenu.Close();
+            }
+            _btnTime.SetOpen(_visibleInner);
+        }
+
         // ───────── 操作 ─────────
+
+        public override void _Input(InputEvent e)
+        {
+            // 窓の共通の振る舞い（押した窓を前へ・Esc で前の窓を閉じる・Tab で入力欄を移る）
+            if (KmxWindows.HandleInput(e, GetViewport())) GetViewport().SetInputAsHandled();
+        }
 
         public override void _UnhandledInput(InputEvent e)
         {
@@ -728,6 +892,13 @@ namespace Kmx.App
         {
             _floor?.Update(_camera);   // KMX の FloorAutoHide（読み込み中も）
             if (!_ready) return;
+            // 内部処理の時計（KMX は読み込みの後、物理のステップごとに進める）
+            // 1 フレームの中で刻みの数だけ論理を回し、ノードへ書くのはこの後に 1 回
+            if (_clock != null)
+            {
+                _clock.Advance(delta);
+                if (_s.ClockStepMs > 0) MeasureClock(delta);
+            }
             // 選んだ部品が替わったら、手で動かすユニットを選び直す
             var sel = _selection?.Selected != null && IsInstanceValid(_selection.Selected) ? _selection.Selected : null;
             if (sel != _manualFor)
