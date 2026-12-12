@@ -33,6 +33,8 @@ public class SliderCrankInfo : ExMechInfo
             sliderModel = TransformFrame.Of(sliderAxis.model.transform),
             guideSpace = TransformFrame.Of(guideSpace != null ? guideSpace.transform : null),
             workSpace = TransformFrame.Of(workSpace.transform),
+            // スライダーに回転中心が選ばれていれば、その原点をコンロッドとスライダーの接続部にする
+            sliderPivot = sliderAxis.pivot != null,
         }, TransformFrame.Create)
         {
             exModeChange = exModeChange,

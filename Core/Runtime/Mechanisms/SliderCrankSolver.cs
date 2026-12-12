@@ -27,6 +27,8 @@ namespace Kmx.Core.Mechanisms
             public IFrame sliderModel;
             public IFrame guideSpace;
             public IFrame workSpace;
+            /// <summary>スライダーに回転中心が選ばれているか（sliderRoot がモデルでない）。選ばれていれば、その原点をコンロッドとスライダーの接続部（B 点）にする</summary>
+            public bool sliderPivot;
         }
 
         /// <summary>逆解の答え</summary>
@@ -74,7 +76,17 @@ namespace Kmx.Core.Mechanisms
         /// <summary>ガイドの面の 2 次元（x・y。z は 0）</summary>
         public Vector3 pntBGuidePos;
         public Vector3 pntBGuideOffset;
-        public Quaternion initRotRotation;
+        /// <summary>コンロッドの初めの姿勢（ガイドの空間のローカル）と、初めのコンロッドの向き（A−B を、クランクの軸に直交する面に写した物。ガイドの空間）</summary>
+        public Quaternion initRodLocal;
+        public Vector3 initRodDir;
+        /// <summary>B 点をスライダーの回転中心から決めたか（false＝コンロッドの一番遠い点。前からの決め方）</summary>
+        public bool pntBFromSliderPivot;
+        /// <summary>スライダーの回転中心が A 点に近すぎて使わなかった（ログに出す）</summary>
+        public bool sliderPivotTooNear;
+        /// <summary>初めの、A 点からコンロッドの root までの差（ガイドの空間）。B 点をスライダーの回転中心から決めた時、root を A 点のまわりに回して置くのに使う</summary>
+        public Vector3 initRodRootFromA;
+        /// <summary>初めの B 点（コンロッドの root のローカル）。B 点をスライダーの回転中心から決めた時、診断でコンロッドに付いて動く B 点として使う</summary>
+        public Vector3 pntBRodLocal;
         public float initMainAngleOffset;
         public float initSliderOffset;
         public float initSliderZeroX;
@@ -108,43 +120,57 @@ namespace Kmx.Core.Mechanisms
                 initExPos = p.sliderModel.localPosition;
             }
 
-            // 一旦コンロッドの一番遠いオブジェクト取得
+            // コンロッドの一番遠い子（主軸側の判定と、スライダーに回転中心が無い時の B 点）。一旦 x・y で取り、伸びている向きがわかったので再度取得
             var farPnt = ExMechCommon.FarPoint(p.rodModel, ref pntFarObject, new Vector3(1, 1, 0));
             var rodMax = Mathf.Max(Mathf.Abs(farPnt.x), Mathf.Abs(farPnt.y));
-            rodDir = new Vector3(
+            var farDir = new Vector3(
                 rodMax == Mathf.Abs(farPnt.x) ? 1 : 0,
                 rodMax == Mathf.Abs(farPnt.y) ? 1 : 0,
                 rodMax == Mathf.Abs(farPnt.z) ? 1 : 0);
-            // 伸びてる方向がわかったので再度取得
-            farPnt = ExMechCommon.FarPoint(p.rodModel, ref pntFarObject, rodDir);
+            farPnt = ExMechCommon.FarPoint(p.rodModel, ref pntFarObject, farDir);
             var pos = p.rodModel.TransformPoint(farPnt);
-            pntBOffset = p.guideSpace.InverseTransformPoint(pos);
-
-            // コンロッドの主軸側判定
-            var tmpA = Vector3.Scale(p.mainModel.InverseTransformPoint(p.rodRoot.position), MainMask);
-            var tmpB = Vector3.Scale(p.mainModel.InverseTransformPoint(pntFarObject.position), MainMask);
 
             // 制御対象オブジェクトを作成
             pntAObject = create("PointA");
             pntBObject = create("PointB");
 
-            // コンロッドの根元がどちら側かチェック(主軸の軸上にいるか)
-            if (CheckRod(tmpA, tmpB))
+            // コンロッドの根元がどちら側かチェック(主軸の軸上にいるか)。一番遠い子が無い時は根元が主軸側
+            var tmpA = Vector3.Scale(p.mainModel.InverseTransformPoint(p.rodRoot.position), MainMask);
+            var tmpB = pntFarObject != null ? Vector3.Scale(p.mainModel.InverseTransformPoint(pntFarObject.position), MainMask) : tmpA;
+            var swap = (pntFarObject != null) && CheckRod(tmpA, tmpB);
+
+            // B 点（コンロッドとスライダーの接続部）：スライダーに回転中心があればその原点（2026-12-12。ピストンクランクの J 点と同じ考え方）、
+            // 無ければ前からのとおりコンロッドの一番遠い点（根元がスライダー側の時は根元）。
+            // 回転中心が A 点（クランク側）とクランクの軸に直交する面で 1mm 未満しか離れていない時は、接続部でないとみなして使わない
+            var aWorld = swap ? pntFarObject.position : p.rodRoot.position;
+            var planeMask = MoveMask;
+            sliderPivotTooNear = p.sliderPivot && (Vector3.Distance(
+                Vector3.Scale(p.guideSpace.InverseTransformPoint(aWorld), planeMask),
+                Vector3.Scale(p.guideSpace.InverseTransformPoint(p.sliderRoot.position), planeMask)) < 0.001f);
+            pntBFromSliderPivot = p.sliderPivot && !sliderPivotTooNear;
+            if (!swap && (pntFarObject == null) && !pntBFromSliderPivot)
             {
-                // AとB入れ替え
+                throw new InvalidOperationException("コンロッドに子が無く、スライダーの回転中心も無いので、コンロッドとスライダーの接続部が決められません");
+            }
+            pntBOffset = p.guideSpace.InverseTransformPoint(pntBFromSliderPivot ? p.sliderRoot.position : pos);
+
+            if (swap)
+            {
+                // AとB入れ替え（A＝一番遠い点。B＝根元、スライダーに回転中心があればその原点）
                 armL = Vector3.Distance(Vector3.zero, tmpB);
                 modeB = true;
-                pntBOffset = pntAOffset;
+                pntBOffset = pntBFromSliderPivot ? p.guideSpace.InverseTransformPoint(p.sliderRoot.position) : pntAOffset;
                 pntAOffset = p.guideSpace.InverseTransformPoint(pos);
                 pntAObject.position = pntFarObject.position;
                 pntAObject.eulerAngles = pntFarObject.eulerAngles;
-                pntBObject.position = p.rodRoot.position;
+                pntBObject.position = pntBFromSliderPivot ? p.sliderRoot.position : p.rodRoot.position;
             }
             else
             {
+                // A＝コンロッドの根元（回転中心があればその原点）
                 pntAObject.position = p.rodRoot.position;
                 pntAObject.eulerAngles = p.rodModel.eulerAngles;
-                pntBObject.position = pntFarObject.position;
+                pntBObject.position = pntBFromSliderPivot ? p.sliderRoot.position : pntFarObject.position;
             }
             pntAObject.parent = p.mainModel;
             pntBObject.parent = p.sliderModel;
@@ -152,26 +178,33 @@ namespace Kmx.Core.Mechanisms
             // コンロッドの親設定
             p.rodRoot.parent = p.guideSpace;
 
-            // コンロッドの方向取得（回転を適用するroot基準の座標系で取る）
+            // コンロッドの長さと向き（向きはコンロッドの root のローカルで A→B の一番大きい成分の軸。±X・±Y・±Z の 6 通り。動きには使わない）
             var moveMask = MoveMask;
             var conA = p.rodRoot.InverseTransformPoint(p.guideSpace.TransformPoint(Vector3.Scale(pntAOffset, moveMask)));
             var conB = p.rodRoot.InverseTransformPoint(p.guideSpace.TransformPoint(Vector3.Scale(pntBOffset, moveMask)));
             var conAB = conB - conA;
-            armM = Mathf.Max(Mathf.Abs(conAB.x), Mathf.Max(Mathf.Abs(conAB.y), Mathf.Abs(conAB.z)));
-            if (armM == conAB.x)
+            var absMax = Mathf.Max(Mathf.Abs(conAB.x), Mathf.Max(Mathf.Abs(conAB.y), Mathf.Abs(conAB.z)));
+            if (absMax == Mathf.Abs(conAB.x))
             {
                 rodDir = conAB.x < 0 ? Vector3.left : Vector3.right;
             }
-            else if (armM == conAB.y)
+            else if (absMax == Mathf.Abs(conAB.y))
             {
-                rodDir = conAB.y < 0 ? Vector3.up : Vector3.down;
+                rodDir = conAB.y < 0 ? Vector3.down : Vector3.up;
             }
             else
             {
-                rodDir = conAB.z < 0 ? Vector3.forward : Vector3.back;
+                rodDir = conAB.z < 0 ? Vector3.back : Vector3.forward;
             }
-            // 初期姿勢（回転を適用するroot基準）
-            initRotRotation = Quaternion.Euler(Vector3.Scale(p.rodRoot.localEulerAngles, rodDir));
+            // 長さ：スライダーの回転中心で B を決めた時は、クランクの軸に直交する面の中の |A−B|。無い時は前からのとおり一番大きい成分（今のデータの互換）
+            armM = pntBFromSliderPivot
+                ? Vector3.Distance(Vector3.Scale(pntAOffset, moveMask), Vector3.Scale(pntBOffset, moveMask))
+                : absMax;
+            // 初期姿勢（ガイドの空間のローカル）と初めの向き。動かす時は、ここからクランクの軸のまわりにだけ回す
+            initRodLocal = p.rodRoot.localRotation;
+            initRodDir = RodVector();
+            initRodRootFromA = p.rodRoot.localPosition - p.guideSpace.InverseTransformPoint(pntAObject.position);
+            pntBRodLocal = p.rodRoot.InverseTransformPoint(pntBObject.position);
 
             // ガイド基準に変更
             var pntA = Vector3.Scale(pntAOffset, moveMask);
@@ -279,15 +312,34 @@ namespace Kmx.Core.Mechanisms
                 p.sliderRoot.position = p.guideSpace.TransformPoint(sliderOffset + Vector3.Scale(movePos, guideDir));
                 nowPos.x = x - initSliderOffset;
             }
-            // コンロッド端の取得
+            // コンロッドの根元（modeB の時は B 側）と向き：初めの姿勢から、クランクの軸（ガイドの空間の moveDir）のまわりにだけ、
+            // 初めの向きから今の向き（A−B）までの角度を回す（2026-12-12。前は FromToRotation と、初めの姿勢をオイラー角 1 成分だけで戻す形で、
+            // コンロッドの座標が揃っていないと斜めの軸のまわりに回ってねじれていた。D974 ﾎﾙﾀﾞ供給ﾘﾌﾀｰ で約 48°）
+            // B 点をスライダーの回転中心から決めた時は、root が A・B のどちらにも無いことがあるので、A 点のまわりに同じだけ回して置く
+            var turn = Quaternion.AngleAxis(Vector3.SignedAngle(initRodDir, RodVector(), CrankAxis), CrankAxis);
+            if (pntBFromSliderPivot)
+            {
+                p.rodRoot.localPosition = p.guideSpace.InverseTransformPoint(pntAObject.position) + (turn * initRodRootFromA);
+            }
+            else
+            {
+                p.rodRoot.position = modeB ? pntBObject.position : pntAObject.position;
+            }
+            p.rodRoot.localRotation = turn * initRodLocal;
+            // 角度と座標取得
+            nowAngle.z = ExMechCommon.NormalizeAngle(90 - (Quaternion.Inverse(calcSpace.rotation) * p.mainRoot.rotation).eulerAngles.z - initMainAngleOffset);
+        }
+
+        /// <summary>クランクの軸（ガイドの空間。単位）</summary>
+        private Vector3 CrankAxis => moveDir.normalized;
+
+        /// <summary>コンロッドの向き（A−B。ガイドの空間で、クランクの軸に直交する面に写した物）</summary>
+        private Vector3 RodVector()
+        {
             var moveMask = MoveMask;
             var posA = Vector3.Scale(p.guideSpace.InverseTransformPoint(pntAObject.position), moveMask);
             var posB = Vector3.Scale(p.guideSpace.InverseTransformPoint(pntBObject.position), moveMask);
-            // コンロッドの根元（modeB の時は B 側）と向き
-            p.rodRoot.position = modeB ? pntBObject.position : pntAObject.position;
-            p.rodRoot.localRotation = Quaternion.FromToRotation(rodDir, posA - posB) * Quaternion.Inverse(initRotRotation);
-            // 角度と座標取得
-            nowAngle.z = ExMechCommon.NormalizeAngle(90 - (Quaternion.Inverse(calcSpace.rotation) * p.mainRoot.rotation).eulerAngles.z - initMainAngleOffset);
+            return Vector3.ProjectOnPlane(posA - posB, CrankAxis);
         }
 
         /// <summary>逆解を解く（pos＝計算空間の x・y）</summary>
@@ -438,7 +490,7 @@ namespace Kmx.Core.Mechanisms
                         }
                         var dA = Vector3.Distance(pntAObject.position, EndA().position);
                         if (dA > maxA) { maxA = dA; atA = a; }
-                        var dB = Vector3.Distance(pntBObject.position, EndB().position);
+                        var dB = Vector3.Distance(pntBObject.position, pntBFromSliderPivot ? p.rodRoot.TransformPoint(pntBRodLocal) : EndB().position);
                         if (dB > maxB) { maxB = dB; atB = a; }
                         if (guideW != Vector3.zero)
                         {
@@ -491,6 +543,14 @@ namespace Kmx.Core.Mechanisms
             else
             {
                 detail(text);
+            }
+            detail(pntBFromSliderPivot
+                ? $"接続部（コンロッドとスライダー）：スライダの回転中心、コンロッドの長さ {armM * 1000f:0.0}mm"
+                : $"接続部（コンロッドとスライダー）：{(modeB ? "コンロッドの根元" : $"コンロッドの一番遠い点（{pntFarObject?.name}）")}、コンロッドの長さ {armM * 1000f:0.0}mm" +
+                  (sliderPivotTooNear ? "（スライダの回転中心はクランク側の接続部と重なるので使っていません。コンロッドとスライダの接続部を選んでください）" : "（スライダに回転中心を選ぶと正確になります）"));
+            if (sliderPivotTooNear)
+            {
+                warn("スライダの回転中心がクランク側の接続部と重なっています（コンロッドとスライダの接続部を選んでください）");
             }
 
             // 回る軸
