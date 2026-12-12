@@ -695,6 +695,30 @@ public sealed class ExMechReport
     /// <summary>警告があるか</summary>
     public bool HasWarn => warns.Count > 0;
 
+    /// <summary>最後に出した 1 行（Finish の「…：… OK」か、Fail の言葉）。試験の数字の書き出しに使う</summary>
+    public string LastLine { get; private set; } = "";
+
+    /// <summary>最後に出した物の全部（1 行・警告・知らせ・細かい行。細かい行は、ふだん出さない時も入れる）。試験の数字の書き出しに使う</summary>
+    public string LastFull { get; private set; } = "";
+
+    private string Full(string head)
+    {
+        var text = head;
+        if (warns.Count > 0)
+        {
+            text += "\n  警告：" + string.Join("\n  警告：", warns);
+        }
+        if (notes.Count > 0)
+        {
+            text += "\n  知らせ：" + string.Join("\n  知らせ：", notes);
+        }
+        if (details.Count > 0)
+        {
+            text += "\n  詳しく：\n    " + string.Join("\n    ", details.SelectMany(d => d.Split('\n')).Select(d => d.TrimStart()));
+        }
+        return text;
+    }
+
     /// <summary>
     /// 1 機構の結果を出す（head＝「揺動機構 シート上側ストッパー」、result＝「回る軸 …、0→74.6°」、ok＝試しに合格したか）。
     /// 出したら中身は空にする
@@ -716,6 +740,8 @@ public sealed class ExMechReport
         {
             text += "\n  詳しく：\n    " + string.Join("\n    ", details.SelectMany(d => d.Split('\n')).Select(d => d.TrimStart()));
         }
+        LastLine = line;
+        LastFull = Full(line);
         if (warns.Count > 0)
         {
             Debug.LogWarning(text);
@@ -746,6 +772,8 @@ public sealed class ExMechReport
         {
             text += "\n  詳しく：\n    " + string.Join("\n    ", details.SelectMany(d => d.Split('\n')).Select(d => d.TrimStart()));
         }
+        LastLine = message;
+        LastFull = Full(message);
         Debug.LogWarning(text);
         details.Clear();
         notes.Clear();

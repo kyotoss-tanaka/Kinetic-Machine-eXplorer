@@ -585,6 +585,7 @@ public class ExMechPistonCrankInfo : ExMechInfo
             if (best == null)
             {
                 report.Fail($"{Kind}: [{unitName}] 回る軸を決められません。{AskCheck}");
+                Record(null, null, default);
                 return;
             }
             pick = best;
@@ -612,6 +613,7 @@ public class ExMechPistonCrankInfo : ExMechInfo
         if (!geom.Valid)
         {
             report.Fail($"{Kind}: [{unitName}] 連結ピンがクランクの回転軸の上にあり解けません（クランク・連結ピンの回転中心の指定を確認してください）");
+            Record(null, null, default);
             return;
         }
 
@@ -639,6 +641,44 @@ public class ExMechPistonCrankInfo : ExMechInfo
         report.Finish($"{Kind} {unitName}",
             $"回る軸 {ExMechLog.WorldAxis(geom.n)}（{pick.Label}）、{RangeText(chosenTrial, lo, hi)}、コンロッド {geom.L * 1000f:0.0}mm・クランク半径 {geom.CrankRadius * 1000f:0.0}mm",
             chosenTrial.pass);
+        Record(geom, pick, chosenTrial);
+
+        // 試験の数字を書き出す（Editor で書き出す所を選んだ時だけ。ログを出した後に呼ぶ）
+        void Record(Geom g, AxisCand p, Trial t)
+        {
+            if (string.IsNullOrEmpty(SwingTestRecord.Dir))
+            {
+                return;
+            }
+            var ans = new PistonTestRecord.Answer { logLine = report.LastLine, logFull = report.LastFull };
+            if (g == null)
+            {
+                ans.fail = report.LastLine;
+            }
+            else
+            {
+                ans.axis = g.n;
+                ans.label = p.Label;
+                ans.pass = t.pass;
+                ans.thLo = t.thLo;
+                ans.thHi = t.thHi;
+                ans.maxDev = t.maxDev;
+                ans.radial = p.radial;
+                ans.minHalf = t.minHalf;
+                ans.minGap = t.minGap;
+                ans.minGapAt = t.minGapAt;
+                ans.rodLength = g.L;
+                ans.crankRadius = g.CrankRadius;
+                for (var i = 0; i <= PistonTestRecord.Samples; i++)
+                {
+                    var s = lo + (hi - lo) * i / PistonTestRecord.Samples;
+                    var th = g.SolveFromStart(s, out var ok);
+                    var k = g.Pin(th);
+                    ans.samples.Add(new PistonTestRecord.Sample { stroke = s, ok = ok, th = th, rod = g.RodAngle(s, k), pin = k, rodPos = g.Rod(s) });
+                }
+            }
+            PistonTestRecord.Write(unitName, j0, c, k0, dir0, lo, hi, partFrames, ans);
+        }
     }
 
     /// <summary>コンロッドの面の中の長さ（J→K）の下限（m）。これより短い時は J がピンの中心でないとみなして警告</summary>
