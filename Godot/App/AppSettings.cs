@@ -16,6 +16,8 @@ namespace Kmx.App
     ///   --out=フォルダ      確かめの結果・画面を書くフォルダ（既定 user://app_out）
     ///   --shot=1            読み終えて少し待ち、画面を撮って閉じる（確かめ用）
     ///   --small-cull-pct=N  画面の高さの何 % より小さく映ったら描かないか（KMX と同じ 1）
+    ///   --test-select=経路の終わり  その部品を選んだ形で始める（確かめ用）
+    ///   --test-hide=経路の終わり;…  その部品（とその下）を隠した形で始める（くっつけた部品はシェーダーで。確かめ用）
     /// </summary>
     public sealed class AppSettings
     {
@@ -23,9 +25,13 @@ namespace Kmx.App
         public string GlbDir = "";
         public string Hidden = "";
         public string CheckHidden = "";
-        public string OutDir = "user://app_out";
+        public string OutDir = DefaultOut;
         public bool Shot;
         public float SmallCullPct = 1f;
+        public string TestSelect = "";
+        public List<string> TestHide = new();
+        public List<Vector2> TestClick = new();   // --test-click=x,y;x,y  その画面の位置を Ctrl＋左クリックした形で始める
+        public List<Vector2> TestHideAt = new();  // --test-hide-at=x,y;…  その画面の位置で一番手前の部品を隠した形で始める
 
         // 見え方は評価の M3 の組で決め打ち（Mobile・固定部をくっつける・小さい部品を描かない・線は不透明の灰 0.15・
         // ヘッドライトを空に入れない・索引の並べ替え）
@@ -50,6 +56,10 @@ namespace Kmx.App
                     case "check-hidden": s.CheckHidden = val; break;
                     case "out": s.OutDir = val; break;
                     case "shot": s.Shot = val == "" || val == "1"; break;
+                    case "test-select": s.TestSelect = val; break;
+                    case "test-click": s.TestClick.AddRange(Points(val)); break;
+                    case "test-hide-at": s.TestHideAt.AddRange(Points(val)); break;
+                    case "test-hide": s.TestHide.AddRange(val.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)); break;
                     case "small-cull-pct":
                         if (float.TryParse(val, NumberStyles.Float, CultureInfo.InvariantCulture, out var f)) s.SmallCullPct = f;
                         break;
@@ -57,6 +67,11 @@ namespace Kmx.App
             }
             return s;
         }
+
+        static IEnumerable<Vector2> Points(string v) =>
+            v.Split(';', StringSplitOptions.RemoveEmptyEntries).Select(p => p.Split(','))
+             .Where(a => a.Length == 2)
+             .Select(a => new Vector2(float.Parse(a[0], CultureInfo.InvariantCulture), float.Parse(a[1], CultureInfo.InvariantCulture)));
 
         public List<string> GlbFiles()
         {
@@ -68,6 +83,20 @@ namespace Kmx.App
                 .ToList();
         }
 
-        public string OutDirAbsolute => Path.GetFullPath(ProjectSettings.GlobalizePath(OutDir));
+        const string DefaultOut = "user://app_out";
+
+        /// <summary>
+        /// 書き出し先。--out で渡したフォルダが無い時は作らず、user://app_out に書く（引数の間違いで知らない所にフォルダを作らないように）
+        /// </summary>
+        public string OutDirAbsolute
+        {
+            get
+            {
+                var dir = Path.GetFullPath(ProjectSettings.GlobalizePath(OutDir));
+                if (OutDir == DefaultOut || Directory.Exists(dir)) return dir;
+                GD.PushError("--out のフォルダがありません（user://app_out に書きます）: " + dir);
+                return Path.GetFullPath(ProjectSettings.GlobalizePath(DefaultOut));
+            }
+        }
     }
 }

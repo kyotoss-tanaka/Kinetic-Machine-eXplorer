@@ -43,6 +43,17 @@ namespace Kmx.App
         // 確かめ（--check-hidden）の結果
         int _checkExpected, _checkMatched, _checkExtra, _checkMissing;
 
+        // 部品を選ぶ・部品ごとに隠す
+        PartShader _partShader;
+        Selection _selection;
+        int _pickable;
+
+        // 引けなかった可動部の訳（GLB をまたいだ数）
+        readonly Dictionary<KmxMovable.Unit, (int model, int group, int under)> _probe = new();
+        readonly HashSet<KmxMovable.Unit> _matchedAll = new();
+        readonly List<string> _unmatched = new();
+        readonly List<string> _testLog = new();
+
         public override void _Ready()
         {
             MeshQuantizationExtension.Register();
@@ -143,7 +154,16 @@ namespace Kmx.App
 
                 // 可動部：動くユニットの動作モデル。隠さないのは、すべてのユニットの動作モデル（KMX の hiddenObjs.Remove(moveObject)）
                 if (_project != null)
+                {
                     _movables.AddRange(_project.Match(state));
+                    // 引けなかった訳を後で書くための数（GLB をまたいで足す）
+                    foreach (var u in _project.MovingUnits)
+                    {
+                        var p = KmxMovable.Probe(state, u);
+                        _probe.TryGetValue(u, out var q);
+                        _probe[u] = (q.model + p.model, q.group + p.group, q.under + p.modelUnderGroup);
+                    }
+                }
                 if (_hidden != null)
                 {
                     var keep = _project == null ? new HashSet<Node3D>()
@@ -155,16 +175,36 @@ namespace Kmx.App
             }
 
             // 非表示モデルの中にあって、一緒に外れた可動部は数えない
+            foreach (var m in _movables) _matchedAll.Add(m.unit);
             _movableLost = _movables.RemoveAll(m => !IsInstanceValid(m.node) || !m.node.IsInsideTree());
 
             // 固定部をくっつける（可動部は部品のまま）。小さい部品を描かない仕組みは、くっつけた塊の大きさの段で効く
             var roots = new HashSet<Node3D>(_movables.Select(m => m.node));
             roots = new HashSet<Node3D>(roots.Where(r => !roots.Any(o => o != r && o.IsAncestorOf(r))));
-            _merger = new Merger();
+            // くっつけた部品は、頂点に部品の番号を入れ、材質を部品の状態を見るシェーダーに替える（部品ごとに隠す・選んだ色にするため）
+            _partShader = new PartShader(CadScene.Walk(_modelRoot).OfType<MeshInstance3D>().Count());
+            _merger = new Merger { PartIds = true, MaterialMap = _partShader.Convert };
             _merger.Build(_modelRoot, roots, "b", AppSettings.MergeCell, sizeTiers: true);
             BuildSmallCuller();
 
+            // 選ぶ：当たりの箱を持つのは、描く物を持つノード（くっつけた塊は除く。親が箱を持つ物も除く＝KMX の CreateBoxCollider）
+            var mergedNodes = new HashSet<Node>(_merger.Groups.Select(g => (Node)g.node));
+            var parts = CadScene.Walk(_modelRoot).OfType<MeshInstance3D>()
+                .Where(mi => mi.Mesh != null && mi.Mesh.GetSurfaceCount() > 0 && !mergedNodes.Contains(mi) && mi.IsVisibleInTree())
+                .ToList();
+            var partSet = new HashSet<Node>(parts);
+            parts = parts.Where(mi =>
+            {
+                for (var x = mi.GetParent(); x != null; x = x.GetParent())
+                    if (partSet.Contains(x)) return false;
+                return true;
+            }).ToList();
+            _selection = new Selection(_modelRoot, _camera, _kmxCam, new PartPicker(parts), _partShader, _merger.PartIndex, _movables.Select(m => m.node));
+            _pickable = parts.Count;
+
             if (!string.IsNullOrEmpty(_s.CheckHidden)) CheckHidden();
+            if (_project != null) WriteUnmatched();
+            ApplyTests();
 
             await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             _loadMs = sw.Elapsed.TotalMilliseconds;
@@ -228,6 +268,63 @@ namespace Kmx.App
             File.WriteAllText(Path.Combine(dir, $"app_hidden_check_{stamp}.txt"), sb.ToString());
         }
 
+        // 引けなかった可動部（動くユニット）と、その訳。ログと app_unmatched_<時刻>.txt に書く
+        void WriteUnmatched()
+        {
+            foreach (var u in _project.MovingUnits.Where(u => !_matchedAll.Contains(u)))
+            {
+                _probe.TryGetValue(u, out var p);
+                string why =
+                    p.model == 0 ? "GLB に model の名前のノードが無い" :
+                    u.Group == "" ? $"group が空で、model の名前のノードが {p.model} 個ある（1 個の時だけ引く）" :
+                    p.group == 0 ? $"GLB に group の名前のノードが無い（model の名前のノードは {p.model} 個ある）" :
+                    p.under == 0 ? $"model の名前のノード（{p.model} 個）が、group の名前のノード（{p.group} 個）の下に無い" :
+                    "訳が分からない（数の上では引けるはず）";
+                _unmatched.Add($"{u.Name}（{u.Acts}）group={u.Group} model={u.Model}：{why}");
+            }
+            foreach (var t in _unmatched) GD.Print("[KMX] 引けなかった可動部: " + t);
+            var dir = _s.OutDirAbsolute;
+            Directory.CreateDirectory(dir);
+            var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
+            File.WriteAllLines(Path.Combine(dir, $"app_unmatched_{stamp}.txt"), _unmatched);
+        }
+
+        // 確かめ用：--test-select=経路の終わり で選ぶ、--test-hide=経路の終わり で隠す（くっつけた部品はシェーダーで）
+        void ApplyTests()
+        {
+            MeshInstance3D Find(string suffix) => CadScene.Walk(_modelRoot).OfType<MeshInstance3D>()
+                .FirstOrDefault(n => ("/" + _modelRoot.GetPathTo(n)).EndsWith("/" + suffix.TrimStart('/'), StringComparison.Ordinal));
+            if (!string.IsNullOrEmpty(_s.TestSelect))
+            {
+                var mi = Find(_s.TestSelect);
+                if (mi == null) Fail("--test-select の部品が見つかりません: " + _s.TestSelect);
+                else _selection.Select(mi);
+            }
+            foreach (var p in _s.TestHideAt)
+            {
+                var mi = _selection.PickAt(p);
+                if (mi == null) { Fail($"--test-hide-at の位置に部品がありません: {p}"); continue; }
+                _selection.SetHidden(mi, true);
+                _testLog.Add($"隠した {p}: {_modelRoot.GetPathTo(mi)}（{(_merger.PartIndex.ContainsKey(mi) ? "くっつけた部品・シェーダーで" : "部品のまま・ノードを")}）");
+            }
+            foreach (var p in _s.TestClick)
+            {
+                _selection.CtrlClick(p);
+                var sel = _selection.Selected;
+                _testLog.Add($"Ctrl＋クリック {p}: 当たった数 {_selection.LastHits}・選んだ " + (sel == null ? "なし" :
+                    $"{_modelRoot.GetPathTo(sel)}（{(_merger.PartIndex.ContainsKey(sel) ? "くっつけた部品" : "部品のまま")}）" +
+                    (_selection.Colored != null && _selection.Colored != sel ? $"・色を替えた動作ユニット {_selection.Colored.Name}" : "")));
+            }
+            foreach (var t in _testLog) GD.Print("[KMX] 確かめ: " + t);
+            foreach (var h in _s.TestHide)
+            {
+                var root = CadScene.Walk(_modelRoot).OfType<Node3D>()
+                    .FirstOrDefault(n => ("/" + _modelRoot.GetPathTo(n)).EndsWith("/" + h.TrimStart('/'), StringComparison.Ordinal));
+                if (root == null) { Fail("--test-hide の部品が見つかりません: " + h); continue; }
+                foreach (var mi in CadScene.Walk(root).OfType<MeshInstance3D>()) _selection.SetHidden(mi, true);
+            }
+        }
+
         void Fail(string msg)
         {
             _error = msg;
@@ -254,6 +351,7 @@ namespace Kmx.App
                 _hudPanel.Visible = !_hudPanel.Visible;
                 return;
             }
+            if (_selection != null && _selection.HandleInput(e)) UpdateHud();
             _kmxCam.HandleInput(e);
         }
 
@@ -284,10 +382,22 @@ namespace Kmx.App
                 var (h, _, _) = _culler.Count(_camera.GlobalPosition);
                 sb.AppendLine($"小さい部品を描かない（画面の高さの {_s.SmallCullPct:0.##}% 未満）: 今 {h:N0} / {_culler.TotalParts:N0}");
             }
+            if (_selection != null)
+            {
+                sb.AppendLine($"選べる部品 {_pickable:N0}（くっつけた部品 {_merger.Parts.Count:N0} は部品の番号で色・表示を替える）");
+                if (_selection.Selected != null && IsInstanceValid(_selection.Selected))
+                {
+                    sb.AppendLine($"選んだ部品: {_modelRoot.GetPathTo(_selection.Selected)}（当たった数 {_selection.LastHits}）");
+                    if (_selection.Colored != null && _selection.Colored != _selection.Selected)
+                        sb.AppendLine($"色を替えた動作ユニット: {_selection.Colored.Name}");
+                }
+            }
+            if (_unmatched.Count > 0) sb.AppendLine($"引けなかった可動部: {_unmatched.Count}（app_unmatched_*.txt）");
             if (!string.IsNullOrEmpty(_s.CheckHidden))
                 sb.AppendLine($"確かめ: 一覧 {_checkExpected:N0} のうち同じ {_checkMatched:N0}・足りない {_checkMissing:N0}・余分 {_checkExtra:N0}");
             if (_error != "") sb.AppendLine("エラー: " + _error);
-            sb.Append("右ドラッグ＝回す  中ドラッグ＝動かす  ホイール＝寄る  R＝最初の位置  O＝視点の初期化  F＝フォーカス  H＝この表示");
+            sb.Append("Ctrl＋左クリック＝選ぶ（同じ所でもう一度＝奥の物）  Ctrl＋右クリック＝解除  右ドラッグ＝回す  中ドラッグ＝動かす  ホイール＝寄る\n" +
+                      "R＝最初の位置  O＝視点の初期化  F＝フォーカス  Shift＋F＝選んだ部品を回転中心に  H＝この表示");
             _hud.Text = sb.ToString().Replace("\r\n", "\n");   // Windows の改行のままだと行が空く
         }
 

@@ -57,6 +57,7 @@ namespace Kmx.Eval
         public string LineMode = "alpha"; // --line-mode=alpha|opaque 線を黒 α0.5 か、不透明の暗い灰で描く
         public float LineGray = 0.45f;  // --line-gray=0..1 opaque の時の灰の明るさ（sRGB）
         public bool SkyLightOnly;   // --sky-light-only=1 カメラの子のヘッドライトを空に入れない（空を毎フレーム描き直さないように）
+        public bool PartIds;        // --part-ids=1 くっつけたメッシュの頂点に部品の番号を入れ、材質を部品の状態を見るシェーダーに替える（アプリと同じ。重さを比べるため）
         public bool OptimizeIndices; // --optimize-indices=1 読み込みの時に、三角の面の索引を頂点キャッシュ向けに並べ替える
         public bool SmallCull;      // --small-cull=1 小さく映る部品を描かない（Unity の Small-Mesh Screen-Percentage に合わせる）
         public float SmallCullPct = 1f; // --small-cull-pct=N 画面の高さの何 % より小さく映ったら描かないか（Unity の KMX は 1）
@@ -143,6 +144,7 @@ namespace Kmx.Eval
                 case "line-gray": LineGray = ParseF(val, LineGray); break;
                 case "sky-light-only": SkyLightOnly = ParseB(val); break;
                 case "optimize-indices": OptimizeIndices = ParseB(val); break;
+                case "part-ids": PartIds = ParseB(val); break;
                 case "small-cull": SmallCull = ParseB(val); break;
                 case "small-cull-pct": SmallCullPct = ParseF(val, SmallCullPct); break;
                 case "explore": Explore = ParseB(val); break;

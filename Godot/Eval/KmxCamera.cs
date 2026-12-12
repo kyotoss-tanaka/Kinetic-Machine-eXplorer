@@ -66,10 +66,17 @@ namespace Kmx.Eval
         /// <summary>O：視点の初期化（回転中心を、カメラの最初の位置にする。KMX のまま）</summary>
         public void InitCameraPosition() => _target = InitPosition;
 
-        /// <summary>F：フォーカス。選んだ物が無いので、KMX と同じく今の回転中心へ（距離は 3 と 1 を交互に）</summary>
+        /// <summary>選んだ部品の位置（Godot の世界の座標）。選んでいなければ null。KMX の GlobalScript.selectedObject.transform.position</summary>
+        public System.Func<Vector3?> SelectedPosition;
+
+        /// <summary>回転中心を置く（Godot の世界の座標で渡す）。KMX の SetTargetPosition</summary>
+        public void SetTargetPosition(Vector3 godotWorld) => _target = Mirror(godotWorld);
+
+        /// <summary>F：フォーカス。選んだ部品があればそこへ、無ければ今の回転中心へ（距離は 3 と 1 を交互に）</summary>
         public void FocusTo()
         {
             var position = _target;
+            if (SelectedPosition?.Invoke() is Vector3 sel) position = Mirror(sel);
             _focusDistance = _focusDistance <= 1f ? 3f : 1f;
             _pos = position - Forward * _focusDistance;
             _target = position;
@@ -156,7 +163,11 @@ namespace Kmx.Eval
                     {
                         case Key.R: SetInitPosition(); return true;
                         case Key.O: InitCameraPosition(); return true;
-                        case Key.F when !k.ShiftPressed: FocusTo(); return true;   // Shift+F は選んだ物が要るので何もしない
+                        case Key.F when !k.ShiftPressed: FocusTo(); return true;
+                        case Key.F:
+                            // Shift+F：選んだ部品を回転中心にする（カメラは動かさない）
+                            if (SelectedPosition?.Invoke() is Vector3 sel) SetTargetPosition(sel);
+                            return true;
                     }
                     break;
             }

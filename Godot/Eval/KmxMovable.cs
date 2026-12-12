@@ -84,6 +84,27 @@ namespace Kmx.Eval
         /// <summary>GLB 1 本の中で、動くユニットの動作モデルのノードを探す。見つかった (ユニット, 場面のノード) を返す</summary>
         public List<(Unit unit, Node3D node)> Match(GltfState state) => Match(state, MovingUnits);
 
+        /// <summary>
+        /// 引けなかった訳を調べるための数（GLB 1 本の中）：model の名前のノードの数・group の名前のノードの数・group の下にある model の数
+        /// </summary>
+        public static (int model, int group, int modelUnderGroup) Probe(GltfState state, Unit u)
+        {
+            var nodes = state.GetNodes();
+            var models = new List<int>();
+            var groups = new HashSet<int>();
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                var n = nodes[i].OriginalName;
+                if (n == u.Model) models.Add(i);
+                if (u.Group != "" && n == u.Group) groups.Add(i);
+            }
+            int under = 0;
+            foreach (var c in models)
+                for (int p = c; p >= 0; p = nodes[p].Parent)
+                    if (groups.Contains(p)) { under++; break; }
+            return (models.Count, groups.Count, under);
+        }
+
         public List<(Unit unit, Node3D node)> Match(GltfState state, List<Unit> units)
         {
             var nodes = state.GetNodes();

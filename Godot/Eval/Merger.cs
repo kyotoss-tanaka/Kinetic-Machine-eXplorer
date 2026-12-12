@@ -25,6 +25,16 @@ namespace Kmx.Eval
         /// <summary>くっつけて、描くのを止めた元の部品</summary>
         public readonly HashSet<MeshInstance3D> MergedSources = new();
 
+        /// <summary>
+        /// 入れると、部品の番号（Parts の何番目か）を頂点の CUSTOM0 に入れ、材質を MaterialMap で替える
+        /// （部品ごとに隠す・選んだ色にするため。Kmx.Shared.PartShader）。入れない時は今まで通り
+        /// </summary>
+        public bool PartIds;
+        public Func<Material, Material> MaterialMap;
+        /// <summary>PartIds の時の、番号順の部品</summary>
+        public readonly List<MeshInstance3D> Parts = new();
+        public readonly Dictionary<MeshInstance3D, int> PartIndex = new();
+
         /// <summary>部品の大きさ（ワールドの外形の一番長い辺）。Unity の小さいメッシュを消す時と同じ取り方</summary>
         public static float WorldSize(VisualInstance3D vi)
         {
@@ -40,6 +50,7 @@ namespace Kmx.Eval
             public readonly List<Vector3> Pos = new();
             public readonly List<Vector3> Nrm = new();
             public readonly List<int> Idx = new();
+            public readonly List<float> Ids = new();
             public bool HasNormals = true;
         }
 
@@ -84,6 +95,13 @@ namespace Kmx.Eval
                 groupInfo.TryGetValue((c, tier), out var gi);
                 groupInfo[(c, tier)] = (Mathf.Max(gi.maxSize, size), gi.parts + 1);
                 MergedSources.Add(mi);
+                float partId = 0;
+                if (PartIds)
+                {
+                    partId = Parts.Count;
+                    PartIndex[mi] = Parts.Count;
+                    Parts.Add(mi);
+                }
 
                 for (int s = 0; s < mesh.GetSurfaceCount(); s++)
                 {
@@ -105,6 +123,7 @@ namespace Kmx.Eval
                     for (int k = 0; k < v.Length; k++)
                     {
                         b.Pos.Add(xf * v[k]);
+                        if (PartIds) b.Ids.Add(partId);
                         if (n != null && n.Length == v.Length) b.Nrm.Add((nb * n[k]).Normalized());
                         else b.HasNormals = false;
                     }
@@ -133,8 +152,14 @@ namespace Kmx.Eval
                     arr[(int)Mesh.ArrayType.Vertex] = b.Pos.ToArray();
                     if (b.HasNormals && b.Nrm.Count == b.Pos.Count) arr[(int)Mesh.ArrayType.Normal] = b.Nrm.ToArray();
                     arr[(int)Mesh.ArrayType.Index] = b.Idx.ToArray();
-                    am.AddSurfaceFromArrays(key.prim, arr);
-                    am.SurfaceSetMaterial(am.GetSurfaceCount() - 1, key.mat);
+                    var flags = (Mesh.ArrayFormat)0;
+                    if (PartIds)
+                    {
+                        arr[(int)Mesh.ArrayType.Custom0] = b.Ids.ToArray();
+                        flags = (Mesh.ArrayFormat)((long)Mesh.ArrayCustomFormat.RFloat << (int)Mesh.ArrayFormat.FormatCustom0Shift);
+                    }
+                    am.AddSurfaceFromArrays(key.prim, arr, null, null, flags);
+                    am.SurfaceSetMaterial(am.GetSurfaceCount() - 1, MaterialMap != null ? MaterialMap(key.mat) : key.mat);
                     MergedSurfaces++;
                     MergedVertices += b.Pos.Count;
                     if (key.prim == Mesh.PrimitiveType.Triangles) { MergedTriangles += b.Idx.Count / 3; tris += b.Idx.Count / 3; }

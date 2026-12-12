@@ -25,17 +25,40 @@ namespace Kmx.Shared
         /// </summary>
         public static Node SceneNode(GltfState state, int index)
         {
+            var n = SceneNodes.GetValue(state, BuildSceneNodes)[index];
+            // 引いた後に場面から外して手放した物は返さない
+            return n != null && GodotObject.IsInstanceValid(n) ? n : null;
+        }
+
+        // GLB 1 本の、glTF のノードの番号 → 場面のノード（1 回だけ作る）
+        static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GltfState, Node[]> SceneNodes = new();
+
+        static Node[] BuildSceneNodes(GltfState state)
+        {
             var nodes = state.GetNodes();
-            var gn = nodes[index];
-            if (gn.Mesh < 0) return state.GetSceneNode(index);
-            if (gn.Parent < 0) return null;
-            var parent = SceneNode(state, gn.Parent);
-            if (parent == null) return null;
-            // 名前は経路として読ませない（部品の名前に記号が入るため）。子を名前で比べる
-            StringName name = gn.GetName();
-            foreach (var c in parent.GetChildren())
-                if (c.Name == name) return c;
-            return null;
+            var result = new Node[nodes.Count];
+            var done = new bool[nodes.Count];
+            // 親ごとの「名前 → 子」（子を名前で比べる。名前は経路として読ませない。部品の名前に記号が入るため）
+            var children = new Dictionary<Node, Dictionary<string, Node>>();
+            Node Resolve(int i)
+            {
+                if (done[i]) return result[i];
+                done[i] = true;
+                var gn = nodes[i];
+                if (gn.Mesh < 0) return result[i] = state.GetSceneNode(i);
+                if (gn.Parent < 0) return null;
+                var parent = Resolve(gn.Parent);
+                if (parent == null) return null;
+                if (!children.TryGetValue(parent, out var byName))
+                {
+                    byName = new Dictionary<string, Node>();
+                    foreach (var c in parent.GetChildren()) byName.TryAdd(c.Name, c);
+                    children[parent] = byName;
+                }
+                return result[i] = byName.GetValueOrDefault(gn.GetName().ToString());
+            }
+            for (int i = 0; i < nodes.Count; i++) Resolve(i);
+            return result;
         }
 
         public static long SurfaceTriangles(Mesh mesh, int surface)

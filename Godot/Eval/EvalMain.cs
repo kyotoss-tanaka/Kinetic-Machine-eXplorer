@@ -717,6 +717,12 @@ namespace Kmx.Eval
             {
                 sw.Restart();
                 _merger = new Merger();
+                if (_s.PartIds)
+                {
+                    _partShader = new Kmx.Shared.PartShader(Walk(_modelRoot).OfType<MeshInstance3D>().Count());
+                    _merger.PartIds = true;
+                    _merger.MaterialMap = _partShader.Convert;
+                }
                 _merger.Build(_modelRoot, new HashSet<Node3D>(roots), _mergeMode, _s.MergeCell, sizeTiers: _s.SmallCull || _s.Explore);
                 _mergeMs = sw.Elapsed.TotalMilliseconds;
             }
@@ -762,6 +768,7 @@ namespace Kmx.Eval
 
         string _mergeMode = "none";
         Merger _merger;
+        Kmx.Shared.PartShader _partShader;   // --part-ids
         double _mergeMs;
 
         int _movableNodes;
@@ -1392,6 +1399,11 @@ namespace Kmx.Eval
                 ["hud_sys_font"] = _s.HudSysFont,
                 ["sky_light_only"] = _s.SkyLightOnly,
                 ["optimize_indices"] = _s.OptimizeIndices,
+                ["part_ids"] = _merger?.PartIds ?? false,
+                ["part_ids_parts"] = _merger?.Parts.Count ?? 0,
+                ["part_ids_materials"] = _partShader?.ConvertedMaterials ?? 0,
+                ["part_ids_shaders"] = _partShader?.Shaders ?? 0,
+                ["part_ids_unsupported_materials"] = _partShader?.Unsupported ?? 0,
                 ["optimize_indices_ms"] = Math.Round(_optimizeMs, 1),
                 ["optimized_surfaces"] = _optimizedSurfaces,
                 ["small_cull"] = _culler?.On ?? false,
@@ -1435,7 +1447,7 @@ namespace Kmx.Eval
                 "batch,move,multimeshes,batched_instances,single_instances,batch_build_ms," +
                 "movable_source,movable_roots,movable_instances,move_ms_avg,move_ms_1pct," +
                 "renderer,depth_prepass,line_mode,hud,proc_private_mb_end,sky_light_only,optimize_indices,optimize_indices_ms,pipeline_compilations_measuring," +
-                "small_cull,small_cull_hidden_parts_avg,small_cull_total_parts,small_cull_drawn_triangles_avg,small_cull_drawn_line_segments_avg,max_fps,first_file";
+                "small_cull,small_cull_hidden_parts_avg,small_cull_total_parts,small_cull_drawn_triangles_avg,small_cull_drawn_line_segments_avg,max_fps,part_ids,first_file";
             // 列が変わった古い CSV は名前を変えて残し、新しく書き始める
             if (File.Exists(csvPath))
             {
@@ -1484,7 +1496,7 @@ namespace Kmx.Eval
                     RenderingMethod(), DepthPrepassOn() ? "1" : "0", _s.LineMode, _s.Hud ? "1" : "0", F(now.ProcessPrivate / 1048576.0, "0.0"),
                     _s.SkyLightOnly ? "1" : "0", _s.OptimizeIndices ? "1" : "0", F(_optimizeMs, "0.0"), (_pipeAtEnd.Sum() - _pipeAtStart.Sum()).ToString(inv),
                     _culler?.On == true ? "1" : "0", F(Avg(_cullHidden), "0.0"), (_culler?.TotalParts ?? 0).ToString(inv), F(Avg(_cullTris), "0"), F(Avg(_cullLines), "0"),
-                    Engine.MaxFps.ToString(inv),
+                    Engine.MaxFps.ToString(inv), _merger?.PartIds == true ? "1" : "0",
                     Csv(_files.FirstOrDefault() ?? ""),
                 };
                 w.WriteLine(string.Join(",", cols));
