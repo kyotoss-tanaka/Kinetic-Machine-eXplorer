@@ -7,6 +7,7 @@ using System.Numerics;
 using System.Text;
 using System.Text.Json;
 using Kmx.Bridge;
+using Kmx.Core.Math3D;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -56,9 +57,9 @@ namespace Kmx.CoreTests.Bridge
                 {
                     if (!glb.TryGetValue(path, out var g)) continue;
                     matched++;
-                    var (x, y, z) = UnityCoords.ToGodotPosition(u.pos);
+                    var (x, y, z) = UnityCoords.ToGodotPosition(new Vec3(u.pos.X, u.pos.Y, u.pos.Z));
                     float dp = Vector3.Distance(new Vector3(x, y, z), g.pos);
-                    var (qx, qy, qz, qw) = UnityCoords.ToGodotRotation(u.rot);
+                    var (qx, qy, qz, qw) = UnityCoords.ToGodotRotation(new Quat(u.rot.X, u.rot.Y, u.rot.Z, u.rot.W));
                     double da = AngleDeg(new Quaternion(qx, qy, qz, qw), g.rot);
                     if (dp > maxPos) { maxPos = dp; worstPos = path; }
                     if (da > maxAngle) { maxAngle = da; worstAngle = path; }

@@ -156,8 +156,9 @@ Core（Unity と同じ左手系）と Godot の間の座標の変換は、`Godot
 
 - 位置・向き: (x, y, z) → (x, y, −z)。回転: (x, y, z, w) → (−x, −y, z, w)。大きさ（スケール）は変えない。
 - GLB の変換（prefab2glb）と同じ決まりなので、Godot の座標は GLB の座標と同じになる。
-- `UnityCoords.cs` は Godot に頼らない数の計算だけ。今は Unity 側の型に System.Numerics を使っている。
-  - Core の Vec3／Quat が来たら、ファイルの頭の型の別名 2 つと、成分の出し入れの小さな関数 4 つを差し替えるだけで済む。差し替えは Core の取り込みの時に行う。
+- `UnityCoords.cs` は Godot に頼らない数の計算だけ。Unity 側の型は Core の Vec3／Quat（Kmx.Core.Math3D）。
+  - Core の取り込み（refine-URP 82df0ff）の時に、System.Numerics から差し替えた。替えたのは、ファイルの頭の型の別名 2 つと、成分の出し入れの小さな関数 4 つだけ。
+  - 試験の答えは、Core に頼らずに確かめるため、System.Numerics で計算する。Bridge に渡す所だけ Core の型に詰め替える。Core の Quat × Vec3 で回してから直すのと、直してから回すのが同じことも確かめる。
 - `GodotCoords.cs` は Godot の Vector3／Quaternion／Transform3D の拡張メソッド。KmxCamera と CadScene の太陽の向きは、ここを通すようにした。
 
 ### 試験（CoreTests/Bridge/）

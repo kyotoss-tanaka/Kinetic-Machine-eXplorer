@@ -1,6 +1,6 @@
 using Godot;
-using UVec3 = System.Numerics.Vector3;   // Core の Vec3 に替える（UnityCoords.cs と同じ）
-using UQuat = System.Numerics.Quaternion; // Core の Quat に替える
+using UVec3 = Kmx.Core.Math3D.Vec3;   // Unity の値（UnityCoords.cs と同じ）
+using UQuat = Kmx.Core.Math3D.Quat;
 
 namespace Kmx.Bridge
 {
