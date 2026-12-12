@@ -1,5 +1,6 @@
 // メニュー Kyotoss ▸ SolidWorks から変換（Pixyz なし）…
-//   組立ファイル（.sldasm）と CAD の根のフォルダを選んで、Pixyz の prefab と同じ形のプレハブを作る。
+//   組立ファイル（.sldasm）を選んで、Pixyz の prefab と同じ形のプレハブを作る。
+//   部品・下の組立を探す所（ルートフォルダ）は、組立ファイルのフォルダの一つ上（例：…/CAD/C1/x.sldasm なら …/CAD）
 //   作った物は Assets/_SwImportTest/ に置く（客先のデータなので .gitignore で外してある）。
 //   読むのは別のスレッド（C1 で 2 分ほど）。プレハブを組むのは Unity の手番で行う
 using System;
@@ -17,14 +18,13 @@ namespace Kmx.SwImport
     {
         const string OutDir = "Assets/_SwImportTest";
         const string PrefAsm = "KMX_SwImport_Asm";
-        const string PrefCad = "KMX_SwImport_Cad";
         const string PrefTol = "KMX_SwImport_Tol";
         const string PrefRef = "KMX_SwImport_RefPrefab";
         const string PrefRefNode = "KMX_SwImport_RefNode";
         const string PrefJson = "KMX_SwImport_Json";
         const string PrefReport = "KMX_SwImport_ReportDir";
 
-        string asmPath, cadRoot, tol, refNode, jsonPath, reportDir;
+        string asmPath, tol, refNode, jsonPath, reportDir;
         GameObject refPrefab;
         GameObject made;
         SwBuildStats lastStats;
@@ -38,7 +38,6 @@ namespace Kmx.SwImport
         void OnEnable()
         {
             asmPath = EditorPrefs.GetString(PrefAsm, "");
-            cadRoot = EditorPrefs.GetString(PrefCad, "");
             tol = EditorPrefs.GetString(PrefTol, SwModel.DEFAULT_TOL);
             refNode = EditorPrefs.GetString(PrefRefNode, "");
             jsonPath = EditorPrefs.GetString(PrefJson, "");
@@ -51,7 +50,6 @@ namespace Kmx.SwImport
         void Save()
         {
             EditorPrefs.SetString(PrefAsm, asmPath ?? "");
-            EditorPrefs.SetString(PrefCad, cadRoot ?? "");
             EditorPrefs.SetString(PrefTol, tol ?? "");
             EditorPrefs.SetString(PrefRefNode, refNode ?? "");
             EditorPrefs.SetString(PrefJson, jsonPath ?? "");
@@ -65,7 +63,8 @@ namespace Kmx.SwImport
             {
                 EditorGUILayout.LabelField("変換", EditorStyles.boldLabel);
                 PathRow("組立ファイル（.sldasm）", ref asmPath, () => EditorUtility.OpenFilePanel("組立ファイル", Dir(asmPath), "sldasm"));
-                PathRow("CAD の根のフォルダ", ref cadRoot, () => EditorUtility.OpenFolderPanel("CAD の根のフォルダ（部品・下の組立を探す所）", cadRoot, ""));
+                var root = RootOf(asmPath);
+                EditorGUILayout.LabelField("部品を探す所", string.IsNullOrEmpty(root) ? "（組立ファイルを選ぶと決まります）" : root);
                 tol = EditorGUILayout.TextField(new GUIContent("細かさ", "abs:0.1＝0.1 mm（Pixyz 相当）。rel:K＝体の箱の対角×K"), tol);
                 EditorGUILayout.HelpBox($"作った物は {OutDir}/ に置きます（今のプレハブとシーンは変えません）。C1 で読むのに 2 分ほどかかります。", MessageType.None);
                 if (GUILayout.Button("変換する", GUILayout.Height(28))) StartConvert();
@@ -87,6 +86,15 @@ namespace Kmx.SwImport
             if (GUI.changed) Save();
         }
 
+        /// 部品・下の組立を探す所＝組立ファイルのフォルダの一つ上
+        static string RootOf(string asm)
+        {
+            if (string.IsNullOrEmpty(asm)) return "";
+            var d = Path.GetDirectoryName(asm);
+            var up = string.IsNullOrEmpty(d) ? null : Path.GetDirectoryName(d);
+            return string.IsNullOrEmpty(up) ? (d ?? "") : up;
+        }
+
         static string Dir(string p) => string.IsNullOrEmpty(p) ? "" : Path.GetDirectoryName(p);
 
         static void PathRow(string label, ref string value, Func<string> pick)
@@ -105,7 +113,8 @@ namespace Kmx.SwImport
         void StartConvert()
         {
             if (!File.Exists(asmPath)) { status = "組立ファイルがありません"; return; }
-            if (!Directory.Exists(cadRoot)) { status = "CAD の根のフォルダがありません"; return; }
+            string cadRoot = RootOf(asmPath);
+            if (!Directory.Exists(cadRoot)) { status = "部品を探す所（組立ファイルのフォルダの一つ上）がありません"; return; }
             Save();
             string a = asmPath, cr = cadRoot, tl = string.IsNullOrWhiteSpace(tol) ? SwModel.DEFAULT_TOL : tol.Trim();
             var warns = new List<string>();
