@@ -17,7 +17,8 @@ namespace Kmx.App
     /// 可動部（ユニットの動作モデル）は部品のまま残す。非表示モデルは KMXTool が書き出す HiddenUnitInfo.json で隠す（KMX と同じ）。
     /// カメラの操作は KMX の写し（KmxCamera）。fps の上限は project.godot の 60（KMX の MainProcess.cs と同じ）。
     /// 起動は場面を指して行う（project.godot の main_scene は評価のまま）：
-    ///   Godot --path Godot res://App/AppScene.tscn -- --units=UnitInfo.json --glb-dir=... --hidden=HiddenUnitInfo.json
+    ///   Godot --path Godot res://App/AppScene.tscn -- --datas=<KMX の Datas と同じフォルダ> --glb-dir=...
+    ///   （--units=UnitInfo.json・--hidden=HiddenUnitInfo.json でファイルを個別に指してもよい）
     /// </summary>
     public partial class AppMain : Node3D
     {
@@ -33,6 +34,8 @@ namespace Kmx.App
 
         UnitModels _units;
         HiddenModels _hidden;
+        List<KmxSettings.ExMechSetting> _exMechs;
+        List<KmxSettings.UnitActionSetting> _actions;
         Merger _merger;
         SmallCuller _culler;
         readonly List<(UnitModels.Unit unit, Node3D node)> _movables = new();
@@ -134,6 +137,13 @@ namespace Kmx.App
                 _hidden = HiddenModels.Load(_s.Hidden);
                 if (_hidden.Error != null) Fail("非表示モデル（HiddenUnitInfo.json）を読めませんでした: " + _hidden.Error);
             }
+            // 拡張機構・動作設定（KMX の ParameterLoader と同じく mechId＋name でユニットに結ぶ。機構をつなぐのは次の段）
+            try
+            {
+                if (_s.ExMech != "") _exMechs = KmxSettings.LoadExMech(_s.ExMech);
+                if (_s.Actions != "") _actions = KmxSettings.LoadActions(_s.Actions);
+            }
+            catch (Exception e) { Fail("拡張機構・動作設定（ExMechInfo.json・ActionInfo.json）を読めませんでした: " + e.Message); }
 
             var lineMat = CadScene.OpaqueLineMaterial(AppSettings.LineGray);
             foreach (var path in files)
@@ -379,6 +389,10 @@ namespace Kmx.App
             if (_units != null)
                 sb.AppendLine($"可動部: {_movables.Count}・一緒に動く子のモデル {_childParts}（UnitInfo のユニット {_units.Units.Count}：path 有 {_units.WithPath}・空 {_units.EmptyPath}" +
                               (_movableLost > 0 ? $"・非表示モデルの中 {_movableLost}" : "") + "）");
+            if (_exMechs != null || _actions != null)
+                sb.AppendLine($"拡張機構の設定 {_exMechs?.Count ?? 0}（" +
+                              string.Join("・", (_exMechs ?? new()).GroupBy(e => e.type).OrderBy(g => g.Key).Select(g => $"{MechTypeName(g.Key)} {g.Count()}")) +
+                              $"）・動作設定 {_actions?.Count ?? 0}");
             if (_merger != null)
                 sb.AppendLine($"固定部: くっつけた部品 {_merger.SourceInstances:N0} → 塊 {_merger.MergedMeshes:N0}");
             if (_culler != null)
@@ -405,6 +419,18 @@ namespace Kmx.App
                       "R＝最初の位置  O＝視点の初期化  F＝フォーカス  Shift＋F＝選んだ部品を回転中心に  H＝この表示");
             _hud.Text = sb.ToString().Replace("\r\n", "\n");   // Windows の改行のままだと行が空く
         }
+
+        /// <summary>機構の種類の名前（KMX の ExMechScript の mechType）</summary>
+        static string MechTypeName(int type) => type switch
+        {
+            0 => "スライダークランク",
+            1 => "ゼネバ",
+            2 => "レバー",
+            3 => "並行リンク",
+            4 => "揺動",
+            5 => "ピストンクランク",
+            _ => $"種類{type}",
+        };
 
         static string RenderMethod() => RenderingServer.GetCurrentRenderingMethod() switch
         {

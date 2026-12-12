@@ -9,9 +9,11 @@ namespace Kmx.App
 {
     /// <summary>
     /// アプリの起動の引数（Godot の引数の "--" の後ろに書く）。
-    ///   --units=パス        KMXTool が書き出した UnitInfo.json（可動部＝ユニットの動作モデルを、KMX と同じに path で引く）
+    ///   --datas=フォルダ    KMX の StreamingAssets/Datas と同じ物（KMXTool の書き出し）。中の UnitInfo.json・HiddenUnitInfo.json・
+    ///                       ExMechInfo.json・ActionInfo.json を読む（無いファイルは読まない）
+    ///   --units=パス        KMXTool が書き出した UnitInfo.json（可動部＝ユニットの動作モデルを、KMX と同じに path で引く。--datas より先に効く）
     ///   --glb-dir=フォルダ  読む GLB のフォルダ（下のフォルダも含めて、名前の順に読む）
-    ///   --hidden=パス       KMXTool が書き出した HiddenUnitInfo.json（KMX の非表示モデル）
+    ///   --hidden=パス       KMXTool が書き出した HiddenUnitInfo.json（KMX の非表示モデル。--datas より先に効く）
     ///   --check-hidden=パス Unity 版で非表示だった部品の経路の一覧（hidden_paths.txt）。外した物と比べて、違いを書き出す（確かめ用）
     ///   --out=フォルダ      確かめの結果・画面を書くフォルダ（既定 user://app_out）
     ///   --shot=1            読み終えて少し待ち、画面を撮って閉じる（確かめ用）
@@ -21,9 +23,12 @@ namespace Kmx.App
     /// </summary>
     public sealed class AppSettings
     {
+        public string Datas = "";
         public string Units = "";
         public string GlbDir = "";
         public string Hidden = "";
+        /// <summary>ExMechInfo.json・ActionInfo.json（--datas のフォルダにあれば。無ければ ""）</summary>
+        public string ExMech = "", Actions = "";
         public string CheckHidden = "";
         public string OutDir = DefaultOut;
         public bool Shot;
@@ -50,6 +55,7 @@ namespace Kmx.App
                 var val = eq < 0 ? "" : body.Substring(eq + 1).Trim('"');
                 switch (key)
                 {
+                    case "datas": s.Datas = val; break;
                     case "units": s.Units = val; break;
                     case "glb-dir": s.GlbDir = val; break;
                     case "hidden": s.Hidden = val; break;
@@ -65,7 +71,22 @@ namespace Kmx.App
                         break;
                 }
             }
+            // --datas のフォルダの中のファイル（個別に指した物はそのまま）
+            if (s.Datas != "")
+            {
+                if (s.Units == "") s.Units = DataFile(s.Datas, "UnitInfo.json");
+                if (s.Hidden == "") s.Hidden = DataFile(s.Datas, "HiddenUnitInfo.json");
+                s.ExMech = DataFile(s.Datas, "ExMechInfo.json");
+                s.Actions = DataFile(s.Datas, "ActionInfo.json");
+            }
             return s;
+        }
+
+        /// <summary>フォルダの中のファイル（無ければ ""。その設定は読まない）</summary>
+        static string DataFile(string dir, string name)
+        {
+            var p = Path.Combine(dir, name);
+            return File.Exists(p) ? p : "";
         }
 
         static IEnumerable<Vector2> Points(string v) =>
