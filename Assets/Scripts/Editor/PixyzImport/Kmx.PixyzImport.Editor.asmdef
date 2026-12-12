@@ -1,0 +1,29 @@
+{
+    "name": "Kmx.PixyzImport.Editor",
+    "rootNamespace": "",
+    "references": [
+        "Unity.Pixyz.Plugin4Unity",
+        "Unity.Pixyz.Plugin4Unity.Editor",
+        "Unity.Pixyz.Plugin4Unity.Utilities.Editor",
+        "Unity.Pixyz.UnitySDK.Runtime",
+        "Unity.Pixyz.UnitySDK.Editor",
+        "Unity.Pixyz.SDKPlus.Editor"
+    ],
+    "includePlatforms": [
+        "Editor"
+    ],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [
+        {
+            "name": "com.unity.industry.toolkit",
+            "expression": "0.0",
+            "define": "KMX_PIXYZ_TOOLKIT"
+        }
+    ],
+    "noEngineReferences": false
+}
