@@ -114,7 +114,11 @@ namespace Kmx.Core.Math3D
             return (float)System.Math.Sqrt(dx * dx + dy * dy + dz * dz);
         }
 
-        /// <summary>2 つの向きの間の角度（度・0〜180）</summary>
+        /// <summary>
+        /// 2 つの向きの間の角度（度・0〜180）。atan2(|a×b|, a·b) で、途中は倍精度。
+        /// Unity の Vector3.Angle（acos）と違い、0° と 180° の近くでも細かく出る（acos は 0° の近くで float の刻みが 0.02° ほどになる）。
+        /// 途中を倍精度にするので、Unity（Mono）と .NET で同じ値になる
+        /// </summary>
         public static float Angle(Vec3 from, Vec3 to)
         {
             float denominator = (float)System.Math.Sqrt(from.sqrMagnitude * to.sqrMagnitude);
@@ -122,19 +126,26 @@ namespace Kmx.Core.Math3D
             {
                 return 0f;
             }
-            float dot = KMath.Clamp(Dot(from, to) / denominator, -1f, 1f);
-            return (float)System.Math.Acos(dot) * KMath.Rad2Deg;
+            Cross64(from, to, out double cx, out double cy, out double cz);
+            double dot = (double)from.x * to.x + (double)from.y * to.y + (double)from.z * to.z;
+            return (float)(System.Math.Atan2(System.Math.Sqrt(cx * cx + cy * cy + cz * cz), dot) * (180.0 / System.Math.PI));
         }
 
         /// <summary>軸 axis のまわりの符号付きの角度（度・−180〜180。符号は axis・(from×to)。Unity と同じく 0 は＋）</summary>
         public static float SignedAngle(Vec3 from, Vec3 to, Vec3 axis)
         {
             float unsignedAngle = Angle(from, to);
-            float cx = from.y * to.z - from.z * to.y;
-            float cy = from.z * to.x - from.x * to.z;
-            float cz = from.x * to.y - from.y * to.x;
-            float sign = KMath.Sign(axis.x * cx + axis.y * cy + axis.z * cz);
-            return unsignedAngle * sign;
+            Cross64(from, to, out double cx, out double cy, out double cz);
+            double s = axis.x * cx + axis.y * cy + axis.z * cz;
+            return s >= 0 ? unsignedAngle : -unsignedAngle;
+        }
+
+        /// <summary>外積（倍精度）</summary>
+        static void Cross64(Vec3 a, Vec3 b, out double x, out double y, out double z)
+        {
+            x = (double)a.y * b.z - (double)a.z * b.y;
+            y = (double)a.z * b.x - (double)a.x * b.z;
+            z = (double)a.x * b.y - (double)a.y * b.x;
         }
 
         public static Vec3 Project(Vec3 vector, Vec3 onNormal)
