@@ -10,7 +10,7 @@ public class ExMechAxisInfo
     [SerializeField]
     public List<GameObject> children;
 
-    /// <summary>回転中心の参照モデル（種別=回転中心の子モデル。バウンズ中心を回転中心とする）</summary>
+    /// <summary>回転中心の参照モデル（種別=回転中心の子モデル。その子の原点（transform.position）を回転中心とする。ExMechScript.ApplyPivot）</summary>
     public GameObject pivotSource;
 
     /// <summary>回転中心に挿入したピボット空間（未指定モデルはnull＝従来どおり原点回転）</summary>
