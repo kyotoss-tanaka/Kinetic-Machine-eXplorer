@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -28,14 +28,9 @@ namespace Kmx.CoreTests.Frames
 
         /// <summary>
         /// 書き出しの姿勢ごとに、localRot から Core の Quat.eulerAngles で出した角度と、Unity の localEulerAngles を比べる。
-        /// 姿勢として同じ（Euler に戻すと同じ回転）かと、角度の値そのものが同じか（0〜360 の取り方・ジンバルロックの所の決め方）を数える
+        /// 姿勢として同じ（Euler に戻すと同じ回転）かと、角度の値そのものが同じか（0〜360 の取り方・ジンバルロックの所の決め方）を見る。
+        /// X が ±90° のごく近く（sinX＝0.99999946）で Unity は Z を 0 にして Y＝2·atan2(q.y, q.w) にする。40bd1ce で Core も同じにしたので、全部同じになるはず
         /// </summary>
-        /// <summary>
-        /// X が ±90° の近く（sinX がこれより大きい）の所は、Unity は Z を 0 にして Y に寄せる（Core の Quat.eulerAngles とは分かれ目が違う）ので参考に並べる。
-        /// 書き出しで分かっているのは sinX＝0.99999946（X＝89.94°）の 1 つだけ。Unity の Y は 2·atan2(q.y, q.w) と同じだった
-        /// </summary>
-        const double LockSin = 0.9999;
-
         [Theory]
         [InlineData("")]
         [InlineData(TestRecords.D974BeforeCore)]
@@ -51,7 +46,6 @@ namespace Kmx.CoreTests.Frames
             int poses = 0, same = 0, outOfRange = 0;
             double maxValue = 0, maxSinSame = 0, minSinDiff = 1, maxOut = 0;
             var bad = new List<string>();
-            var nearLock = new List<string>();
             foreach (var f in files)
             {
                 var r = ExMechRecord.Load(f);
@@ -87,12 +81,11 @@ namespace Kmx.CoreTests.Frames
                     var line = $"{slot}：Unity {u.ToString("R")}・Core {e.ToString("R")}・sinX {sinX:R}・2atan2(y,w) {Mathf.Repeat(2f * Mathf.Atan2(q.y, q.w) * Mathf.Rad2Deg, 360f):R}・" +
                         $"Unity の角度と姿勢の差 {FrameSpec.RotDiff(Quat.Euler(u).normalized, q):0.000000}";
                     if (TestRecords.Verbose) line = Path.GetFileName(f) + " " + line;
-                    (sinX > LockSin ? nearLock : bad).Add(line);
+                    bad.Add(line);
                 }
             }
             _out.WriteLine($"姿勢 {poses}・角度の値が 0.001° 以内で同じ {same}（違いの最大 {maxValue:0.######}°）・0〜360 の外 {outOfRange}（外れ最大 {maxOut:G3}°）");
             _out.WriteLine($"同じ物の sinX 最大 {maxSinSame:R}・違う物の sinX 最小 {(minSinDiff < 1 ? minSinDiff.ToString("R") : "－")}");
-            foreach (var x in nearLock.Distinct()) _out.WriteLine("  ジンバルロックの近く（参考）：" + x);
             foreach (var x in bad.Distinct()) _out.WriteLine("  違う：" + x);
             Assert.Empty(bad);
         }

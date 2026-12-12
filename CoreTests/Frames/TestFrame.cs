@@ -11,8 +11,8 @@ namespace Kmx.CoreTests.Frames
     /// - rotation＝親の rotation × localRotation（大きさは向きに入れない）。
     /// - localEulerAngles・eulerAngles は、読むたびに姿勢（クォータニオン）から出す（Z→X→Y の順、0〜360°。Core の Quat.eulerAngles）。
     ///   書いた値をそのまま覚えて返すことはしない（D974 の書き出しの約 4000 の姿勢で、Unity の値は姿勢から出した値と同じだった。TestFrameTests）。
-    ///   Unity と違う所（Core の Quat.eulerAngles の側）：X が ±90° のごく近く（sinX＞約 0.99999）は Unity は Z を 0 にする、
-    ///   −0.0001° より小さい負は Unity はそのまま返す（こちらは 360 近くにする。回転としては同じ）。
+    ///   X が ±90° のごく近く（|sinX| ≥ 0.999998）は、Unity と同じく Z を 0 にして Y＝2·atan2(q.y, q.w)（Core 40bd1ce から）。
+    ///   Unity と違う所：−0.0001° より小さい負は Unity はそのまま返す（こちらは 360 近くにする。回転としては同じ）。
     /// - parent を入れる時はワールドの位置・姿勢を保ち、大きさは lossyScale を保つように localScale を直す（Unity と同じく、回った親の一様でない大きさは保てない）。
     /// - lossyScale は、親から順に大きさを掛けた物（回転の入った一様でない大きさの時、Unity の lossyScale も近似）。
     /// </summary>

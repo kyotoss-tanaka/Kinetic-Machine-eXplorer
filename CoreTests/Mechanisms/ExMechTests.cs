@@ -168,7 +168,7 @@ namespace Kmx.CoreTests.Mechanisms
             Assert.False(s.modeB);
             Assert.Equal((float)Ll, s.armM, 5);
             Assert.Equal((float)Rr, s.armL, 5);
-            Near(Vec3.down, s.rodDir, "rodDir（コンロッドの向き。ローカルの +Y が A→B の時は down）");
+            Near(Vec3.up, s.rodDir, "rodDir（コンロッドの向き。ローカルの +Y が A→B の時は up。d5948c1 から符号のまま）");
             Assert.Equal("Far", s.pntFarObject.name);
             Near(P(X0, Hh), s.pntBObject.position, "PointB＝スライダーのピン");
             Assert.Same(h.Slot["slider"], s.pntBObject.parent);
@@ -230,8 +230,8 @@ namespace Kmx.CoreTests.Mechanisms
         static readonly Vec3 Vector3Zero = Vec3.zero;
 
         /// <summary>
-        /// コンロッドの長さの向き（ローカル）ごとの今の動き。Initialize の rodDir は「armM（成分の絶対値の最大）＝conAB.x／conAB.y」で選ぶので、
-        /// 負の成分は z の枝に落ちる。また X の時は rodDir＝A→B の向きのまま、Renew は FromToRotation(rodDir, A−B) で B→A に向ける
+        /// コンロッドの長さの向き（ローカルの ±X・±Y・±Z）のどれでも、クランクを回した時にコンロッドの先がスライダーのピンに合う。
+        /// b27a393 までは +X・−X・−Y で合わなかった（rodDir の選び方の符号）。d5948c1 で、コンロッドはクランクの軸のまわりにだけ回す形に直り、動きに rodDir を使わなくなった
         /// </summary>
         [Theory]
         [InlineData("+Y")]
@@ -240,7 +240,7 @@ namespace Kmx.CoreTests.Mechanisms
         [InlineData("-X")]
         [InlineData("+Z")]
         [InlineData("-Z")]
-        public void 観察_コンロッドの長さの向きごとの置き方(string axis)
+        public void 手の形_コンロッドの長さの向きに依らず先がスライダーのピンに合う(string axis)
         {
             var local = axis switch { "+Y" => Vec3.up, "-Y" => Vec3.down, "+X" => Vec3.right, "-X" => Vec3.left, "+Z" => Vec3.forward, _ => Vec3.back };
             var h = new Hand();
@@ -263,9 +263,8 @@ namespace Kmx.CoreTests.Mechanisms
             s.Renew();
             var off = Vec3.Distance(s.pntFarObject.position, s.pntBObject.position);
             _out.WriteLine($"{axis}：rodDir {s.rodDir}・armM {s.armM:0.####}・30° 回した時のコンロッドの先とスライダーのピンのずれ {off * 1000:0.###}mm");
-            // 今の動きの答え：+Y・±Z は合う。+X は反対向き（2l ずれる）、−X・−Y は 90° 回った向き（√2·l ずれる）
-            double expect = axis switch { "+X" => 2 * Ll, "-X" or "-Y" => Math.Sqrt(2) * Ll, _ => 0 };
-            Assert.True(Math.Abs(off - expect) < 1e-5, $"ずれ {off}・今の動きの答え {expect}");
+            Assert.True(off < 1e-5, $"ずれ {off}");
+            Near(local, s.rodDir, "rodDir はコンロッドの長さの向き（符号のまま）");
         }
 
         [Fact]

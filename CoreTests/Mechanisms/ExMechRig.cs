@@ -345,6 +345,8 @@ namespace Kmx.CoreTests.Mechanisms
                         rodRoot = Root["pntA"], rodModel = Model["pntA"],
                         sliderRoot = Root["slider"], sliderModel = Model["slider"],
                         guideSpace = i.guideSpace, workSpace = WorkSpace,
+                        // スライダーに回転中心がある（Unity の sliderAxis.pivot != null。root がモデルでない時と同じ）
+                        sliderPivot = Root["slider"] != Model["slider"],
                     }, Create)
                     {
                         exModeChange = i.exModeChange, mainDir = i._mainDir, moveDir = i._moveDir, guideDir = i._guideDir,
@@ -407,7 +409,9 @@ namespace Kmx.CoreTests.Mechanisms
                     i._sliderDir = gv.sliderDir;
                     i.calcSpace = gv.calcSpace;
                     var root0 = Main.localRotation;
-                    Diag = gv.Diagnose(() => Frames(("駆動", "main"), ("従動", "guide"), ("ピン", "slider")),
+                    // 可動範囲は動作表の値（主軸の角度）を、初めの角度からの角度にして使う（ca8ec61 から）
+                    var initValue = ExMechCommon.SignedAngleAbout(root0, i._mainDir);
+                    Diag = gv.Diagnose(rangeValues, rangeSource, initValue, () => Frames(("駆動", "main"), ("従動", "guide"), ("ピン", "slider")),
                         a => Main.localRotation = a == 0f ? root0 : root0 * Quat.AngleAxis(a, i._mainDir.normalized),
                         RenewPos, () => Save(MainModel).Restore, Details.Add, Warns.Add);
                     i.solveOk = true;
