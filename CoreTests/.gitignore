@@ -1,0 +1,5 @@
+# リポジトリ直下の .gitignore（Unity 用）が *.csproj を外しているので、ここで戻す
+!*.csproj
+bin/
+obj/
+TestResults/
