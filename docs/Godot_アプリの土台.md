@@ -225,3 +225,29 @@ Core に PistonCrankSolver が入る前に、手で解ける形の試験を先�
   - 今は、Unity の ExMechPistonCrankInfo の Geom・TryAxis と ExMechBranch の写し（`PistonCrankUnityCopy.cs`。式は変えず、型だけ Core にした物）を指している。
   - Core に入ったら Core の物に向け替え、写しは消す。
 - **Unity の答え（piston_*.json）と比べる試験**: 書き出しの形が決まってから足す。揺動と同じく、`KMX_TEST_WORK_DIR` の下の `CAD/Test` から読み、無い時は飛ばす。
+
+## 可動部を KMX と同じに引く準備（UnitInfo.json と Transform.Find の写し）
+
+アプリの可動部の引き方は、Core の動作とつなぐ時に KMX の写しに替える（計画の決定）。その準備をした。アプリはまだ替えていない。
+
+- **`Godot/Shared/KmxTransformFind.cs`**: KMX の `prefabObj.transform.Find(path)` の写し。Godot に頼らないので、CoreTests でも試す。
+  - path の頭から 1 つずつ、子の中から名前が同じ物を探して下りる。一番上は、KMX の prefabObj（PrefabObjects）の子＝プレハブ（GLB の場面の根）。
+  - 同じ名前の兄弟がある時は、並びの順に試し、最後まで当たった最初の物を返す。Unity の Transform.Find の決まりとして覚えている物で、Unity のソースでは確かめていない。
+  - 7603 では、同じ名前の兄弟を通る path は 0 なので、この決まりは答えに効かない。
+- **試験（`CoreTests/App/UnitInfoFindTests.cs`）**: 作った木で決まりを確かめる。作業フォルダ（`KMX_TEST_WORK_DIR`）があれば、`CAD/Test/app/UnitInfo.json` と `glb_full` で引き、今の引き方と比べる。
+
+### 7603 の結果
+
+- **UnitInfo のユニット 58**:
+  - path が有る 44：全部引けた。同じ名前の兄弟を通る物は 0。
+  - path が空 14：KMX でも動作モデル無し（タイムチャートのロボットは見えない物を作る）。内訳は次のとおり。
+    - モデルの指定なし 8（本体部・スイッチなど）
+    - group が空 2（KMXTool はパスを作らない）
+    - group を含むパスに model が無い 2
+    - タイムチャートのロボット 2
+  - 子のモデル（ユニット以外）の path 34：全部引けた。
+- **今の引き方（Eval の KmxMovable）との違い**: 前に挙げた 3 つが全部あり、KMX の写しにすると無くなる。違うノードを引く物は 0。
+  1. 無効のユニット：プロジェクトのユニット 97 のうち、UnitInfo に無い 49 は全部無効だった。今はそのうち 35 を引いている（センサーの確認・兼用軸など）。
+  2. group が空：今は 2 つ（箱起こし・ジョーゴ(オプション)）を引いている。KMX では動作モデル無し。
+  3. group の当て方：`*` で始まる group（パスに含むだけ）を、今の引き方は当てられない。1 つ（シート吸引W吸引）が、KMX では引けて、今は引けない。
+- **アプリに入れる時に気を付けること**: 非表示モデルで外すノードの中にも path がある。引くのは外す前に（glTF のノードの木で）行う。

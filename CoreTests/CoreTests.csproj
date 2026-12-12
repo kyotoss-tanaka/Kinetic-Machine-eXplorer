@@ -13,6 +13,7 @@
     <Compile Include="..\Core\**\*.cs" Exclude="..\Core\**\bin\**;..\Core\**\obj\**" Link="Core\%(RecursiveDir)%(Filename)%(Extension)" />
     <!-- 座標の変換の 1 か所（Godot に頼らない分だけ） -->
     <Compile Include="..\Godot\Bridge\UnityCoords.cs" Link="Bridge\UnityCoords.cs" />
+    <Compile Include="..\Godot\Shared\KmxTransformFind.cs" Link="Shared\KmxTransformFind.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.2" />
