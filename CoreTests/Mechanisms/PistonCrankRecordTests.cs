@@ -109,22 +109,15 @@ namespace Kmx.CoreTests.Mechanisms
             return d;
         }
 
-        [Fact]
-        public void Unityの答えと同じ()
+        [Theory]
+        [InlineData("")]                                // CAD/Test の直下
+        [InlineData(TestRecords.D974BeforeCore)]        // CAD/Test/d974_before_core
+        public void Unityの答えと同じ(string sub)
         {
-            var work = Environment.GetEnvironmentVariable("KMX_TEST_WORK_DIR");
-            if (string.IsNullOrEmpty(work) || !Directory.Exists(work))
+            var files = TestRecords.Find("piston_*.json", sub, out var skip);
+            if (files == null)
             {
-                _out.WriteLine("KMX_TEST_WORK_DIR が無いので飛ばす（作業フォルダ。下の CAD/Test の piston_*.json を読む）");
-                return;
-            }
-            var dir = Path.Combine(work, "CAD", "Test");
-            var files = Directory.Exists(dir)
-                ? Directory.GetFiles(dir, "piston_*.json").OrderBy(f => f, StringComparer.Ordinal).ToList()
-                : new List<string>();
-            if (files.Count == 0)
-            {
-                _out.WriteLine("CAD/Test に piston_*.json が無いので飛ばす");
+                _out.WriteLine(skip);
                 return;
             }
             int bad = 0, samples = 0;
