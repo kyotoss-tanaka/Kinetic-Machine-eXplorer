@@ -283,8 +283,54 @@ namespace Kmx.SwImport
                 try { PathHits(projectJson, refNodeName, gOrder, W); }
                 catch (Exception ex) { W("JSON を読めません：" + ex.Message); }
             }
+
+            // ---- 8. 子の並び（KMX の GetModelPath は木を深さ優先で見て、最初に当たった節を使うので、並びが違うと別の節に当たる）
+            W();
+            W("## 8. 子の並び（どちらにもある親。体の節を除く。名前の順が同じか）");
+            {
+                int parents = 0, same = 0, orderOnly = 0, members = 0;
+                var ex = new List<string>();
+                var allParents = new List<(string rel, Transform g, Transform r)> { ("", ga, ra) };
+                allParents.AddRange(both.Where(p => G[p].T.childCount > 0 && R[p].T.childCount > 0).Select(p => (p, G[p].T, R[p].T)));
+                foreach (var (rel, gt, rt) in allParents)
+                {
+                    var gk = Kids(gt, G, rel);
+                    var rk = Kids(rt, R, rel);
+                    if (gk.Count == 0 && rk.Count == 0) continue;
+                    parents++;
+                    if (gk.SequenceEqual(rk)) { same++; continue; }
+                    // 両方にある子だけで並びを比べる
+                    var common = new HashSet<string>(gk.Intersect(rk));
+                    var g2 = gk.Where(common.Contains).ToList();
+                    var r2 = rk.Where(common.Contains).ToList();
+                    if (g2.SequenceEqual(r2)) { members++; continue; }
+                    orderOnly++;
+                    if (ex.Count < 15)
+                    {
+                        int i = 0;
+                        while (i < g2.Count && g2[i] == r2[i]) i++;
+                        ex.Add($"  {(rel == "" ? "（合わせる所）" : rel)}：{i + 1} 番目から違う（作った方 {g2[i]}・今の方 {r2[i]}）");
+                    }
+                }
+                W($"親 {parents}・並びが同じ {same}・顔ぶれだけ違う（両方にある子の並びは同じ） {members}・並びが違う {orderOnly}");
+                foreach (var s in ex) W(s);
+            }
+
             Write(outPath, o);
             return o.ToString();
+        }
+
+        /// 親の子の名前（体の節を除く・並びのまま）
+        static List<string> Kids(Transform t, Dictionary<string, Node> all, string rel)
+        {
+            var l = new List<string>();
+            foreach (Transform k in t)
+            {
+                string r = rel.Length == 0 ? k.name : rel + "/" + k.name;
+                if (all.TryGetValue(r, out var n) && n.IsBody) continue;
+                l.Add(k.name);
+            }
+            return l;
         }
 
         static string Ratio(long a, long b) => b == 0 ? "-" : (a / (double)b).ToString("0.000", Inv) + " 倍";

@@ -1,8 +1,8 @@
 // メニュー Kyotoss ▸ SolidWorks から変換（Pixyz なし）…
 //   組立ファイル（.sldasm）を選んで、Pixyz の prefab と同じ形のプレハブを作る。
-//   部品・下の組立を探す所（ルートフォルダ）は、組立ファイルのフォルダの一つ上（例：…/CAD/C1/x.sldasm なら …/CAD）
+//   部品・下の組立を探す所（ルートフォルダ）は、組立ファイルのフォルダの一つ上（例：…/CAD/A/x.sldasm なら …/CAD）
 //   作った物は Assets/_SwImportTest/ に置く（客先のデータなので .gitignore で外してある）。
-//   読むのは別のスレッド（C1 で 2 分ほど）。プレハブを組むのは Unity の手番で行う
+//   読むのは別のスレッド（大きな組立は、初めて 2〜3 分・2 回目から数十秒）。プレハブを組むのは Unity の手番で行う
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -66,7 +66,7 @@ namespace Kmx.SwImport
                 var root = RootOf(asmPath);
                 EditorGUILayout.LabelField("部品を探す所", string.IsNullOrEmpty(root) ? "（組立ファイルを選ぶと決まります）" : root);
                 tol = EditorGUILayout.TextField(new GUIContent("細かさ", "abs:0.1＝0.1 mm（Pixyz 相当）。rel:K＝体の箱の対角×K"), tol);
-                EditorGUILayout.HelpBox($"作った物は {OutDir}/ に置きます（今のプレハブとシーンは変えません）。C1 で読むのに 2 分ほどかかります。", MessageType.None);
+                EditorGUILayout.HelpBox($"作った物は {OutDir}/ に置きます（今のプレハブとシーンは変えません）。大きな組立は、初めて読む時に 2〜3 分、2 回目からは数十秒かかります。", MessageType.None);
                 if (GUILayout.Button("変換する", GUILayout.Height(28))) StartConvert();
 
                 EditorGUILayout.Space();
@@ -74,9 +74,15 @@ namespace Kmx.SwImport
                 made = (GameObject)EditorGUILayout.ObjectField("作ったプレハブ", made, typeof(GameObject), false);
                 refPrefab = (GameObject)EditorGUILayout.ObjectField("今のプレハブ（答え）", refPrefab, typeof(GameObject), false);
                 refNode = EditorGUILayout.TextField(new GUIContent("答えの節の名前", "今のプレハブの中で、組立を置いている節（例：組立の名前-1）"), refNode);
+                if (GUILayout.Button($"答えを探す（{RefSearchDir} の中から、答えの節の名前がある物）")) FindRef();
+                bool refIsMade = RefIsMade();
+                if (refIsMade)
+                {
+                    EditorGUILayout.HelpBox($"今のプレハブ（答え）に、作った方（{OutDir} の物）が入っています。{RefSearchDir} などの今のプレハブを選んでください。", MessageType.Warning);
+                }
                 PathRow("KMXTool のプロジェクト（JSON・無くてよい）", ref jsonPath, () => EditorUtility.OpenFilePanel("KMXTool のプロジェクト", Dir(jsonPath), "json"));
                 PathRow("結果を書くフォルダ", ref reportDir, () => EditorUtility.OpenFolderPanel("比べた結果を書くフォルダ", reportDir, ""));
-                using (new EditorGUI.DisabledScope(made == null || refPrefab == null))
+                using (new EditorGUI.DisabledScope(made == null || refPrefab == null || refIsMade))
                 {
                     if (GUILayout.Button("比べる", GUILayout.Height(24))) Compare();
                     if (GUILayout.Button("並べて見るシーンを作る（今のシーンを閉じます）", GUILayout.Height(24))) SideBySide();
@@ -84,6 +90,48 @@ namespace Kmx.SwImport
             }
             if (status != "") EditorGUILayout.HelpBox(status, MessageType.Info);
             if (GUI.changed) Save();
+        }
+
+        /// 答えを探す所（今のプレハブの置き場）
+        const string RefSearchDir = "Assets/3DModels";
+
+        /// 答えの欄に、作った方（OutDir の物）が入っているか
+        bool RefIsMade()
+        {
+            if (refPrefab == null) return false;
+            if (refPrefab == made) return true;
+            return AssetDatabase.GetAssetPath(refPrefab).StartsWith(OutDir + "/", StringComparison.Ordinal);
+        }
+
+        /// 答えの節の名前（空なら 作ったプレハブの名前-1）を持つプレハブを RefSearchDir から探す。
+        /// プレハブは読み込まず、.prefab の文字（m_Name の行）を見る
+        void FindRef()
+        {
+            string node = !string.IsNullOrWhiteSpace(refNode) ? refNode.Trim() : (made != null ? made.name + "-1" : "");
+            if (node == "") { status = "答えの節の名前か、作ったプレハブを先に入れてください"; return; }
+            string want = "m_Name: " + node;
+            var paths = AssetDatabase.FindAssets("t:Prefab", new[] { RefSearchDir }).Select(AssetDatabase.GUIDToAssetPath).OrderBy(p => p, StringComparer.Ordinal).ToList();
+            var hits = new List<string>();
+            try
+            {
+                for (int i = 0; i < paths.Count; i++)
+                {
+                    if (EditorUtility.DisplayCancelableProgressBar("答えを探す", paths[i], (float)i / Math.Max(1, paths.Count))) break;
+                    foreach (var line in File.ReadLines(paths[i]))
+                    {
+                        if (line.Trim() == want) { hits.Add(paths[i]); break; }
+                    }
+                }
+            }
+            finally
+            {
+                EditorUtility.ClearProgressBar();
+            }
+            if (hits.Count == 0) { status = $"{RefSearchDir} の中に、節「{node}」があるプレハブは見つかりません"; return; }
+            refPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(hits[0]);
+            if (string.IsNullOrWhiteSpace(refNode)) refNode = node;
+            status = $"答え：{hits[0]}（節「{node}」）" + (hits.Count > 1 ? $"\nほかにも {hits.Count - 1} 個あります：" + string.Join("、", hits.Skip(1)) : "");
+            Save();
         }
 
         /// 部品・下の組立を探す所＝組立ファイルのフォルダの一つ上
