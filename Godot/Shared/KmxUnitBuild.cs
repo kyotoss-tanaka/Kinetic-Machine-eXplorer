@@ -5,6 +5,8 @@ using Kmx.Core.Math3D;
 using Kmx.Core.Mechanisms;
 using Kmx.Core.Settings;
 using ExMechSetting = Kmx.Core.Settings.ExMechSetting<Kmx.Core.Mechanisms.IFrame>;
+using ChuckUnitSetting = Kmx.Core.Settings.ChuckUnitSetting<Kmx.Shared.KmxUnitBuild.UnitDef>;
+using ChuckUnit = Kmx.Core.Settings.ChuckUnit<Kmx.Shared.KmxUnitBuild.UnitDef>;
 using ExMechModel = Kmx.Core.Settings.ExMechModel<Kmx.Core.Mechanisms.IFrame>;
 using ExMechChildren = Kmx.Core.Settings.ExMechChildren<Kmx.Core.Mechanisms.IFrame>;
 
@@ -430,7 +432,11 @@ namespace Kmx.Shared
             u.chuckChildren.Clear();
             if (u.chuck != null)
                 foreach (var c in u.chuck.children)
-                    u.chuckChildren.Add((c, Units.FirstOrDefault(x => x.Def.name == c.name)));
+                {
+                    var x = Units.FirstOrDefault(d2 => d2.Def.name == c.name);
+                    c.setting = x?.Def;   // KMX の chuck.setting = unitSettings.Find(d => d.name == chuck.name)
+                    u.chuckChildren.Add((c, x));
+                }
             if (u.action != null)
             {
                 var a = u.action;

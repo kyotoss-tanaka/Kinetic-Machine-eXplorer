@@ -12,6 +12,8 @@ using Kmx.Eval;
 using Kmx.Shared;
 using Kmx.Core.Settings;
 using ExMechSetting = Kmx.Core.Settings.ExMechSetting<Kmx.Core.Mechanisms.IFrame>;
+using ChuckUnitSetting = Kmx.Core.Settings.ChuckUnitSetting<Kmx.Shared.KmxUnitBuild.UnitDef>;
+using ChuckUnit = Kmx.Core.Settings.ChuckUnit<Kmx.Shared.KmxUnitBuild.UnitDef>;
 
 namespace Kmx.App
 {

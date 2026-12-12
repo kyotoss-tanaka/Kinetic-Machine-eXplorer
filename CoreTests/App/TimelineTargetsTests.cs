@@ -7,6 +7,8 @@ using Kmx.CoreTests.Frames;
 using Kmx.Shared;
 using Xunit;
 using ExMechSetting = Kmx.Core.Settings.ExMechSetting<Kmx.Core.Mechanisms.IFrame>;
+using ChuckUnitSetting = Kmx.Core.Settings.ChuckUnitSetting<Kmx.Shared.KmxUnitBuild.UnitDef>;
+using ChuckUnit = Kmx.Core.Settings.ChuckUnit<Kmx.Shared.KmxUnitBuild.UnitDef>;
 
 namespace Kmx.CoreTests.App
 {

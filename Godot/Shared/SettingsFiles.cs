@@ -5,6 +5,8 @@ using System.Linq;
 using System.Text.Json;
 using Kmx.Core.Settings;
 using ExMechSetting = Kmx.Core.Settings.ExMechSetting<Kmx.Core.Mechanisms.IFrame>;
+using ChuckUnitSetting = Kmx.Core.Settings.ChuckUnitSetting<Kmx.Shared.KmxUnitBuild.UnitDef>;
+using ChuckUnit = Kmx.Core.Settings.ChuckUnit<Kmx.Shared.KmxUnitBuild.UnitDef>;
 
 namespace Kmx.Shared
 {
@@ -41,25 +43,5 @@ namespace Kmx.Shared
 
         public static List<ChuckUnitSetting> ParseChucks(byte[] json) =>
             JsonSerializer.Deserialize<List<ChuckUnitSetting>>(json, Options) ?? new List<ChuckUnitSetting>();
-    }
-
-    /// <summary>
-    /// チャックの設定（ChuckUnitInfo.json の 1 件。KMX の AppParameter.ChuckUnitSetting の写し。Core にまだ無いので、Core に来たらそちらを使う）
-    /// </summary>
-    public class ChuckUnitSetting
-    {
-        public string mechId { get; set; }
-        public string name { get; set; }
-        /// <summary>チャックユニット（この軸に合わせて動く子のユニット）</summary>
-        public List<ChuckUnit> children { get; set; }
-    }
-
-    /// <summary>チャックユニット 1 つ（KMX の ChuckUnit。setting は読み込みの時に名前で結ぶ）</summary>
-    public class ChuckUnit
-    {
-        public string name { get; set; }
-        public int offset { get; set; }
-        public float rate { get; set; }
-        public int dir { get; set; }
     }
 }
