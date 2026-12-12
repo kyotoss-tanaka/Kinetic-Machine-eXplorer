@@ -34,8 +34,126 @@ namespace Kmx.Core.Mechanisms
     ///   回る軸は手で決めない（2026-12-12）。
     /// 点・向きはすべて同じ 1 つの座標（Unity ではワールド。左手系・m・度）。
     /// </summary>
-    public static class SwingSolver
+    public sealed class SwingSolver
     {
+        // ==== 部品を動かす所（2026-12-12 Unity の ExMechSwingInfo から、動きを変えずに移した。Godot もこれをつなぐ）
+
+        /// <summary>
+        /// 部品（IFrame）。frame＝ユニットと一緒に動く枠（workSpace）。body＝直動軸本体（部位 0）・arm＝揺動アーム（部位 1）・link＝リンク（部位 2）。
+        /// rod＝ロッド（主軸のモデル。本体と同じ軸で回り、ロッドの向きへストローク分動く）。drive＝直動の指令
+        /// </summary>
+        public sealed class Parts
+        {
+            public IFrame frame;
+            public SlotFrames body;
+            public SlotFrames arm;
+            public SlotFrames link;
+            public IFrame rod;
+            public StrokeDrive drive;
+        }
+
+        private readonly Parts p;
+
+        /// <summary>Setup が済んだ（RenewPos で動かせる）</summary>
+        public bool solverReady;
+
+        // 幾何・初めの姿勢を、ユニットと一緒に動く枠（frame）のローカルで持つ（親のユニットの動きに付いて行くため。ワールドで持つと親の動きを打ち消す）
+        private Vector3 aL;              // 本体の回転中心
+        private Vector3 cL;              // アームの回転中心
+        private Vector3 j0L;             // 初めの連結点
+        private Vector3 nL;              // 回る軸
+        private Vector3 dL;              // ロッドの動く向き
+        private Vector3 rodPosL;         // ロッドの初めの位置
+        private Quaternion rotBodyRel;   // 枠に対する初めの姿勢（本体・アーム・ロッド・リンク）
+        private Quaternion rotArmRel;
+        private Quaternion rotRodRel;
+        private Quaternion rotLinkRel;
+
+        public SwingSolver(Parts parts)
+        {
+            p = parts;
+        }
+
+        /// <summary>決めた幾何（ワールド。j0＝初めの連結点）を枠のローカルで覚え、部品の初めの姿勢を枠に対して覚える（モデルの無いスロットは動かさない）</summary>
+        public void Setup(Geom geom, Vector3 j0)
+        {
+            var frame = p.frame;
+            aL = frame.InverseTransformPoint(geom.A);
+            cL = frame.InverseTransformPoint(geom.C);
+            j0L = frame.InverseTransformPoint(j0);
+            nL = frame.InverseTransformDirection(geom.n);
+            dL = frame.InverseTransformDirection(geom.dir0);
+            rodPosL = frame.InverseTransformPoint(p.rod.position);
+            var frameRotInv = Quaternion.Inverse(frame.rotation);
+            rotBodyRel = p.body.HasModel ? frameRotInv * p.body.root.rotation : Quaternion.identity;
+            rotArmRel = p.arm.HasModel ? frameRotInv * p.arm.root.rotation : Quaternion.identity;
+            rotLinkRel = p.link.HasModel ? frameRotInv * p.link.root.rotation : Quaternion.identity;
+            rotRodRel = frameRotInv * p.rod.rotation;
+            solverReady = true;
+        }
+
+        /// <summary>
+        /// 部品を置く（毎フレーム）。今の枠から幾何をワールドに直し、指令のストロークでアームの角度 θ を解いて、アーム・本体・ロッド・リンクを置く。
+        /// 戻り値：解けた（false なら部品は動かさない）。ok＝解けた範囲の中（呼ぶ側の solveOk）。Setup の前は false・ok＝true
+        /// </summary>
+        public bool Renew(out float stroke, out float th, out bool ok)
+        {
+            stroke = 0f;
+            th = 0f;
+            ok = true;
+            if (!solverReady)
+            {
+                return false;
+            }
+            var frame = p.frame;
+            var g = new Geom(frame.TransformPoint(aL), frame.TransformPoint(cL), frame.TransformPoint(j0L),
+                frame.TransformDirection(nL), frame.TransformDirection(dL));
+            var A = g.A;
+            var n = g.n;
+            var dir0 = g.dir0;
+
+            // ストローク（初めの位置からの直動の量・ワールド m。初めの軸の向きへの射影なので符号も決まる）
+            if (p.drive?.command != null)
+            {
+                stroke = p.drive.Stroke(dir0);
+            }
+            th = g.SolveFromStart(stroke, out var thOk);
+            if (float.IsNaN(th))
+            {
+                ok = false;
+                return false;
+            }
+            ok = thOk;
+            var rot = Quaternion.AngleAxis(th, n);
+            var J = g.Joint(th);
+
+            // アーム：回る軸のまわりに θ（初めの姿勢＝角度 0）。位置を見るだけのスロットは動かさない
+            if (p.arm.HasModel)
+            {
+                p.arm.root.rotation = rot * (frame.rotation * rotArmRel);
+            }
+
+            // 本体・ロッド：アームと同じ軸 n のまわりに、ロッドの線が J を通る角度だけ回す（FromToRotation は使わない＝ほかの軸へ倒れない）。
+            // ロッドはさらにロッドの線の向きへストローク分動く
+            var q = Quaternion.AngleAxis(g.BodyAngle(stroke, J), n);
+            if (p.body.HasModel)
+            {
+                p.body.root.rotation = q * (frame.rotation * rotBodyRel);
+            }
+            p.rod.rotation = q * (frame.rotation * rotRodRel);
+            p.rod.position = A + q * (frame.TransformPoint(rodPosL) - A) + (q * dir0) * stroke;
+
+            // リンク（連結部品）：連結点へ（姿勢はアームと一緒に回る。アームの先に付いて一緒に振れる部品）。位置を見るだけなら動かさない
+            if (p.link.HasModel)
+            {
+                p.link.root.rotation = rot * (frame.rotation * rotLinkRel);
+                p.link.root.position = J;
+            }
+            return true;
+        }
+
+        // ==== 解き方（計算だけ）
+
         /// <summary>
         /// 1 回に解いて進むストローク（m）。毎回、初めの姿勢（ストローク 0・θ=0）から今のストロークまでこの刻みで、前回角に近い組み方を選びながら解く。
         /// 前の計算に左右されないので、処理落ちで大きく動いても・途中でおかしくなっても次の計算で戻る

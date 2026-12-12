@@ -21,8 +21,108 @@ namespace Kmx.Core.Mechanisms
     /// 回る軸 n の決め方は AxisSearch（揺動機構と同じ。半径の向きは C→K）。合格が無ければ d × C→K（平行なら d × C→J）。
     /// 点・向きはすべて同じ 1 つの座標（Unity ではワールド。左手系・m・度）。
     /// </summary>
-    public static class PistonCrankSolver
+    public sealed class PistonCrankSolver
     {
+        // ==== 部品を動かす所（2026-12-12 Unity の ExMechPistonCrankInfo から、動きを変えずに移した。Godot もこれをつなぐ）
+
+        /// <summary>
+        /// 部品（IFrame）。frame＝ユニットと一緒に動く枠（workSpace）。rod＝コンロッド（部位 0）・crank＝クランク（部位 1）・pin＝連結ピン（部位 2）。
+        /// drive＝直動の指令
+        /// </summary>
+        public sealed class Parts
+        {
+            public IFrame frame;
+            public SlotFrames rod;
+            public SlotFrames crank;
+            public SlotFrames pin;
+            public StrokeDrive drive;
+        }
+
+        private readonly Parts p;
+
+        /// <summary>Setup が済んだ（RenewPos で動かせる）</summary>
+        public bool solverReady;
+
+        // 幾何・初めの姿勢を、ユニットと一緒に動く枠（frame）のローカルで持つ（親のユニットの動きに付いて行くため）
+        private Vector3 j0L, cL, k0L, nL, dL;
+        private Quaternion rotRodRel, rotCrankRel, rotPinRel;
+
+        public PistonCrankSolver(Parts parts)
+        {
+            p = parts;
+        }
+
+        /// <summary>J から C までの長さ（可動範囲が取れない時の範囲の元）</summary>
+        public static float LenJC(Vector3 j0, Vector3 c) => (c - j0).magnitude;
+
+        /// <summary>
+        /// 決めた幾何（ワールド）を枠のローカルで覚え、部品の初めの姿勢を枠に対して覚える。
+        /// コンロッド・クランクはモデルが要る（呼ぶ側が確かめる）。連結ピンはモデルがあれば動かす
+        /// </summary>
+        public void Setup(Geom geom)
+        {
+            var frame = p.frame;
+            j0L = frame.InverseTransformPoint(geom.J0);
+            cL = frame.InverseTransformPoint(geom.C);
+            k0L = frame.InverseTransformPoint(geom.K0);
+            nL = frame.InverseTransformDirection(geom.n);
+            dL = frame.InverseTransformDirection(geom.dir0);
+            var frameRotInv = Quaternion.Inverse(frame.rotation);
+            rotRodRel = frameRotInv * p.rod.root.rotation;
+            rotCrankRel = frameRotInv * p.crank.root.rotation;
+            rotPinRel = p.pin.HasModel ? frameRotInv * p.pin.root.rotation : Quaternion.identity;
+            solverReady = true;
+        }
+
+        /// <summary>
+        /// 部品を置く（毎フレーム）。今の枠から幾何をワールドに直し、指令のストロークでクランク角 θ を解いて、クランク・連結ピン・コンロッドを置く。
+        /// 戻り値：解けた（false なら部品は動かさない）。ok＝解けた範囲の中（呼ぶ側の solveOk）。Setup の前は false・ok＝true
+        /// </summary>
+        public bool Renew(out float stroke, out float th, out bool ok)
+        {
+            stroke = 0f;
+            th = 0f;
+            ok = true;
+            if (!solverReady)
+            {
+                return false;
+            }
+            var frame = p.frame;
+            var g = new Geom(frame.TransformPoint(j0L), frame.TransformPoint(cL), frame.TransformPoint(k0L),
+                frame.TransformDirection(nL), frame.TransformDirection(dL));
+            var n = g.n;
+            // ストローク（揺動と同じ取り方：指令のモデルの動き → ワールド → ロッドの向きへの射影）
+            if (p.drive?.command != null)
+            {
+                stroke = p.drive.Stroke(g.dir0);
+            }
+            th = g.SolveFromStart(stroke, out var thOk);
+            if (float.IsNaN(th))
+            {
+                ok = false;
+                return false;
+            }
+            ok = thOk;
+            var rot = Quaternion.AngleAxis(th, n);
+            var k = g.Pin(th);
+
+            // クランク：C のまわりに θ（root は C にある）
+            p.crank.root.rotation = rot * (frame.rotation * rotCrankRel);
+            // 連結ピン：クランクと一緒に回り K(θ) へ（位置を見るだけの指定なら動かさない）
+            if (p.pin.HasModel)
+            {
+                p.pin.root.rotation = rot * (frame.rotation * rotPinRel);
+                p.pin.root.position = k;
+            }
+            // コンロッド：J(s) へ動き、J のまわりに n で回す
+            var rodRot = Quaternion.AngleAxis(g.RodAngle(stroke, k), n);
+            p.rod.root.rotation = rodRot * (frame.rotation * rotRodRel);
+            p.rod.root.position = g.Rod(stroke);
+            return true;
+        }
+
+        // ==== 解き方（計算だけ）
+
         /// <summary>1 回に解いて進むストローク（m）。揺動と同じ</summary>
         public const float StepStroke = SwingSolver.StepStroke;
 
