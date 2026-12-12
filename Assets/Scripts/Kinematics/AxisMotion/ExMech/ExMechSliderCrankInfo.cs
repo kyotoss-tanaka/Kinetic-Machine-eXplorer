@@ -45,6 +45,8 @@ public class SliderCrankInfo : ExMechInfo
     /// </summary>
     public override void Initialize()
     {
+        // 試験の数字の入力（書き出す所を選んだ時だけ。何も動かす前に取る）
+        recInput = ExMechTestRecord.Capture(this);
         base.Initialize();
 
         if (exModeChange)
@@ -354,7 +356,29 @@ public class SliderCrankInfo : ExMechInfo
         report.Detail($"回る軸＝{label}（{count}/{total} 部位・ワールド {nowAxis:F2}{toGuide}）／候補：" +
             string.Join("、", ExMechDiag.CandidateLines(frames, nowAxis, 4)));
         report.Finish($"スライダークランク機構 {name}", $"回る軸 {ExMechLog.WorldAxis(nowAxis)}（{label}）、{rangeText}", true);
+
+        // 試験の数字を書き出す（ログを出した後。入力の値ごとに今の RenewPos で置いた様子を取り、初めに戻す）
+        if (recInput != null)
+        {
+            var values = mm ? ExMechTestRecord.Range(lo, hi) : ExMechTestRecord.Range(lo, hi, -180f, -150f, -120f, -90f, -60f, -30f, 0f, 30f, 60f, 90f, 120f, 150f, 180f);
+            var samples = ExMechTestRecord.Samples(this, values, a =>
+            {
+                if (mm)
+                {
+                    moveExPos = new Vector3(a, 0, 0);
+                }
+                else
+                {
+                    mainAxis.root.localRotation = mainRoot0 * Quaternion.AngleAxis(a, mainDir.normalized);
+                }
+            }, mainAxis.model.transform, mainAxis.root);
+            solveOk = true;
+            ExMechTestRecord.Write("slider", "スライダークランク機構", name, recInput, this, mm ? "stroke" : "angle", lo, hi, samples);
+        }
     }
+
+    /// <summary>試験の数字の入力（書き出す所を選んだ時だけ）</summary>
+    private string recInput;
 
     /// <summary>
     /// スライダー位置セット

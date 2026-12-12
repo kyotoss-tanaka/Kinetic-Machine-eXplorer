@@ -11,6 +11,8 @@ public class ExMechLeverInfo : ExMechInfo
 {
     public override void Initialize()
     {
+        // 試験の数字の入力（書き出す所を選んだ時だけ。何も動かす前に取る）
+        recInput = ExMechTestRecord.Capture(this);
         base.Initialize();
 
         if (exModeChange)
@@ -42,6 +44,8 @@ public class ExMechLeverInfo : ExMechInfo
         var name = DiagUnitName;
         var guideW = (guideSpace != null) ? guideSpace.transform.TransformDirection(guideDir).normalized : Vector3.zero;
         var rangeText = "試しなし（exModeChange）";
+        // 試験の数字の範囲（試しをしない exModeChange の時は ±90°）
+        float recLo = -90f, recHi = 90f;
         if (exModeChange)
         {
             report.Detail("exModeChange のため試しなし");
@@ -64,6 +68,8 @@ public class ExMechLeverInfo : ExMechInfo
                 hi = 90f;
                 note = "取れないので ±90°" + (string.IsNullOrEmpty(diagRangeSource) ? "" : $"［{diagRangeSource}］");
             }
+            recLo = lo;
+            recHi = hi;
             var saved = ExMechDiag.Save(this, mainAxis.model.transform);
             var root0 = mainAxis.root.localRotation;
             var follower0 = pntAAxis.root.position;
@@ -141,7 +147,21 @@ public class ExMechLeverInfo : ExMechInfo
         report.Detail($"回る軸＝{label}（{count}/{total} 部位・ワールド {nowAxis:F2}{toGuide}）／候補：" +
             string.Join("、", ExMechDiag.CandidateLines(frames, nowAxis, 4)));
         report.Finish($"レバー機構 {name}", $"回る軸 {ExMechLog.WorldAxis(nowAxis)}（{label}）、{rangeText}", true);
+
+        // 試験の数字を書き出す（ログを出した後。主軸の角度ごとに今の RenewPos で置いた様子を取り、初めに戻す）
+        if (recInput != null)
+        {
+            var mainRoot0 = mainAxis.root.localRotation;
+            var samples = ExMechTestRecord.Samples(this, ExMechTestRecord.Range(recLo, recHi),
+                a => mainAxis.root.localRotation = mainRoot0 * Quaternion.AngleAxis(a, mainDir.normalized),
+                mainAxis.model.transform, mainAxis.root);
+            solveOk = true;
+            ExMechTestRecord.Write("lever", "レバー機構", name, recInput, this, "angle", recLo, recHi, samples);
+        }
     }
+
+    /// <summary>試験の数字の入力（書き出す所を選んだ時だけ）</summary>
+    private string recInput;
 
     /// <summary>
     /// スライダー位置セット

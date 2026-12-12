@@ -22,6 +22,9 @@ public class ExMechGenevaInfo : ExMechInfo
     /// </summary>
     public override void Initialize()
     {
+        // 試験の数字の入力（書き出す所を選んだ時だけ。何も動かす前に取る）
+        recInput = ExMechTestRecord.Capture(this);
+
         // 制御対象オブジェクトを作成
         pntAObject = new GameObject("PointA");
         pntAObject.transform.parent = mainAxis.model.transform;
@@ -123,7 +126,20 @@ public class ExMechGenevaInfo : ExMechInfo
             report.Warn("駆動を 1 回転しても送られる側が回りません");
         }
         report.Finish($"ゼネバ機構 {name}", $"駆動の軸 {ExMechLog.WorldAxis(drive)}（{lDrive}）、1 回転の送り {total:0.0}°", true);
+
+        // 試験の数字を書き出す（ログを出した後。駆動の角度 0〜360° ごとに今の RenewPos で置いた様子を取り、初めに戻す）
+        if (recInput != null)
+        {
+            var samples = ExMechTestRecord.Samples(this, ExMechTestRecord.Range(0f, 360f),
+                a => mainAxis.root.localRotation = root0 * Quaternion.AngleAxis(a, mainDir.normalized),
+                mainAxis.model.transform, mainAxis.root);
+            solveOk = true;
+            ExMechTestRecord.Write("geneva", "ゼネバ機構", name, recInput, this, "angle", 0f, 360f, samples);
+        }
     }
+
+    /// <summary>試験の数字の入力（書き出す所を選んだ時だけ）</summary>
+    private string recInput;
 
     /// <summary>
     /// スライダー位置セット
