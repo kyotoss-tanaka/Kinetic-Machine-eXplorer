@@ -138,7 +138,20 @@ namespace Kmx.Eval
             Engine.MaxFps = 0;
             // 1 フレームの CPU・GPU の描画の時間を測る
             RenderingServer.ViewportSetMeasureRenderTime(vp.GetViewportRid(), true);
+            // 深度の前処理（Forward+ だけ。Mobile には無い）。描くたびに設定を読むので、最初のフレームの前に変えれば効く
+            if (_s.DepthPrepass >= 0)
+                ProjectSettings.SetSetting("rendering/driver/depth_prepass/enable", _s.DepthPrepass == 1);
         }
+
+        static string RenderingMethod() => RenderingServer.GetCurrentRenderingMethod() switch
+        {
+            "forward_plus" => "Forward+",
+            "mobile" => "Mobile",
+            "gl_compatibility" => "Compatibility",
+            var m => m,
+        };
+
+        static bool DepthPrepassOn() => ProjectSettings.GetSetting("rendering/driver/depth_prepass/enable", true).AsBool();
 
         void BuildWorld()
         {
@@ -238,8 +251,23 @@ namespace Kmx.Eval
             CullMode = BaseMaterial3D.CullModeEnum.Disabled,
         };
 
-        static void SetLineMaterial(Node root)
+        // --line-mode=opaque：不透明の暗い灰。不透明なので並べ替えがなく、同じメッシュの線は自動でまとめて描ける
+        StandardMaterial3D _opaqueLineMat;
+
+        void SetLineMaterial(Node root)
         {
+            Material mat = UnityLineMat;
+            if (_s.LineMode == "opaque")
+            {
+                var g = _s.LineGray;
+                mat = _opaqueLineMat ??= new StandardMaterial3D
+                {
+                    ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+                    AlbedoColor = new Color(g, g, g),
+                    Transparency = BaseMaterial3D.TransparencyEnum.Disabled,
+                    CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+                };
+            }
             var done = new HashSet<Mesh>();
             foreach (var mi in Walk(root).OfType<MeshInstance3D>())
             {
@@ -247,7 +275,7 @@ namespace Kmx.Eval
                 for (int i = 0; i < am.GetSurfaceCount(); i++)
                 {
                     var prim = am.SurfaceGetPrimitiveType(i);
-                    if (prim is Mesh.PrimitiveType.Lines or Mesh.PrimitiveType.LineStrip) am.SurfaceSetMaterial(i, UnityLineMat);
+                    if (prim is Mesh.PrimitiveType.Lines or Mesh.PrimitiveType.LineStrip) am.SurfaceSetMaterial(i, mat);
                 }
             }
         }
@@ -1011,7 +1039,7 @@ namespace Kmx.Eval
         {
             var sb = new StringBuilder();
             sb.AppendLine($"KMX Godot 評価   {Engine.GetVersionInfo()["string"]}   {RenderingServer.GetVideoAdapterName()}");
-            sb.AppendLine($"描画: Forward+   垂直同期: {(_s.Vsync ? "入" : "切")}   影: {(_s.Shadow ? "入" : "切")}   " +
+            sb.AppendLine($"描画: {RenderingMethod()}   深度の前処理: {(DepthPrepassOn() ? "入" : "切")}   線: {_s.LineMode}   垂直同期: {(_s.Vsync ? "入" : "切")}   影: {(_s.Shadow ? "入" : "切")}   " +
                           $"画面: {GetViewport().GetVisibleRect().Size.X:0}×{GetViewport().GetVisibleRect().Size.Y:0}");
             sb.AppendLine($"GLB: {_files.Count} 個 / {_loads.Sum(l => l.Bytes) / 1048576.0:0.0} MB" +
                           (_loads.Any(l => l.Error != null) ? $"   読めなかった: {_loads.Count(l => l.Error != null)} 個" : ""));
@@ -1143,7 +1171,10 @@ namespace Kmx.Eval
             {
                 ["time"] = DateTime.Now.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture),
                 ["engine"] = "Godot " + Engine.GetVersionInfo()["string"],
-                ["renderer"] = "Forward+",
+                ["renderer"] = RenderingMethod(),
+                ["depth_prepass"] = DepthPrepassOn(),
+                ["line_mode"] = _s.LineMode,
+                ["line_gray"] = _s.LineMode == "opaque" ? _s.LineGray : -1,
                 ["gpu"] = RenderingServer.GetVideoAdapterName(),
                 ["gpu_driver"] = RenderingServer.GetVideoAdapterVendor() + " " + RenderingServer.GetVideoAdapterApiVersion(),
                 ["cpu"] = OS.GetProcessorName(),
@@ -1287,7 +1318,8 @@ namespace Kmx.Eval
                 "free_gltf,proc_private_mb_before_free,proc_private_mb_after_free,godot_static_mb_before_free,godot_static_mb_after_free,video_mb_after_free," +
                 "merge_static,merge_ms,merged_meshes,merged_surfaces,merged_vertices," +
                 "batch,move,multimeshes,batched_instances,single_instances,batch_build_ms," +
-                "movable_source,movable_roots,movable_instances,move_ms_avg,move_ms_1pct,first_file";
+                "movable_source,movable_roots,movable_instances,move_ms_avg,move_ms_1pct," +
+                "renderer,depth_prepass,line_mode,hud,proc_private_mb_end,first_file";
             // 列が変わった古い CSV は名前を変えて残し、新しく書き始める
             if (File.Exists(csvPath))
             {
@@ -1333,6 +1365,7 @@ namespace Kmx.Eval
                     (_batcher?.SingleInstances ?? 0).ToString(inv), F(_batchBuildMs, "0.0"),
                     _movableSource, (_mover?.Count ?? _movableRoots.Count).ToString(inv), (_batcher?.MovableInstances ?? 0).ToString(inv),
                     F(MsStats(_moveMs).avg, "0.000"), F(MsStats(_moveMs).worst1, "0.000"),
+                    RenderingMethod(), DepthPrepassOn() ? "1" : "0", _s.LineMode, _s.Hud ? "1" : "0", F(now.ProcessPrivate / 1048576.0, "0.0"),
                     Csv(_files.FirstOrDefault() ?? ""),
                 };
                 w.WriteLine(string.Join(",", cols));

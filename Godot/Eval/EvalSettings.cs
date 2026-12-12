@@ -52,6 +52,9 @@ namespace Kmx.Eval
         public bool QuitWhenDone;
         public bool Hud = true;     // --hud=0 で測っている間は画面の数字を書き換えない（窓も隠す）
         public bool HudSysFont = true; // 既定で入。--hud-font=0 で元の字体に戻す。 HUD に日本語の入った Windows の字体を直に指す（字体の代わりを毎回探さないように）
+        public int DepthPrepass = -1;  // --depth-prepass=0|1 深度の前処理（Forward+）。-1＝プロジェクトの設定のまま
+        public string LineMode = "alpha"; // --line-mode=alpha|opaque 線を黒 α0.5 か、不透明の暗い灰で描く
+        public float LineGray = 0.45f;  // --line-gray=0..1 opaque の時の灰の明るさ（sRGB）
         public bool FrameLog;       // --frame-log で 1 フレームごとの記録を eval_<時刻>_frames.csv に出す
         public List<string> Probes = new();
         public bool Lines = true;  // 線（輪郭線）を描く。--lines=0 か --no-lines で描かない（線の面をメッシュから外す）
@@ -127,6 +130,9 @@ namespace Kmx.Eval
                 case "quit-when-done": QuitWhenDone = ParseB(val); break;
                 case "hud": Hud = ParseB(val); break;
                 case "hud-font": HudSysFont = ParseB(val); break;
+                case "depth-prepass": DepthPrepass = ParseB(val) ? 1 : 0; break;
+                case "line-mode": LineMode = val == "opaque" ? "opaque" : "alpha"; break;
+                case "line-gray": LineGray = ParseF(val, LineGray); break;
                 case "frame-log": FrameLog = ParseB(val); break;
                 case "no-shadow": Shadow = !ParseB(val); break;
                 case "shadow": Shadow = ParseB(val); break;
