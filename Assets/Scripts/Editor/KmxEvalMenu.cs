@@ -83,7 +83,7 @@ public static class KmxEvalMenu
         var only = EditorPrefs.GetString(PrefOnly, "");
         var outDir = EditorPrefs.GetString(PrefOut, "");
         Debug.Log(on
-            ? $"[KmxEval] 次の再生で測ります：{(only == "" ? "全部のプレハブ" : only + " だけ")}　出力先={(outDir == "" ? "（未設定：persistentDataPath/eval_unity）" : outDir)}"
+            ? $"[KmxEval] 次の再生で 1 回だけ測ります（その再生が始まると「測定しない」に戻ります）：{(only == "" ? "全部のプレハブ" : only + " だけ")}　出力先={(outDir == "" ? "（未設定：persistentDataPath/eval_unity）" : outDir)}"
             : "[KmxEval] 測定しません（ふだんどおり）");
     }
 }
