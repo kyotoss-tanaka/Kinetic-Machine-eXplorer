@@ -34,6 +34,119 @@ namespace Kmx.Core.Mechanisms
         }
     }
 
+    /// <summary>
+    /// 回る部位のスロット 1 つ（ピストンクランク・揺動。2026-12-12 Unity から移した）。
+    /// root＝動かす物（回転中心があればそのピボット、無ければモデル）、model＝モデル、pivot＝回転中心の部品。無い物は null
+    /// </summary>
+    public sealed class SlotFrames
+    {
+        public IFrame root;
+        public IFrame model;
+        public IFrame pivot;
+
+        /// <summary>モデルがある（false なら回転中心の部品の位置を見るだけで、動かさない）</summary>
+        public bool HasModel => model != null;
+
+        /// <summary>基準点：モデルがあれば root の位置、無ければ回転中心の部品の原点（位置を見るだけ）。どちらも無ければ false</summary>
+        public bool TryGetPoint(out Vector3 point)
+        {
+            if (model != null)
+            {
+                point = root.position;
+                return true;
+            }
+            if (pivot != null)
+            {
+                point = pivot.position;
+                return true;
+            }
+            point = Vector3.zero;
+            return false;
+        }
+
+        /// <summary>回る軸の候補を集める、部位のモデルと回転中心の部品の座標（部位の番号 part）</summary>
+        public static List<PartFrame> Frames(params SlotFrames[] slots)
+        {
+            var list = new List<PartFrame>();
+            for (var i = 0; i < slots.Length; i++)
+            {
+                var s = slots[i];
+                if (s?.model != null)
+                {
+                    list.Add(new PartFrame(i, s.model.rotation, false));
+                }
+                if (s?.pivot != null)
+                {
+                    list.Add(new PartFrame(i, s.pivot.rotation, true));
+                }
+            }
+            return list;
+        }
+    }
+
+    /// <summary>
+    /// 直動の指令（ピストンクランク・揺動。2026-12-12 Unity から移した）。
+    /// 指令は MotionInternal／MotionExternal が指令のモデル（command）の localPosition に書く。機構はこれを書き換えないので、読み返すと指令そのもの。
+    /// ストローク＝指令のモデルの動き（initExPos から）→ 親でワールドへ → ロッドの向きへの射影（m）
+    /// </summary>
+    public sealed class StrokeDrive
+    {
+        public IFrame command;
+        /// <summary>指令のモデルの初めの localPosition</summary>
+        public Vector3 initExPos;
+        /// <summary>指令の動作の軸（指令のモデルの親のローカル。MotionInternal の moveDir）。ロッドの動く向きになる</summary>
+        public Vector3 driveAxisLocal = Vector3.right;
+        /// <summary>可動範囲を決める指令の位置（command の localPosition。動作表の目標・開始、可動範囲の上下限）</summary>
+        public List<Vector3> rangeLocal = new List<Vector3>();
+
+        /// <summary>今の位置を初めの位置にする</summary>
+        public void Capture() => initExPos = command.localPosition;
+
+        /// <summary>ロッドの動く向き（ワールド。単位）。指令の動作の軸を、指令のモデルの親でワールドに直した物。取れなければ false</summary>
+        public bool TryDir(out Vector3 dir0)
+        {
+            var parent = command.parent;
+            var d = parent != null ? parent.TransformDirection(driveAxisLocal) : driveAxisLocal;
+            if (d.sqrMagnitude < 1e-12f)
+            {
+                dir0 = Vector3.zero;
+                return false;
+            }
+            dir0 = d.normalized;
+            return true;
+        }
+
+        /// <summary>指令の位置 local のストローク（m。dir への射影）</summary>
+        public float StrokeOf(Vector3 local, Vector3 dir)
+        {
+            var parent = command.parent;
+            var deltaLocal = local - initExPos;
+            var world = parent != null ? parent.TransformVector(deltaLocal) : deltaLocal;
+            return Vector3.Dot(world, dir);
+        }
+
+        /// <summary>今のストローク（m）</summary>
+        public float Stroke(Vector3 dir) => StrokeOf(command.localPosition, dir);
+
+        /// <summary>可動範囲（ストローク m。0 を含む）。rangeLocal から取れた（幅が 0.01mm より大きい）時だけ true</summary>
+        public bool TryRange(Vector3 dir0, out float lo, out float hi)
+        {
+            lo = 0f;
+            hi = 0f;
+            if ((command == null) || (rangeLocal == null) || (rangeLocal.Count == 0))
+            {
+                return false;
+            }
+            foreach (var p in rangeLocal)
+            {
+                var s = StrokeOf(p, dir0);
+                lo = Mathf.Min(lo, s);
+                hi = Mathf.Max(hi, s);
+            }
+            return hi - lo > 1e-5f;
+        }
+    }
+
     /// <summary>機構ごとの言葉（ログ・候補の名前）</summary>
     public sealed class AxisWords
     {

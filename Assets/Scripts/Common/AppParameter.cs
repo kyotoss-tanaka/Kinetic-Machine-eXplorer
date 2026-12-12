@@ -1576,7 +1576,7 @@ namespace Parameters
         public string model { get; set; } = "";
         public string group { get; set; } = "";
         public string path { get; set; } = "";
-        /// <summary>0=通常、1=回転中心（バウンズ中心が親モデルの回転中心。モデルは親に追従）、2=回転中心(固定)（中心参照のみ。親子付け替えせず据え置き）</summary>
+        /// <summary>0=通常、1=回転中心（この子の原点（transform.position）が親モデルの回転中心。モデルは親に追従）、2=回転中心(固定)（中心参照のみ。親子付け替えせず据え置き）</summary>
         public int type { get; set; }
         [JsonIgnore]
         public GameObject gameObject { get; set; }

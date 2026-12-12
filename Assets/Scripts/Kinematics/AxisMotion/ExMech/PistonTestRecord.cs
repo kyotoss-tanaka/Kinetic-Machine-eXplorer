@@ -46,7 +46,7 @@ public static class PistonTestRecord
     }
 
     public static void Write(string unit, Vector3 j0, Vector3 c, Vector3 k0, Vector3 dir0, float lo, float hi,
-        List<PartFrame> frames, Answer ans)
+        List<PartFrame> frames, Answer ans, string pose = null)
     {
         var dir = SwingTestRecord.Dir;
         if (string.IsNullOrEmpty(dir))
@@ -93,6 +93,11 @@ public static class PistonTestRecord
                     sb.Append($"      {{ \"stroke\": {F(s.stroke)}, \"ok\": {B(s.ok)}, \"th\": {F(s.th)}, \"rod\": {F(s.rod)}, \"pin\": {V(s.pin)}, \"rodPos\": {V(s.rodPos)} }}{(i + 1 < ans.samples.Count ? "," : "")}\n");
                 }
                 sb.Append("    ],\n");
+            }
+            if (pose != null)
+            {
+                // 置いた後の各スロットの様子（ExMechTestRecord.StrokePose）
+                sb.Append($"    \"pose\": {pose.Replace("\n", "\n    ")},\n");
             }
             sb.Append($"    \"logLine\": {S(ans.logLine)},\n");
             sb.Append($"    \"logFull\": {S(ans.logFull)}\n");

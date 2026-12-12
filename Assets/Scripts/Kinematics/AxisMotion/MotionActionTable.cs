@@ -88,6 +88,50 @@ public class MotionActionTable : AxisMotionBase
             // 時間ごとにソート
             actionTableData.datas = actionTableData.datas.OrderBy(d => d.time).ToList();
         }
+
+        // 試験の数字（書き出す所を選んだ時だけ。動きには触らない）
+        if (MotionTestRecord.Enabled && HasTable)
+        {
+            WriteTestRecord();
+        }
+    }
+
+    /// <summary>
+    /// 試験の数字（2026-12-12。計算を Core に移す前の答え）：motion_table_*.json。
+    /// input：動作設定・表の点（時刻 ms・値）・倍率・オフセット・向き・moveDir・回転か・サイクル・動かす物の姿勢。
+    /// answer：サイクルの中の時刻 0〜サイクル−1 ms ごとの LocalAt（直動はローカルの位置 m、回転はローカルのオイラー角 °）
+    /// </summary>
+    private void WriteTestRecord()
+    {
+        try
+        {
+            string F(float f) => MotionTestRecord.F(f);
+            var cyc = TableCycle;
+            var step = Mathf.Max(1, Mathf.CeilToInt(cyc / 20000f));
+            var sb = new System.Text.StringBuilder();
+            sb.Append("  \"input\": {\n");
+            sb.Append($"    \"setting\": {MotionTestRecord.Props(unitSetting.actionSetting)},\n");
+            sb.Append($"    \"table\": [{string.Join(", ", actionTableData.datas.Select(d => $"[{MotionTestRecord.D(d.time)}, {MotionTestRecord.D(d.value)}]"))}],\n");
+            sb.Append($"    \"rate\": {F(rate)}, \"offset\": {F(offset)}, \"dir\": {unitSetting.actionSetting.dir}, \"moveDir\": {MotionTestRecord.V3(moveDir)}, " +
+                $"\"isRotate\": {(isRotate ? "true" : "false")}, \"tableCycle\": {cyc}, \"tableStepMs\": {TableStepMs},\n");
+            sb.Append($"    \"moveObject\": {ExMechTestRecord.Pose(MovingTransform)}\n");
+            sb.Append("  },\n");
+            var idx = -1;
+            var samples = new List<string>();
+            for (var t = 0; t < cyc; t += step)
+            {
+                samples.Add(MotionTestRecord.V3(LocalAt(t, ref idx)));
+            }
+            sb.Append("  \"answer\": {\n");
+            sb.Append($"    \"step\": {step},\n");
+            sb.Append($"    \"localAt\": [{string.Join(", ", samples)}]\n");
+            sb.Append("  }\n");
+            MotionTestRecord.Write("motion_table", "動作（動作表）", unitSetting.name, sb.ToString());
+        }
+        catch (System.Exception ex)
+        {
+            Debug.LogWarning($"[動作（動作表）] {unitSetting?.name}: 試験の数字を作れません：{ex.Message}");
+        }
     }
 
     /// <summary>

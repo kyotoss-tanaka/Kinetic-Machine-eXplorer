@@ -31,7 +31,7 @@ public static class SwingTestRecord
     }
 
     public static void Write(string unit, Vector3 a, Vector3 c, Vector3 j0, Vector3 dir0, float lo, float hi,
-        List<PartFrame> frames, SwingSolver.AxisChoice choice)
+        List<PartFrame> frames, SwingSolver.AxisChoice choice, string pose = null)
     {
         var dir = Dir;
         if (string.IsNullOrEmpty(dir))
@@ -75,7 +75,12 @@ public static class SwingTestRecord
                     var body = g.BodyAngle(s, jt);
                     sb.Append($"      {{ \"stroke\": {F(s)}, \"ok\": {(ok ? "true" : "false")}, \"th\": {F(th)}, \"body\": {F(body)}, \"joint\": {V(jt)} }}{(i < Samples ? "," : "")}\n");
                 }
-                sb.Append("    ]\n");
+                sb.Append(pose != null ? "    ],\n" : "    ]\n");
+                if (pose != null)
+                {
+                    // 置いた後の各スロットの様子（ExMechTestRecord.StrokePose。初期化が終わった後に書き直す時だけ）
+                    sb.Append($"    \"pose\": {pose.Replace("\n", "\n    ")}\n");
+                }
             }
             sb.Append("  }\n}\n");
             Directory.CreateDirectory(dir);

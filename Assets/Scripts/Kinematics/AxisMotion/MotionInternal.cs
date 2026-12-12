@@ -2,6 +2,7 @@
 using Parameters;
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using System.Diagnostics;
 
@@ -709,7 +710,12 @@ public class MotionInternal : AxisMotionBase
     /// allowExModeChange＝true の時は、拡張機構のモード変更の軸も作る（値は ExMechScript.SetExTarget に渡す出力側の値。
     /// PoseAt では当てられないので、使う側が機構に渡す）
     /// </summary>
-    public bool TryBuildCycle(out Vector3[] positions, out int cycleMs, bool allowExModeChange)
+    public bool TryBuildCycle(out Vector3[] positions, out int cycleMs, bool allowExModeChange) => TryBuildCycle(out positions, out cycleMs, allowExModeChange, null);
+
+    /// <summary>
+    /// spans に、2 サイクル目の中で動いている区間（[始まり ms, 終わり ms, 動作の番号]。終わりは位置が目標に着いた ms）を足す（試験の数字用。null なら足さない）
+    /// </summary>
+    private bool TryBuildCycle(out Vector3[] positions, out int cycleMs, bool allowExModeChange, List<int[]> spans)
     {
         positions = null;
         cycleMs = 0;
@@ -731,6 +737,7 @@ public class MotionInternal : AxisMotionBase
         Vector3 cStart = Vector3.zero, cTarget = Vector3.zero;
         long startT = 0;
         var pending = new Queue<int>();
+        var movingIndex = -1;
         positions = new Vector3[cycleMs];
         for (long t = 0; t < 2L * cycleMs; t++)
         {
@@ -752,6 +759,7 @@ public class MotionInternal : AxisMotionBase
                     {
                         moving = true;
                         startT = t;
+                        movingIndex = i;
                         break;
                     }
                 }
@@ -763,6 +771,10 @@ public class MotionInternal : AxisMotionBase
                 {
                     inner = isRotate ? cTarget * Thousand : cTarget;
                     moving = false;
+                    if ((spans != null) && (t >= cycleMs))
+                    {
+                        spans.Add(new[] { (int)(startT - cycleMs), (int)(t - cycleMs), movingIndex });
+                    }
                 }
                 else
                 {
@@ -1382,7 +1394,78 @@ public class MotionInternal : AxisMotionBase
             // 判定は通信スレッドからも呼ぶので、Unity の比較を含む isBacket はここで決めておく
             isBacketLogic = isBacket;
         }
+        // 試験の数字（書き出す所を選んだ時だけ。動きには触らない）
+        if (MotionTestRecord.Enabled)
+        {
+            WriteTestRecord();
+        }
     }
+
+    #region 試験の数字（2026-12-12。計算を Core に移す前の答え。書き出す所を選んだ時だけ）
+    /// <summary>
+    /// motion_internal_*.json を書く。
+    /// input：動作設定（KMXTool の値。RenewMoveDir が決めた値も同じ物に入っている）・動作ごとの値・moveDir・回転か・初めの位置・サイクル・腕の長さ・動かす物の姿勢。
+    /// answer：動作ごとに RenewMoveDir が決めた値（targetPos・startPos・aclTime・dclTime・velocity・aclVal・dclVal・isChanged）、
+    /// 動作ごとの曲線（初めの位置から SimChain で作った物。1 ms ごと）、1 サイクルの位置（TryBuildCycle の ValueOf。1 ms ごと）と動いている区間、可動範囲（TryStrokeRange）
+    /// </summary>
+    private void WriteTestRecord()
+    {
+        var s = unitSetting?.actionSetting;
+        if ((s == null) || (s.actions == null))
+        {
+            return;
+        }
+        try
+        {
+            string F(float f) => MotionTestRecord.F(f);
+            string V(Vector3 v) => MotionTestRecord.V3(v);
+            string S(string x) => MotionTestRecord.S(x);
+            string B(bool b) => b ? "true" : "false";
+            var sb = new System.Text.StringBuilder();
+            var cycleMs = GlobalScript.UnitCycle(s.mechId, s.cycle);
+            var arm = isRotate ? ArmRadiusMm() : 0f;
+            sb.Append("  \"input\": {\n");
+            sb.Append($"    \"setting\": {MotionTestRecord.Props(s)},\n");
+            sb.Append($"    \"actions\": [\n      {string.Join(",\n      ", s.actions.Select(a => MotionTestRecord.Props(a)))}\n    ],\n");
+            sb.Append($"    \"moveDir\": {V(moveDir)}, \"isRotate\": {B(isRotate)}, \"exModeChange\": {B(exModeChange)}, \"isBacket\": {B(isBacketLogic)}, " +
+                $"\"isLoopAxis\": {B(isLoopAxis)}, \"isWrapAxis\": {B(IsWrapAxis)},\n");
+            sb.Append($"    \"innerPosition\": {V(innerPosition)}, \"cycleMs\": {cycleMs}, \"armRadiusMm\": {F(arm)}, \"delay\": {F(delayTime)},\n");
+            sb.Append($"    \"moveObject\": {ExMechTestRecord.Pose(moveObject != null ? moveObject.transform : null)}\n");
+            sb.Append("  },\n");
+            sb.Append("  \"answer\": {\n");
+            // RenewMoveDir が決めた値
+            sb.Append("    \"derived\": [\n      " + string.Join(",\n      ", s.actions.Select(a =>
+                $"{{ \"targetPos\": {V(a.targetPos)}, \"startPos\": {V(a.startPos)}, \"aclTime\": {F(a.aclTime)}, \"dclTime\": {F(a.dclTime)}, " +
+                $"\"velocity\": {F(a.velocity)}, \"aclVal\": {F(a.aclVal)}, \"dclVal\": {F(a.dclVal)}, \"isChanged\": {B(a.isChanged)} }}")) + "\n    ],\n");
+            // 動作ごとの曲線（初めの位置から）
+            var curves = new List<string>();
+            if ((actionIos != null) && (actionIos.Count == s.actions.Count))
+            {
+                for (var i = 0; i < s.actions.Count; i++)
+                {
+                    var ok = SimChain(i, innerPosition, out var curve, out var cs, out var ct);
+                    curves.Add($"{{ \"index\": {i}, \"ok\": {B(ok)}, \"startPos\": {V(cs)}, \"targetPos\": {V(ct)}, \"count\": {curve.Count}, \"curve\": {MotionTestRecord.Floats(curve)} }}");
+                }
+            }
+            sb.Append("    \"curves\": [\n      " + string.Join(",\n      ", curves) + "\n    ],\n");
+            // 1 サイクル
+            var spans = new List<int[]>();
+            var okCycle = TryBuildCycle(out var positions, out var cm, exModeChange, spans);
+            sb.Append($"    \"cycle\": {{ \"ok\": {B(okCycle)}, \"cycleMs\": {cm}, \"spans\": [{string.Join(", ", spans.Select(x => $"[{x[0]}, {x[1]}, {x[2]}]"))}], " +
+                $"\"values\": {(okCycle ? MotionTestRecord.Floats(positions.Select(p => ValueOf(p))) : "[]")} }},\n");
+            // 可動範囲
+            var okStroke = TryStrokeRange(out var comp, out var min, out var max);
+            sb.Append($"    \"stroke\": {{ \"ok\": {B(okStroke)}, \"comp\": {comp}, \"min\": {F(min)}, \"max\": {F(max)}, \"source\": {S(StrokeSource)}, \"warning\": {S(StrokeWarning)} }},\n");
+            sb.Append($"    \"valueOfInner\": {F(ValueOf(innerPosition))}\n");
+            sb.Append("  }\n");
+            MotionTestRecord.Write("motion_internal", "動作（内部）", unitSetting.name, sb.ToString());
+        }
+        catch (Exception ex)
+        {
+            UnityEngine.Debug.LogWarning($"[動作（内部）] {unitSetting?.name}: 試験の数字を作れません：{ex.Message}");
+        }
+    }
+    #endregion
 
     /// <summary>
     /// ユニット設定から動作設定更新（本体）
