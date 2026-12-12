@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text;
+using Kmx.Core.Mechanisms;
 using UnityEngine;
 
 /// <summary>
@@ -45,7 +46,7 @@ public static class PistonTestRecord
     }
 
     public static void Write(string unit, Vector3 j0, Vector3 c, Vector3 k0, Vector3 dir0, float lo, float hi,
-        List<(int part, Quaternion rot, bool isPivot)> frames, Answer ans)
+        List<PartFrame> frames, Answer ans)
     {
         var dir = SwingTestRecord.Dir;
         if (string.IsNullOrEmpty(dir))
@@ -68,7 +69,7 @@ public static class PistonTestRecord
             for (var i = 0; i < frames.Count; i++)
             {
                 var f = frames[i];
-                sb.Append($"      {{ \"part\": {f.part}, \"isPivot\": {B(f.isPivot)}, \"rot\": {SwingTestRecord.Q(f.rot.ToCore())} }}{(i + 1 < frames.Count ? "," : "")}\n");
+                sb.Append($"      {{ \"part\": {f.part}, \"isPivot\": {B(f.isPivot)}, \"rot\": {SwingTestRecord.Q(f.rot)} }}{(i + 1 < frames.Count ? "," : "")}\n");
             }
             sb.Append("    ]\n  },\n");
             sb.Append("  \"answer\": {\n");

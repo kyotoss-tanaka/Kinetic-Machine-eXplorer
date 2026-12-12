@@ -31,7 +31,7 @@ public static class SwingTestRecord
     }
 
     public static void Write(string unit, Vector3 a, Vector3 c, Vector3 j0, Vector3 dir0, float lo, float hi,
-        List<SwingSolver.PartFrame> frames, SwingSolver.AxisChoice choice)
+        List<PartFrame> frames, SwingSolver.AxisChoice choice)
     {
         var dir = Dir;
         if (string.IsNullOrEmpty(dir))

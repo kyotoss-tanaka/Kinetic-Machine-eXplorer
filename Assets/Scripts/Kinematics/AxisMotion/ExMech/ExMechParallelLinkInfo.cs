@@ -1,4 +1,5 @@
-﻿using KssColliderHullReducer;
+﻿using Kmx.Core.Mechanisms;
+using KssColliderHullReducer;
 using NUnit.Framework;
 using Parameters;
 using System;
@@ -408,7 +409,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
     /// 揺動の形の解き方（診断用。Transform は使わず、初めの点だけで計算する）：
     /// 全部の部品が軸 n のまわりに回るとして、n に直交する面に写して解く。点は root（回転中心の指定があればピボット）の位置。
     /// 主軸（中心 M）が φ 回ると、アーム1の回転中心 P0 は M のまわりに回る。アーム2（中心 C2）の角度 θ は、
-    /// リンク1 の点 J1(θ) と P0(φ) の面の中の距離が、初めの面の中の長さ（ロッド長）になる角度（円と円の交点で、前の 2 刻みから延ばした予測に近い方。ExMechBranch）。
+    /// リンク1 の点 J1(θ) と P0(φ) の面の中の距離が、初めの面の中の長さ（ロッド長）になる角度（円と円の交点で、前の 2 刻みから延ばした予測に近い方。AngleBranch）。
     /// アーム1は P0 のまわりに、面の中で P0→J1 の向きに合わせて回る（ψ1）。
     /// ダブルの時、プレートの中心 Pp はアーム1に付いて動き、アーム3の回転中心 A3 はアーム2に付いて動く。
     /// プレートの角度 χ は、リンク2 の点 J2(χ) と A3(θ) の面の中の距離が、初めの面の中の長さになる角度。
@@ -420,7 +421,7 @@ public class ExMechParallelLinkInfo : ExMechInfo
         private readonly bool dbl;
         private readonly float rodIn, rod3In;
         public float th, chi, dev1, dev2;
-        private ExMechBranch brTh, brChi;
+        private AngleBranch brTh, brChi;
         public bool Valid;
 
         private Vector3 P(Vector3 v) => Vector3.ProjectOnPlane(v, n);
@@ -452,8 +453,8 @@ public class ExMechParallelLinkInfo : ExMechInfo
             brChi.Reset();
         }
 
-        /// <summary>点 center＋R(θ)v と fixedPnt の面の中の距離が L になる θ（前の 2 刻みから延ばした予測に近い方。ExMechBranch）。届かない時 false</summary>
-        private bool SolveRot(Vector3 center, Vector3 v, Vector3 fixedPnt, float L, ref ExMechBranch br, out float result)
+        /// <summary>点 center＋R(θ)v と fixedPnt の面の中の距離が L になる θ（前の 2 刻みから延ばした予測に近い方。AngleBranch）。届かない時 false</summary>
+        private bool SolveRot(Vector3 center, Vector3 v, Vector3 fixedPnt, float L, ref AngleBranch br, out float result)
         {
             var w = P(center - fixedPnt);
             var vp = P(v);

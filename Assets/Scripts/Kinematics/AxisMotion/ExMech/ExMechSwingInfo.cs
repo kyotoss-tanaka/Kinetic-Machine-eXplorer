@@ -178,17 +178,17 @@ public class ExMechSwingInfo : ExMechInfo
         var (lo, hi, rangeNote) = StrokeRange(dir0);
 
         // 回る 3 部位の、モデルと回転中心の部品の座標
-        var partFrames = new List<SwingSolver.PartFrame>();
+        var partFrames = new List<PartFrame>();
         for (var p = 0; p < 3; p++)
         {
             var ax = axisInfos[p];
             if (ax.model != null)
             {
-                partFrames.Add(new SwingSolver.PartFrame(p, ax.model.transform.rotation.ToCore(), false));
+                partFrames.Add(new PartFrame(p, ax.model.transform.rotation.ToCore(), false));
             }
             if (ax.pivotSource != null)
             {
-                partFrames.Add(new SwingSolver.PartFrame(p, ax.pivotSource.transform.rotation.ToCore(), true));
+                partFrames.Add(new PartFrame(p, ax.pivotSource.transform.rotation.ToCore(), true));
             }
         }
 

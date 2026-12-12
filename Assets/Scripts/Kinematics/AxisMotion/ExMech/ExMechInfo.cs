@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Kmx.Core.Mechanisms;
 using Unity.Burst.Intrinsics;
 using UnityEngine;
 using UnityEngine.SocialPlatforms;
@@ -514,7 +515,7 @@ public sealed class ExMechState
 public static class ExMechDiag
 {
     /// <summary>同じ向き・純軸とみなす角度（度）。揺動と同じ</summary>
-    public const float SameAngle = 2f;
+    public const float SameAngle = AxisSearch.SameAngle;
 
     /// <summary>試しに動かす前の状態（機構の計算の値と、動かす Transform の姿勢）</summary>
     public sealed class Saved
@@ -566,97 +567,21 @@ public static class ExMechDiag
         }
     }
 
-    private static Vector3 Pure(int i) => i == 0 ? Vector3.right : (i == 1 ? Vector3.up : Vector3.forward);
+    /// <summary>部位の座標を Core の形にする</summary>
+    private static List<(string part, Kmx.Core.Math3D.Quat rot, bool pivot)> ToCoreFrames(List<(string part, Quaternion rot, bool pivot)> frames) =>
+        frames.Select(f => (f.part, f.rot.ToCore(), f.pivot)).ToList();
 
-    /// <summary>向き dir がローカルの純軸（SameAngle 以内）になっている部位（「クランク Z・コンロッド Z」）と、その数</summary>
-    public static string Label(List<(string part, Quaternion rot, bool pivot)> frames, Vector3 dir, out int count)
-    {
-        var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
-        var hits = new List<string>();
-        foreach (var p in frames.Select(f => f.part).Distinct())
-        {
-            foreach (var f in frames.Where(f => f.part == p).OrderBy(f => f.pivot ? 1 : 0))
-            {
-                var k = Enumerable.Range(0, 3).Where(i => Mathf.Abs(Vector3.Dot(f.rot * Pure(i), dir)) >= cosSame).DefaultIfEmpty(-1).First();
-                if (k >= 0)
-                {
-                    hits.Add($"{p}{(f.pivot ? "の回転中心" : "")} {"XYZ"[k]}");
-                    break;
-                }
-            }
-        }
-        count = hits.Count;
-        return hits.Count > 0 ? string.Join("・", hits) : "（部品の軸ではない）";
-    }
+    /// <summary>向き dir がローカルの純軸（SameAngle 以内）になっている部位（「クランク Z・コンロッド Z」）と、その数（Core の AxisSearch.Label）</summary>
+    public static string Label(List<(string part, Quaternion rot, bool pivot)> frames, Vector3 dir, out int count) =>
+        AxisSearch.Label(ToCoreFrames(frames), dir.ToCore(), out count);
 
-    /// <summary>候補：各部位のローカルの X/Y/Z（ワールド）。SameAngle 以内（±）は 1 つ。向きは最初に見た物（frames の順）</summary>
-    public static List<Vector3> Candidates(List<(string part, Quaternion rot, bool pivot)> frames)
-    {
-        var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
-        var cands = new List<Vector3>();
-        foreach (var f in frames)
-        {
-            for (var i = 0; i < 3; i++)
-            {
-                var e = f.rot * Pure(i);
-                if (!cands.Any(c => Mathf.Abs(Vector3.Dot(c, e)) >= cosSame))
-                {
-                    cands.Add(e);
-                }
-            }
-        }
-        return cands;
-    }
+    /// <summary>候補：各部位のローカルの X/Y/Z（ワールド）。SameAngle 以内（±）は 1 つ。向きは最初に見た物（frames の順。Core の AxisSearch.Candidates）</summary>
+    public static List<Vector3> Candidates(List<(string part, Quaternion rot, bool pivot)> frames) =>
+        AxisSearch.Candidates(ToCoreFrames(frames)).Select(v => v.ToUnity()).ToList();
 
-    /// <summary>候補（各部位のローカルの X/Y/Z。ワールドで SameAngle 以内は 1 つ）を、純軸の部位の数の多い順に、最大 max 行の文字列にする</summary>
-    public static List<string> CandidateLines(List<(string part, Quaternion rot, bool pivot)> frames, Vector3 nowAxis, int max)
-    {
-        var cosSame = Mathf.Cos(SameAngle * Mathf.Deg2Rad);
-        var cands = Candidates(frames);
-        var total = frames.Select(f => f.part).Distinct().Count();
-        return cands
-            .Select(c => (dir: c, label: Label(frames, c, out var cnt), count: cnt, now: Mathf.Abs(Vector3.Dot(c, nowAxis)) >= cosSame))
-            .OrderByDescending(x => x.count)
-            .Take(max)
-            .Select(x => $"{x.label}（{x.count}/{total}・{x.dir:F2}{(x.now ? "・今の軸" : "")}）")
-            .ToList();
-    }
-}
-
-/// <summary>
-/// 2 つの解（円と円の交点など）から、続きの方を選ぶ（2026-12-12）。
-/// 前の 2 つの値から延ばした予測（2θ[n−1] − θ[n−2]。初めの 1 刻みは前の値）に近い方を選ぶ。
-/// 「前の値に近い方」だと、リンクが一直線になる所（2 つの解が重なる所）を越えた時に、来た向きへ戻る逆の枝に入る
-/// （7603 シート吸引L のプレートで、主軸 31° を越えると逆平行四辺形の側に入っていた）。予測なら回る向きを保って越える
-/// </summary>
-public struct ExMechBranch
-{
-    public float last;
-    public float prev;
-    /// <summary>覚えている値の数（Reset の初めの値を入れて 1）</summary>
-    public int count;
-
-    public void Reset(float start = 0f)
-    {
-        last = start;
-        prev = start;
-        count = 1;
-    }
-
-    /// <summary>次の値の予測</summary>
-    public float Predict => count >= 2 ? (2f * last) - prev : last;
-
-    /// <summary>解 t1・t2（度）のうち予測に近い方を選び、覚える。返す値は予測から ±180° の中に直した物（連続した角度）</summary>
-    public float Pick(float t1, float t2)
-    {
-        var p = Predict;
-        var t = Mathf.Abs(Mathf.DeltaAngle(p, t1)) <= Mathf.Abs(Mathf.DeltaAngle(p, t2)) ? t1 : t2;
-        var result = p + Mathf.DeltaAngle(p, t);
-        prev = last;
-        last = result;
-        count = Mathf.Min(count + 1, 2);
-        return result;
-    }
+    /// <summary>候補を、純軸の部位の数の多い順に、最大 max 行の文字列にする（Core の AxisSearch.CandidateLines）</summary>
+    public static List<string> CandidateLines(List<(string part, Quaternion rot, bool pivot)> frames, Vector3 nowAxis, int max) =>
+        AxisSearch.CandidateLines(ToCoreFrames(frames), nowAxis.ToCore(), max);
 }
 
 /// <summary>
@@ -798,22 +723,5 @@ public static class ExMechLog
     }
 
     /// <summary>軸の名前（ワールドの X/Y/Z に 2° 以内なら「ワールド Z」、ほかは「ワールド (0.12, 0.34, 0.93)」。±は同じ）</summary>
-    public static string WorldAxis(Vector3 v)
-    {
-        var n = v.normalized;
-        var cos = Mathf.Cos(ExMechDiag.SameAngle * Mathf.Deg2Rad);
-        if (Mathf.Abs(n.x) >= cos)
-        {
-            return "ワールド X";
-        }
-        if (Mathf.Abs(n.y) >= cos)
-        {
-            return "ワールド Y";
-        }
-        if (Mathf.Abs(n.z) >= cos)
-        {
-            return "ワールド Z";
-        }
-        return $"ワールド {n:F2}";
-    }
+    public static string WorldAxis(Vector3 v) => AxisSearch.WorldAxis(v.ToCore());
 }
