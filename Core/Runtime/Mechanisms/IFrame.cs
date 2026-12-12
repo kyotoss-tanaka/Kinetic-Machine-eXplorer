@@ -18,7 +18,10 @@ namespace Kmx.Core.Mechanisms
         Vec3 localPosition { get; set; }
         Quat localRotation { get; set; }
 
-        /// <summary>ローカルのオイラー角。Unity は入れた値の表し方を覚えているので、読むと入れた値が返る（Transform に任せる）</summary>
+        /// <summary>
+        /// ローカルのオイラー角（Transform に任せる）。Unity は読むたびに今の姿勢から計算し直す（Quat.eulerAngles と同じ式。X は −90〜90 を 0〜360 に、
+        /// X が ±90° 近くでは Z＝0）。なので、入れた値がそのまま返るとは限らない（例：(−10, 0, 0) は (350, 0, 0)、(100, 0, 0) は (80, 180, 180) で返る）
+        /// </summary>
         Vec3 localEulerAngles { get; set; }
 
         Vec3 eulerAngles { get; set; }

@@ -53,13 +53,15 @@ public class ExMechGenevaInfo : ExMechInfo
     }
 
     /// <summary>
-    /// 診断（2026-12-11。動きは変えない）：GenevaSolver.Diagnose。終わったらログの 1 行を出し、試験の数字を書き出す
+    /// 診断（2026-12-11。動きは変えない。2026-12-12 可動範囲で測る形に）：GenevaSolver.Diagnose。終わったらログの 1 行を出し、試験の数字を書き出す
     /// </summary>
     private void Diagnose()
     {
         var name = DiagUnitName;
         var root0 = mainAxis.root.localRotation;
-        var d = solver.Diagnose(() =>
+        // 可動範囲は動作表の値（主軸の角度）を、初めの角度からの角度にして使う
+        var initValue = ExMechCommon.SignedAngleAbout(root0.ToCore(), mainDir.ToCore());
+        var d = solver.Diagnose(diagRangeValues, diagRangeSource, initValue, () =>
         {
             var frames = new List<(string part, Quaternion rot, bool pivot)>();
             ExMechDiag.AddFrames(frames, "駆動", mainAxis);
