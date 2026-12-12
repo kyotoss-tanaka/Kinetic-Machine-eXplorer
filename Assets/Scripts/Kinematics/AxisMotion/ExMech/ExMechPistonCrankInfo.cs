@@ -38,6 +38,9 @@ public class ExMechPistonCrankInfo : ExMechInfo
     /// <summary>rangeLocal をどこから取ったか（ログ用）</summary>
     public string rangeSource = "";
 
+    /// <summary>試験の数字の入力（書き出す所を選んだ時だけ。ExMechTestRecord.Capture）</summary>
+    private string recInput;
+
     private bool solverReady;
     private Transform frame;
     private Vector3 j0L, cL, k0L, nL, dL;
@@ -97,6 +100,8 @@ public class ExMechPistonCrankInfo : ExMechInfo
     /// </summary>
     public override void Initialize()
     {
+        // 試験の数字の入力（書き出す所を選んだ時だけ。何も動かす前に取る）
+        recInput = ExMechTestRecord.Capture(this);
         if (axisInfos.Count < 3)
         {
             report.Fail($"{Kind}: [{DiagUnitName}] コンロッド/クランク/連結ピンの 3 スロットが必要です");
@@ -248,7 +253,10 @@ public class ExMechPistonCrankInfo : ExMechInfo
                     ans.samples.Add(new PistonTestRecord.Sample { stroke = s, ok = ok, th = th, rod = g.RodAngle(s, k), pin = k.ToUnity(), rodPos = g.Rod(s).ToUnity() });
                 }
             }
-            PistonTestRecord.Write(unitName, j0, c, k0, dir0, lo, hi, partFrames, ans);
+            // 置いた後の各スロットの様子（解けた時だけ。ストロークごとに今の RenewPos で置き、初めに戻す）
+            var pose = (g != null) && solverReady ? ExMechTestRecord.StrokePose(this, recInput, g.dir0.ToUnity(), lo, hi) : null;
+            solveOk = true;
+            PistonTestRecord.Write(unitName, j0, c, k0, dir0, lo, hi, partFrames, ans, pose);
         }
     }
 

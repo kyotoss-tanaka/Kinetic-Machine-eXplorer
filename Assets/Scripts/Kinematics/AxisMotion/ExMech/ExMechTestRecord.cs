@@ -211,6 +211,30 @@ public static class ExMechTestRecord
         return list;
     }
 
+    /// <summary>
+    /// ストロークで動く機構（ピストンクランク・揺動）の、置いた後の様子（2026-12-12。piston_／swing_ の答えの "pose" に入れる）。
+    /// 指令のモデル（commandModel）を、ロッドの向き dirWorld へストローク s だけ動かす（RenewPos が読み返すと s になる）。
+    /// lo〜hi を RangeSamples 等分し、値ごとに今の RenewPos で置いた各スロットの root・モデルの様子と機構の値を取る。終わったら初めに戻す。
+    /// input は Capture の答え（Initialize の初めに取った物）
+    /// </summary>
+    public static string StrokePose(ExMechInfo info, string input, Vector3 dirWorld, float lo, float hi)
+    {
+        if ((input == null) || (info.commandModel == null))
+        {
+            return null;
+        }
+        var cmd = info.commandModel.transform;
+        var parent = cmd.parent;
+        var init = info.initExPos;
+        var samples = Samples(info, Range(lo, hi), s =>
+        {
+            var w = dirWorld * s;
+            cmd.localPosition = init + (parent != null ? parent.InverseTransformVector(w) : w);
+        }, cmd, info.mainAxis != null && info.mainAxis.model != null ? info.mainAxis.model.transform : null);
+        return $"{{\n    \"input\": {input},\n    \"inputKind\": \"stroke\",\n    \"lo\": {SwingTestRecord.F(lo)},\n    \"hi\": {SwingTestRecord.F(hi)},\n" +
+            $"    \"fields\": {Fields(info)},\n    \"samples\": {samples}\n  }}";
+    }
+
     /// <summary>書き出す（prefix＝slider・lever・geneva）。input は Capture の答え。samples は Samples の答え</summary>
     public static void Write(string prefix, string kind, string unit, string input, ExMechInfo info, string inputKind, float lo, float hi, string samples)
     {

@@ -38,6 +38,9 @@ public class ExMechSwingInfo : ExMechInfo
     /// <summary>rangeLocal をどこから取ったか（ログ用）</summary>
     public string rangeSource = "";
 
+    /// <summary>試験の数字の入力（書き出す所を選んだ時だけ。ExMechTestRecord.Capture）</summary>
+    private string recInput;
+
     private bool solverReady;
 
     // 親ユニットの動きに追従するため、幾何はユニット追従フレーム（workSpace）ローカルで保持し、毎フレームワールドへ変換する
@@ -122,6 +125,8 @@ public class ExMechSwingInfo : ExMechInfo
     /// </summary>
     public override void Initialize()
     {
+        // 試験の数字の入力（書き出す所を選んだ時だけ。何も動かす前に取る）
+        recInput = ExMechTestRecord.Capture(this);
         if (axisInfos.Count < 3)
         {
             report.Fail($"揺動機構: [{DiagUnitName}] 直動軸本体/揺動アーム/リンクの3スロットが必要です");
@@ -241,6 +246,14 @@ public class ExMechSwingInfo : ExMechInfo
         solverReady = true;
         report.Detail($"初期化 基準＝{choice.ChosenName}（ワールド {geom.n:F3}） ロッドの向き={geom.dir0:F3} 面の中の軸長={geom.u0.magnitude * 1000f:F1}mm アーム半径={geom.ArmRadius * 1000f:F1}mm 本体中心={pntA} アーム中心={pntC}");
         report.Finish($"揺動機構 {unitName}", $"回る軸 {ExMechLog.WorldAxis(geom.n.ToUnity())}（{choice.pick.Label}）、{SwingSolver.RangeText(choice.trial, lo, hi)}", choice.trial.pass);
+
+        // 試験の数字に、置いた後の各スロットの様子を足して書き直す（ログを出した後。ストロークごとに今の RenewPos で置き、初めに戻す）
+        if (recInput != null)
+        {
+            var pose = ExMechTestRecord.StrokePose(this, recInput, geom.dir0.ToUnity(), lo, hi);
+            solveOk = true;
+            SwingTestRecord.Write(unitName, pntA, pntC, j0, dir0, lo, hi, partFrames, choice, pose);
+        }
     }
 
     /// <summary>
