@@ -366,6 +366,7 @@ Core に入る前は Transform に頼らない計算だけの写し（`ExMechUni
 
 - **起動の引数**：`--datas=<フォルダ>`（KMX の StreamingAssets/Datas と同じ物）。中の UnitInfo.json・HiddenUnitInfo.json・ExMechInfo.json・ActionInfo.json を読む。`--units`・`--hidden` はファイルを個別に指す時の上書き。
 - **設定の型は Core の物（`Kmx.Core.Settings`。refine-URP 6332cdf）**：ExMechSetting<TNode>・ExMechModel・ExMechChildren・UnitActionSetting・UnitAction。仮の写し（KmxSettings.cs）は消した。読むのは `Godot/Shared/SettingsFiles.cs`（System.Text.Json の既定）。ノードの型 TNode は IFrame（組む所は CoreTests の TestFrame でも動くため。Godot では NodeFrame）で、KMX と同じく設定の欄の gameObject に結ぶ。移す時に 7603 の ActionInfo.json（35 個・動作 75 行）・ExMechInfo.json（6 個）を写しと Core の型の両方で読み、どの欄も同じだった。
+- **動作表の計算は Core の物（`Kmx.Core.Motion.ActionTable`。refine-URP 05f6da5）**：7603 に動作表のユニットが無いので、手で作った表で確かめる（`CoreTests/Motion/ActionTableTests.cs`。点の並べ替え・点の間の直線・同じ時刻の点・端の外・探す位置を戻す時・倍率・オフセット・向き・サイクル・表示の単位・空の表）。アプリでは、動作の Core（MotionInternal）が来た時に動作表のユニットもつなぐ。
   - 写した元：refine-URP `Assets/Scripts/Common/AppParameter.cs`（refine-URP 5e9ab01 の時の中身。このファイルの最後の変更は cca044f）。
   - Core に移るまでの仮の写し。動作の ②（MotionInternal を Core へ移す時）にこれらの型が Core に出る（JSON の名前と形は同じ）。出たら写しを消して Core に向ける。
   - 動作（内部）の移す前の答え（motion_internal_*.json。refine-URP 3c4fee3 の MotionInternal.WriteTestRecord）は、今は読みと形だけ確かめる（`CoreTests/Motion/MotionInternalRecord.cs`・`MotionInternalRecordTests.cs`。RenewMoveDir の値・曲線・1 サイクルの位置と区間・可動範囲の数が揃っているか）。7603_before_core の 32 個は形の違い 0。② で計算が Core に来たら、同じ入力で計算した物と比べる（`MotionInternalRecordTests.CompareComputed`）。
