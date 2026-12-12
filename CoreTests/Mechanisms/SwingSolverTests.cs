@@ -26,13 +26,13 @@ namespace Kmx.CoreTests.Mechanisms
         static bool Verbose => Environment.GetEnvironmentVariable("KMX_TEST_VERBOSE") == "1";
 
         // ── Unity の答えと比べる時の許し（同じ式を同じ float で解くので、ほぼ同じになるはず） ──
-        const float AngleTolDeg = 1e-3f;
+        // 角度：SwingSolver.Solve の float の計算で、範囲の終わりのアーム角が Mono（Unity）と .NET で 3e-5° ほど違うので 1e-4°
+        const float AngleTolDeg = 1e-4f;
         const float LengthTol = 1e-6f;   // 1µm
-        // maxDev（試しの連結点のずれの最大）は float の誤差の大きさなので、値は合わない。
-        // 本体の角度（Vec3.SignedAngle）は acos で出すので、ほぼ 0° の所では float で 0.02° ほどの刻みになり、ロッドの長さ（約 0.25m）を掛けて 0.1mm 近くになる。
-        // 実機のデータでも、本当のずれ（倍精度）は 0.04µm なのに、Core は 84.7µm、Unity は 5.1µm だった（どの刻みで出るかが実行環境で違う）。
-        // そこで、合否（TipTolerance 1mm より下か）が同じことと、差が 0.1mm 以内であることだけを見る
-        const float MaxDevTol = 1e-4f;
+        // maxDev（試しの連結点のずれの最大）：0.01µm。
+        // 本体の角度（Vec3.Angle・SignedAngle）が acos だった間は、ほぼ 0° の所の float の刻み（0.02°）で 0.1mm 近くまで揺れたが、
+        // Core の直し（atan2 と倍精度。refine-URP f314d02）で、Unity と .NET が同じ値になった
+        const float MaxDevTol = 1e-8f;
 
         // ── 手の形（Unity の座標・m） ──
         // アームの回転中心 C を原点、連結点 J0 を C から +X へ r。直動軸本体の回転中心 A は J0 の真下 L。ロッドは +Y へ伸びる。
@@ -180,8 +180,6 @@ namespace Kmx.CoreTests.Mechanisms
             Near(d, "thLo", rec.ThLo, choice.trial.thLo, AngleTolDeg);
             Near(d, "thHi", rec.ThHi, choice.trial.thHi, AngleTolDeg);
             Near(d, "maxDev", rec.MaxDev, choice.trial.maxDev, MaxDevTol);
-            if ((rec.MaxDev <= SwingSolver.TipTolerance) != (choice.trial.maxDev <= SwingSolver.TipTolerance))
-                d.Add($"maxDev が TipTolerance のどちら側かが違う（答え {rec.MaxDev:R}・こちら {choice.trial.maxDev:R}）");
             Near(d, "radial", rec.Radial, choice.pick.radial, AngleTolDeg);
 
             // 刻みごと：答えの軸で解く（Unity の書き出しと同じ。軸の違いは上で見ている）
