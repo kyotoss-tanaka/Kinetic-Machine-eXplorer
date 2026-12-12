@@ -110,3 +110,7 @@ crashlytics-build.properties
 # Addressables がビルド時に生成する（削除もされる）
 /Assets/AddressableAssetsData/link.xml
 /Assets/AddressableAssetsData/link.xml.meta
+
+# SolidWorks から変換（Pixyz なし）の試しの出力（客先のデータなので入れない）
+/Assets/_SwImportTest/
+/Assets/_SwImportTest.meta
