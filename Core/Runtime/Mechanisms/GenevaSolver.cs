@@ -113,41 +113,85 @@ namespace Kmx.Core.Mechanisms
         /// <summary>
         /// 診断（2026-12-11。動きは変えない）：
         /// 回る軸：駆動側（主軸）と送られる側（従動軸）の今の軸が同じ向き（2° 以内）か、それぞれ何部位の純軸か。
-        /// 試し：駆動側を 0→360° を 1° ずつ回し（setDrive＝主軸を初めから a° 回す）、renew（呼ぶ側の RenewPos）で置いて、
-        /// 1 回転あたりの送りの角度・止まっている刻みの数を測る。終わったら初めに戻す（save が返す物を呼ぶ）
+        /// 試し（2026-12-12 直し）：駆動側を可動範囲（動作表の値を初めからの角度にした物。取れない時は 1 回転）で 0 から両端へ 1° ずつ回し
+        /// （setDrive＝主軸を初めから a° 回す）、renew（呼ぶ側の RenewPos）で置いて、送られる側が回った角度・1° あたりの送り最大・止まっている刻みを測る。
+        /// 前は 1 回転（0→360°）の送りの合計を見ていたが、この作りは従動の角度をピンの向きに結び付けているので、1 回転すると必ず元に戻り（合計 0）、
+        /// 正しく動いていても NG になっていた。終わったら初めに戻す（save が返す物を呼ぶ）。
+        /// rangeValues＝主軸の値（度）、initValue＝主軸の初めの角度（rangeValues と同じ測り方）
         /// </summary>
-        public ExMechDiagResult Diagnose(Func<IReadOnlyList<(string part, Quaternion rot, bool pivot)>> frames, Action<float> setDrive, Action renew,
+        public ExMechDiagResult Diagnose(IReadOnlyList<float> rangeValues, string rangeSource, float initValue,
+            Func<IReadOnlyList<(string part, Quaternion rot, bool pivot)>> frames, Action<float> setDrive, Action renew,
             Func<Action> save, Action<string> detail, Action<string> warn)
         {
+            // 可動範囲（初めからの角度）
+            var lo = 0f;
+            var hi = 0f;
+            foreach (var v in rangeValues)
+            {
+                var a = Mathf.DeltaAngle(initValue, v);
+                lo = Mathf.Min(lo, a);
+                hi = Mathf.Max(hi, a);
+            }
+            var note = rangeSource;
+            if (hi - lo <= 1e-3f)
+            {
+                lo = 0f;
+                hi = 360f;
+                note = "取れないので 1 回転" + (string.IsNullOrEmpty(rangeSource) ? "" : $"［{rangeSource}］");
+            }
+
             var restore = save();
-            var total = 0f;
+            var driven0 = p.drivenRoot.rotation;
+            float DrivenAngle() => ExMechCommon.SignedAngleAbout(Quaternion.Inverse(driven0) * p.drivenRoot.rotation, guideDir);
+            float feedLo = 0f, feedHi = 0f, maxStep = 0f;
             var still = 0;
-            var maxStep = 0f;
+            var steps = 0;
             try
             {
-                setDrive(0f);
-                var prev = GetDriveAngle();
-                for (var i = 1; i <= 360; i++)
+                foreach (var end in new[] { hi, lo })
                 {
-                    setDrive(i);
-                    renew();
-                    var now = GetDriveAngle();
-                    var d = Mathf.DeltaAngle(prev, now);
-                    total += d;
-                    maxStep = Mathf.Max(maxStep, Mathf.Abs(d));
-                    if (Mathf.Abs(d) < 0.05f)
+                    if (Mathf.Abs(end) < 1e-4f)
                     {
-                        still++;
+                        continue;
                     }
-                    prev = now;
+                    var n = Mathf.Max(1, Mathf.CeilToInt(Mathf.Abs(end)));
+                    var stepDeg = Mathf.Abs(end) / n;
+                    setDrive(0f);
+                    renew();
+                    var prev = DrivenAngle();
+                    var total = 0f;
+                    for (var i = 1; i <= n; i++)
+                    {
+                        setDrive(end * i / n);
+                        renew();
+                        var now = DrivenAngle();
+                        var d = Mathf.DeltaAngle(prev, now);
+                        total += d;
+                        maxStep = Mathf.Max(maxStep, Mathf.Abs(d) / stepDeg);
+                        if (Mathf.Abs(d) < 0.05f * stepDeg)
+                        {
+                            still++;
+                        }
+                        steps++;
+                        prev = now;
+                    }
+                    if (end == hi)
+                    {
+                        feedHi = total;
+                    }
+                    else
+                    {
+                        feedLo = total;
+                    }
                 }
             }
             finally
             {
                 restore();
             }
-            detail($"駆動 1 回転（1° ずつ 360 刻み）の試し：送りの角度 {total:0.0}°（溝の数はデータに無いので 360°÷溝の数 とは比べられない）、" +
-                $"1° あたりの送り最大 {maxStep:0.0}°、止まっている刻み {still}/360（0 なら止まらずに回り続ける作り）、ピンが溝の中にあるか：溝の形のデータが無いので測れない");
+            var feed = feedHi - feedLo;
+            detail($"可動範囲 {lo:0.#}〜{hi:0.#}°（{note}）の試し（1° ずつ {steps} 刻み）：送られる側の回る角度 {feed:0.0}°（駆動 {lo:0.#}° で {feedLo:0.0}°・{hi:0.#}° で {feedHi:0.0}°）、" +
+                $"1° あたりの送り最大 {maxStep:0.0}°、止まっている刻み {still}/{steps}、ピンが溝の中にあるか：溝の形のデータが無いので測れない");
 
             // 回る軸
             var fr = frames();
@@ -164,11 +208,11 @@ namespace Kmx.Core.Mechanisms
             {
                 warn($"駆動の軸と送られる側の軸が {ang:0.0}° ずれています（同じ向きのはず）");
             }
-            if (Mathf.Abs(total) < 1f)
+            if (Mathf.Abs(feed) < 1f)
             {
-                warn("駆動を 1 回転しても送られる側が回りません");
+                warn($"駆動を可動範囲 {lo:0.#}〜{hi:0.#}° で回しても送られる側が回りません");
             }
-            return new ExMechDiagResult { lo = 0f, hi = 360f, result = $"駆動の軸 {AxisSearch.WorldAxis(drive)}（{lDrive}）、1 回転の送り {total:0.0}°" };
+            return new ExMechDiagResult { lo = lo, hi = hi, result = $"駆動の軸 {AxisSearch.WorldAxis(drive)}（{lDrive}）、可動範囲 {lo:0.#}〜{hi:0.#}° の送り {feed:0.0}°" };
         }
     }
 }
