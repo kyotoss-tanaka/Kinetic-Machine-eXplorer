@@ -106,6 +106,8 @@ namespace Parameters
         // topic受信で内容が変わると ZonesUpdated が発火→自動再適用する（最大 poll_sec 秒で反映）。
         private readonly RosSafetyZoneSource rosZoneSource = new RosSafetyZoneSource();
         private List<ExMechSetting> exMechSettings;
+        /// <summary>拡張機構の設定の ExMechInfo.json の中の番号（0 から。無ければ -1）。時刻ごとの動きの試験の数字（TimelineTestRecord）が読む</summary>
+        internal int RecExMechIndex(ExMechSetting setting) => exMechSettings?.IndexOf(setting) ?? -1;
         private List<BacketSetting> backetSettings;
         private List<PathInfoSetting> pathInfoSettings;
         private List<SwitchSetting> switchSettings;
