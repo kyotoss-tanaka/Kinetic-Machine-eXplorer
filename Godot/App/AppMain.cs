@@ -58,6 +58,13 @@ namespace Kmx.App
         Selection _selection;
         int _pickable;
 
+        // 主軸を手で動かす（仮。KMX のマニュアルの写し。動作の計算が Core に来たら置き換える）
+        Label _manualLabel;
+        PanelContainer _manualPanel;
+        MainAxisManual _manual;
+        MeshInstance3D _manualFor;
+        readonly Dictionary<Node, KmxUnitBuild.Unit> _unitByNode = new();
+
         // 引けなかった可動部（UnitInfo の path があるのに、GLB にそのノードが無い物）
         readonly List<string> _unmatched = new();
         readonly List<string> _testLog = new();
@@ -106,6 +113,20 @@ namespace Kmx.App
             _hud.AddThemeFontOverride("font", new SystemFont { FontNames = ["Yu Gothic UI", "Meiryo UI", "MS Gothic"] });
             _hudPanel.AddChild(_hud);
             _hud.Text = "準備中…";
+
+            // 左下：主軸を手で動かす（仮）の様子と操作の案内
+            _manualPanel = new PanelContainer { MouseFilter = Control.MouseFilterEnum.Ignore, GrowVertical = Control.GrowDirection.Begin };
+            _manualPanel.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.BottomLeft, Control.LayoutPresetMode.Minsize, 8);
+            var mstyle = new StyleBoxFlat { BgColor = new Color(0, 0, 0, 0.6f) };
+            mstyle.SetContentMarginAll(8);
+            _manualPanel.AddThemeStyleboxOverride("panel", mstyle);
+            layer.AddChild(_manualPanel);
+            _manualLabel = new Label { MouseFilter = Control.MouseFilterEnum.Ignore };
+            _manualLabel.AddThemeFontSizeOverride("font_size", 15);
+            _manualLabel.AddThemeColorOverride("font_color", Colors.White);
+            _manualLabel.AddThemeFontOverride("font", _hud.GetThemeFont("font"));
+            _manualPanel.AddChild(_manualLabel);
+            _manualPanel.Visible = false;
         }
 
         // ───────── 読み込み ─────────
@@ -196,7 +217,13 @@ namespace Kmx.App
             var builtRoots = BuildUnits();
             _hidden?.RemovePending();
             builtRoots = builtRoots.Where(n => IsInstanceValid(n) && n.IsInsideTree()).ToList();
-            if (_build != null) _mechs = new ExMechRuntime(_build);
+            if (_build != null)
+            {
+                _mechs = new ExMechRuntime(_build);
+                // 選んだ部品から動作ユニットを引く（入れ物のノード → ユニット）
+                foreach (var u in _build.Units.Where(u => u.hasMotion && !u.destroyed))
+                    if (u.unitObject is NodeFrame nf && IsInstanceValid(nf.Node) && nf.Node.IsInsideTree()) _unitByNode[nf.Node] = u;
+            }
 
             // 可動部：引けた動作モデルのうち、場面に残っている物（親が非表示で外れた物は、KMX でも見えない）
             var childNodes = new List<Node3D>();
@@ -246,6 +273,7 @@ namespace Kmx.App
             GC.Collect();
             _ready = true;
             UpdateHud();
+            UpdateManual();
             GD.Print("[KMX] " + _hud.Text.Replace("\n", "\n[KMX] "));
             if (_s.Shot) _ = ShotAsync();
         }
@@ -451,11 +479,14 @@ namespace Kmx.App
             // 画面の数字を消して描画呼び出し・三角形を記録する（数字を出したままだと描画呼び出しが約 400 増える）
             bool hudWas = _hudPanel.Visible;
             _hudPanel.Visible = false;
+            bool manualWas = _manualPanel.Visible;
+            _manualPanel.Visible = false;
             for (int i = 0; i < 10; i++) await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             var draws = RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TotalDrawCallsInFrame);
             var tris = RenderingServer.GetRenderingInfo(RenderingServer.RenderingInfo.TotalPrimitivesInFrame);
             GD.Print($"[KMX] 描画（画面の数字なし）: 描画呼び出し {draws:N0}・描く三角形 {tris:N0}");
             _hudPanel.Visible = hudWas;
+            _manualPanel.Visible = manualWas;
             for (int i = 0; i < 5; i++) await ToSignal(RenderingServer.Singleton, RenderingServer.SignalName.FramePostDraw);
             var dir = _s.OutDirAbsolute;
             Directory.CreateDirectory(dir);
@@ -474,6 +505,13 @@ namespace Kmx.App
                 _hudPanel.Visible = !_hudPanel.Visible;
                 return;
             }
+            if (e is InputEventKey { Pressed: true, Echo: false } n && n.Keycode == Key.N && _manual is { CanMove: true })
+            {
+                // KMX の割り当てに無いキー（N）で、主軸を原点へ
+                _manual.Set(_manual.Origin);
+                UpdateManual();
+                return;
+            }
             if (_selection != null && _selection.HandleInput(e)) UpdateHud();
             _kmxCam.HandleInput(e);
         }
@@ -482,6 +520,24 @@ namespace Kmx.App
         {
             _floor?.Update(_camera);   // KMX の FloorAutoHide（読み込み中も）
             if (!_ready) return;
+            // 選んだ部品が替わったら、手で動かすユニットを選び直す
+            var sel = _selection?.Selected != null && IsInstanceValid(_selection.Selected) ? _selection.Selected : null;
+            if (sel != _manualFor)
+            {
+                _manualFor = sel;
+                _manual = MainAxisManual.For(UnitOf(sel), ManualMechStatus(UnitOf(sel)));
+                UpdateManual();
+            }
+            // KMX の割り当てに無いキー（J＝−・K＝＋）を押している間、主軸を動かす（動かしてから機構を置き直す）
+            if (_manual is { CanMove: true })
+            {
+                int sign = (Input.IsPhysicalKeyPressed(Key.K) ? 1 : 0) - (Input.IsPhysicalKeyPressed(Key.J) ? 1 : 0);
+                if (sign != 0)
+                {
+                    _manual.Set(_manual.Value + sign * _manual.Speed * (float)delta);
+                    UpdateManual();
+                }
+            }
             _mechs?.Renew();
             _hudTimer += delta;
             if (_hudTimer >= 0.5 && _hudPanel.Visible)
@@ -529,8 +585,54 @@ namespace Kmx.App
                 sb.AppendLine($"確かめ: 一覧 {_checkExpected:N0} のうち同じ {_checkMatched:N0}・足りない {_checkMissing:N0}・余分 {_checkExtra:N0}");
             if (_error != "") sb.AppendLine("エラー: " + _error);
             sb.Append("Ctrl＋左クリック＝選ぶ（同じ所でもう一度＝奥の物）  Ctrl＋右クリック＝解除  右ドラッグ＝回す  中ドラッグ＝動かす  ホイール＝寄る\n" +
-                      "R＝最初の位置  O＝視点の初期化  F＝フォーカス  Shift＋F＝選んだ部品を回転中心に  H＝この表示");
+                      "R＝最初の位置  O＝視点の初期化  F＝フォーカス  Shift＋F＝選んだ部品を回転中心に  H＝この表示\n" +
+                      "K・J・N＝選んだ動作ユニットの主軸を手で動かす（仮。左下に案内）");
             _hud.Text = sb.ToString().Replace("\r\n", "\n");   // Windows の改行のままだと行が空く
+        }
+
+        /// <summary>選んだ部品を含む、一番奥の動作ユニット（入れ物のノードを親へたどる）</summary>
+        KmxUnitBuild.Unit UnitOf(Node part)
+        {
+            for (var x = part; x != null; x = x.GetParent())
+                if (_unitByNode.TryGetValue(x, out var u)) return u;
+            return null;
+        }
+
+        /// <summary>機構があるユニットの、手で動かせない理由（機構を動かしている時と機構が無い時は null）</summary>
+        string ManualMechStatus(KmxUnitBuild.Unit u)
+        {
+            if (u?.ex == null) return null;
+            var m = _mechs?.Of(u);
+            if (m == null) return $"{MechTypeName(u.ex.type)}の機構がつながっていないので動きません";
+            return m.Running ? null : $"{MechTypeName(u.ex.type)}の機構が動かせないので動きません（{m.Status}）";
+        }
+
+        /// <summary>左下の、主軸を手で動かす（仮）の表示</summary>
+        void UpdateManual()
+        {
+            if (_manualPanel == null) return;
+            var sb = new StringBuilder();
+            sb.AppendLine("主軸を手で動かす（仮）");
+            if (_manualFor == null)
+                sb.AppendLine("Ctrl＋左クリックで部品を選ぶと、その部品を含む動作ユニットの主軸を動かせます");
+            else if (_manual == null)
+                sb.AppendLine("選んだ部品は動作ユニットに入っていないので、動きません");
+            else
+            {
+                var u = _manual.Unit;
+                sb.AppendLine($"動作ユニット: {u.Def.name}" + (u.ex != null ? $"（{MechTypeName(u.ex.type)}の機構）" : ""));
+                if (!_manual.CanMove)
+                    sb.AppendLine(_manual.Reason);
+                else
+                {
+                    sb.AppendLine($"今の値: {_manual.Value:0.##}{_manual.UnitText}（原点 {_manual.Origin:0.##}{_manual.UnitText}）");
+                    foreach (var line in _manual.Note.Split('\n').Where(l => l != "")) sb.AppendLine(line);
+                    if (u.ex != null) sb.AppendLine("機構は主軸に付いて動きます");
+                    sb.Append("K＝＋へ  J＝−へ（押している間）  N＝原点へ");
+                }
+            }
+            _manualLabel.Text = sb.ToString().TrimEnd().Replace("\r\n", "\n");
+            _manualPanel.Visible = true;
         }
 
         /// <summary>機構の種類の名前（KMX の ExMechScript の mechType）</summary>

@@ -22,10 +22,14 @@ namespace Kmx.App
             public ParallelLinkSolver Parallel;
             /// <summary>ピストンクランク・揺動の毎フレームの置き直し（Core の Renew）</summary>
             public System.Action Renew;
+            /// <summary>機構を動かしている（解けてつないだ）。false の時は Status が動かない理由</summary>
+            public bool Running => (Parallel?.linkSolverReady ?? false) || Renew != null;
             public string Status = "";
         }
 
         public readonly List<Mech> Mechs = new();
+
+        public Mech Of(KmxUnitBuild.Unit u) => Mechs.FirstOrDefault(m => m.Unit == u);
 
         public ExMechRuntime(KmxUnitBuild build)
         {
