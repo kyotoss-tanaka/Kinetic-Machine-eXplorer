@@ -1,12 +1,34 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using Kmx.Core.Math3D;
 using Kmx.Core.Mechanisms;
-using Xunit;
 
 namespace Kmx.CoreTests.Frames
 {
+    /// <summary>FrameSpec の確かめ（xUnit に頼らない。Godot の側でも同じファイルを使うため）。合わない時は FrameSpecException</summary>
+    public static class Check
+    {
+        public static void True(bool ok, string what)
+        {
+            if (!ok) throw new FrameSpecException(what);
+        }
+
+        public static void Same(object e, object a) => True(ReferenceEquals(e, a), $"同じ物でない（答え {e}・こちら {a}）");
+
+        public static void Contains<T>(T x, IEnumerable<T> list) => True(list.Contains(x), $"{x} が無い");
+
+        public static void DoesNotContain<T>(T x, IEnumerable<T> list) => True(!list.Contains(x), $"{x} が有る");
+
+        public static void Equal<T>(IEnumerable<T> e, IEnumerable<T> a) =>
+            True(e.SequenceEqual(a), $"並びが違う（答え {string.Join(",", e)}・こちら {string.Join(",", a)}）");
+    }
+
+    public sealed class FrameSpecException : Exception
+    {
+        public FrameSpecException(string message) : base(message) { }
+    }
+
     /// <summary>
     /// IFrame の作りが Unity の Transform と同じ決まりで動くかの試験（作り方に依らない）。
     /// create(name, parent) で枠を作る関数を受けるので、CoreTests の TestFrame と、後で作る Godot の Node3D の IFrame の両方に同じ試験を掛けられる。
@@ -21,12 +43,12 @@ namespace Kmx.CoreTests.Frames
         static void Near(Vec3 e, Vec3 a, string what, double tol = Tol)
         {
             double d = Math.Sqrt((double)(e.x - a.x) * (e.x - a.x) + (double)(e.y - a.y) * (e.y - a.y) + (double)(e.z - a.z) * (e.z - a.z));
-            Assert.True(d <= tol, $"{what}：答え {e.ToString("F6")}・こちら {a.ToString("F6")}");
+            Check.True(d <= tol, $"{what}：答え {e.ToString("F6")}・こちら {a.ToString("F6")}");
         }
 
         static void SameRot(Quat e, Quat a, string what)
         {
-            Assert.True(RotDiff(e, a) <= 1e-5, $"{what}：答え {e.ToString("F7")}・こちら {a.ToString("F7")}");
+            Check.True(RotDiff(e, a) <= 1e-5, $"{what}：答え {e.ToString("F7")}・こちら {a.ToString("F7")}");
         }
 
         /// <summary>
@@ -119,8 +141,8 @@ namespace Kmx.CoreTests.Frames
                 var pos = a.position;
                 var rot = a.rotation;
                 a.parent = b;
-                Assert.Same(b, a.parent);
-                Assert.Contains(a, b.children);
+                Check.Same(b, a.parent);
+                Check.Contains(a, b.children);
                 Near(pos, a.position, "position");
                 SameRot(rot, a.rotation, "rotation");
                 Near(new Vec3(0.5f, 0.5f, 0.5f), a.localScale, "localScale（親の大きさ 2 の下で、ワールドの大きさ 1 を保つ）");
@@ -130,7 +152,7 @@ namespace Kmx.CoreTests.Frames
                 Near(pos + new Vec3(0, 1, 0), a.position, "親に付いて動く");
                 // 外す
                 a.parent = null;
-                Assert.DoesNotContain(a, b.children);
+                Check.DoesNotContain(a, b.children);
                 Near(pos + new Vec3(0, 1, 0), a.position, "外してもワールドを保つ");
             },
             ["子は付けた順に並ぶ"] = c =>
@@ -140,7 +162,7 @@ namespace Kmx.CoreTests.Frames
                 var k2 = c("k2", null);
                 k2.parent = m;
                 c("k3", m);
-                Assert.Equal(new[] { "k1", "k2", "k3" }, m.children.Select(x => x.name).ToArray());
+                Check.Equal(new[] { "k1", "k2", "k3" }, m.children.Select(x => x.name).ToArray());
             },
             ["子に付けた点は親が回ると一緒に回る"] = c =>
             {

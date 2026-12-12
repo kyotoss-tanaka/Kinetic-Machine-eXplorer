@@ -10,5 +10,7 @@
        Core がまだ無い間は何も当たらないので、そのままビルドが通る -->
   <ItemGroup>
     <Compile Include="..\Core\**\*.cs" Exclude="..\Core\**\bin\**;..\Core\**\obj\**" Link="Core\%(RecursiveDir)%(Filename)%(Extension)" />
+    <!-- IFrame の決まりの試験（Unity の Transform と同じか）。CoreTests の TestFrame と、Godot の NodeFrame の両方に同じ物を掛ける -->
+    <Compile Include="..\CoreTests\Frames\FrameSpec.cs" Link="Bridge\FrameSpec.cs" />
   </ItemGroup>
 </Project>
