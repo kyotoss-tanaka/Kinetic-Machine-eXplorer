@@ -13,8 +13,8 @@
 ```
 Kinetic-Machine-eXplorer/
 ├─ Assets/ Packages/ ProjectSettings/   … Unity 版（移し終わるまで動かし続ける）
-├─ Core/          … エンジンに依らない C#（Unity 版と Godot 版の両方が同じソースを使う）
-│   └─ Tests/     … Core の試験（dotnet test）
+├─ Core/          … エンジンに依らない C#（Unity 版と Godot 版の両方が同じソースを使う。refine-URP で作る）
+├─ CoreTests/     … Core の試験（dotnet test。Unity は読まない。godot-port で作る）
 ├─ Godot/         … Godot 版のプロジェクト（project.godot・C#）
 └─ docs/
 ```
@@ -37,7 +37,8 @@ Kinetic-Machine-eXplorer/
 - 1. の評価は済んだ。結果は `docs/Godot移植_評価結果.md`。表示の速さは移す妨げにならない。
 - 決まったこと：Godot 版の描画は Mobile（M3 の組み合わせ。田中さんが触って確認）。普段は 60fps 上限・VSync 切り（Unity と同じ）。カメラの操作は KMX の CameraController・InputManager の写し。
 - 次は 2. の最初の Core。分担：順番と時期は unity-プランちゃん、Assets から Core へ動かすのは unity-コーダ君、Core の試験と Godot 側で使う所は godot-コーダ君。
-- まだ決まっていないこと：Core を置くブランチ（案：refine-URP で作り、godot-port はそれを取り込む。Core の中身を直すのは refine-URP だけにする）。
+- Core を置くブランチ（12/12 田中さん決定）：Core は refine-URP で作り、godot-port は refine-URP を取り込んで受け取る。Core の中身を直すのは refine-URP だけ（二つのブランチで同じファイルを直して食い違わないように）。Core の試験（CoreTests/）と Godot 側で使う所は godot-port で作る。
+- 12/12 に移植を始めた。unity-コーダ君：Core の下準備（package.json・asmdef・数学の型・ログ、A のファイル 1 つで確かめる）→ ExMechSwingInfo を Core へ。godot-コーダ君：CoreTests/ の土台と Godot の csproj の準備 → 取り込み → 試験。
 
 ## 4. 決まり
 
