@@ -8,6 +8,8 @@ using System.Text;
 using Godot;
 using Kmx.Bridge;
 using Kmx.Core.Mechanisms;
+using Kmx.Core.Math3D;
+using Kmx.Core.Motion;
 using Kmx.Eval;
 using Kmx.Shared;
 using Kmx.Core.Settings;
@@ -85,6 +87,8 @@ namespace Kmx.App
         TimeMenu _timeMenu;
         TimelineClock _clock;      // 内部処理（ComInner）の時計。内部処理がある時だけ
         TimeController _timeCtl;
+        UnitTimelineRunner _runner;   // 内部の時計で動くユニット（Core の UnitTimeline）。内部処理があり、ユニットを組んだ時だけ
+        HashSet<(string, string)> _backets;
         bool _visibleInner;
 
         // 引けなかった可動部（UnitInfo の path があるのに、GLB にそのノードが無い物）
@@ -226,6 +230,9 @@ namespace Kmx.App
                 }
             }
 
+            // 機番ごとの初めの位置・回転（KMX の BuildMechPoses。PrefabInfo.json が無ければ置かない）
+            var placement = _s.PrefabInfo != "" ? PrefabPlacement.Load(_s.PrefabInfo) : null;
+            foreach (var n in placement?.Notes ?? new List<string>()) GD.Print("[KMX] " + n);
             var lineMat = CadScene.OpaqueLineMaterial(AppSettings.LineGray);
             foreach (var path in files)
             {
@@ -245,6 +252,8 @@ namespace Kmx.App
                 if (node == null) { _glbFailed++; continue; }
                 CadScene.SetLineMaterial(node, lineMat);
                 _modelRoot.AddChild(node);
+                // KMX の PlacePrefab：プレハブ（GLB の一番上）を機番の初めの位置・回転に置く。プレハブの名前は GLB のファイル名
+                if (placement != null && node is Node3D n3) placement.Place(NodeFrame.Of(n3), Path.GetFileNameWithoutExtension(path));
 
                 // 可動部：UnitInfo の path で引いた動作モデル（KMX の transform.Find(path)）。非表示で外す前に、glTF の木の上で引く。
                 // 非表示から外すのは動作モデルだけ（KMX の hiddenObjs.Remove(moveObject)）
@@ -628,11 +637,193 @@ namespace Kmx.App
                        $"／刻み {rec.Frames.Count}・初めの刻みの姿勢（参考）{poses} 個：最大 ローカル {maxLocalPos * 1000:0.###}mm・{maxLocalRot:0.###}°／ワールド {maxWorldPos * 1000:0.###}mm・{maxWorldRot:0.###}°" +
                        (poses > 0 ? $"・ワールドの位置のずれ（記録−こちら）平均 ({sx / poses * 1000:0.###}, {sy / poses * 1000:0.###}, {sz / poses * 1000:0.###})mm・幅 x {(maxX - minX) * 1000:0.###}・y {(maxY - minY) * 1000:0.###}・z {(maxZ - minZ) * 1000:0.###}mm" : "");
             foreach (var kv in shiftByTop) sb.AppendLine($"ワールドの x のずれ（記録−こちら）{kv.Key}：{kv.Value.Count} 個・{kv.Value.Min() * 1000:0.###}〜{kv.Value.Max() * 1000:0.###}mm");
+            var motion = first != null ? CheckTimelineMotion(rec, res, sb) : "";
             var stamp = DateTime.Now.ToString("yyyyMMdd_HHmmss", CultureInfo.InvariantCulture);
             var dir = _s.OutDirAbsolute;
             Directory.CreateDirectory(dir);
-            File.WriteAllText(Path.Combine(dir, $"app_timeline_check_{stamp}.txt"), head + "\n" + sb);
+            File.WriteAllText(Path.Combine(dir, $"app_timeline_check_{stamp}.txt"), head + "\n" + motion + "\n" + sb);
             GD.Print("[KMX] " + head);
+            if (motion != "") GD.Print("[KMX] " + motion.Replace("\n", "\n[KMX] "));
+        }
+
+        /// <summary>内部の時計で動くユニットを回す物を作る（ComInner の入力は --datas の設定から）</summary>
+        UnitTimelineRunner MakeRunner(float fixedDeltaTime, bool due)
+        {
+            var masters = _s.TimeChart != "" ? TimeController.LoadMasterCycles(_s.TimeChart) : new Dictionary<string, int>();
+            var ip = _s.InnerProcess != "" ? File.ReadAllBytes(_s.InnerProcess) : null;
+            var dev = _s.InternalDevice != "" ? File.ReadAllBytes(_s.InternalDevice) : null;
+            _backets ??= LoadBackets();
+            return new UnitTimelineRunner(_build.Units.Where(u => !u.destroyed), _actions ?? new(), masters,
+                m => ip == null ? null : UnitTimelineRunner.IoTimingsOf(ip, m),
+                m => dev == null ? null : UnitTimelineRunner.InternalInputsOf(dev, m),
+                (m, n) => _backets.Contains((m, n)), ArmRadiusMm, fixedDeltaTime, 1f,
+                UnitTimeline.StepOrder.ComFirst, due ? UnitTimeline.TimeBase.Due : UnitTimeline.TimeBase.StepTime,
+                null, w => GD.Print("[KMX] 動作: " + w));
+        }
+
+        /// <summary>BacketInfo.json の機番・ユニット名（KMX の unitSetting.backetSetting が見つかる物＝バケット）</summary>
+        HashSet<(string, string)> LoadBackets()
+        {
+            var set = new HashSet<(string, string)>();
+            if (_s.Backet == "") return set;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(_s.Backet));
+                foreach (var e in doc.RootElement.EnumerateArray())
+                {
+                    string S(string k) => e.TryGetProperty(k, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() : "";
+                    set.Add((S("mechId"), S("name")));
+                }
+            }
+            catch (Exception e) { Fail("BacketInfo.json を読めませんでした: " + e.Message); }
+            return set;
+        }
+
+        /// <summary>
+        /// KMX の MotionInternal.ArmRadiusMm の写し：可動部の下のメッシュの箱の 8 隅から、回る軸（可動部の位置を通る、親から見た動く向き）までの一番遠い距離 [mm]。
+        /// 箱は読み込んだメッシュ（くっつける前。可動部の下はくっつけない）の物
+        /// </summary>
+        static float ArmRadiusMm(IFrame move, Vec3 moveDir)
+        {
+            if (move is not NodeFrame nf || !IsInstanceValid(nf.Node)) return 0f;
+            var axis = (move.parent != null ? move.parent.TransformDirection(moveDir) : moveDir).normalized;
+            var c = move.position;
+            var r = 0f;
+            foreach (var mi in CadScene.Walk(nf.Node).OfType<MeshInstance3D>())
+            {
+                if (mi.Mesh == null) continue;
+                var b = mi.Mesh.GetAabb();
+                var g = mi.GlobalTransform;
+                for (var i = 0; i < 8; i++)
+                {
+                    var corner = new Vector3((i & 1) == 0 ? b.Position.X : b.End.X, (i & 2) == 0 ? b.Position.Y : b.End.Y, (i & 4) == 0 ? b.Position.Z : b.End.Z);
+                    var p = (g * corner).ToUnityPosition();
+                    var d = p - c;
+                    r = Math.Max(r, (d - Vec3.Dot(d, axis) * axis).magnitude);
+                }
+            }
+            return r * 1000f;
+        }
+
+        /// <summary>
+        /// 時刻ごとの動きの確かめ（動き）：答えの初めの時刻から 1 ステップずつ順に回し（並行リンクは前の答えの近くを選ぶので、途中へ飛ばない）、
+        /// 刻みごとにユニット → チャックの子を書き、機構を置き直してから、ノードから読み戻した姿勢を答えと比べる。
+        /// 許す差：ローカルの位置 0（機構のスロットは 1e-6・並行リンク 1e-5）、ローカルの向き（四元数の成分）1e-6（並行リンク 1e-5）。ワールドは差の最大だけ出す。
+        /// 終わったら姿勢を初めに戻す
+        /// </summary>
+        string CheckTimelineMotion(TimelineRecord rec, TimelineTargets.RecordCheck res, StringBuilder sb)
+        {
+            var runner = MakeRunner((float)rec.FixedDeltaTime, _s.TimelineDue);
+            // 初めの姿勢を残す（ユニット・チャックの子・答えの物すべて）
+            var saved = new Dictionary<IFrame, TimelinePose>();
+            void Keep(IFrame f) { if (f != null && !saved.ContainsKey(f)) saved[f] = new TimelinePose(f); }
+            foreach (var e in runner.Entries)
+            {
+                Keep(e.Unit.moveObject);
+                foreach (var (_, cs) in e.Unit.chuckChildren) Keep(cs?.moveObject);
+            }
+            foreach (var e in res.Entries.Where(x => x.Hit.Found)) { Keep(e.Hit.Root); Keep(e.Hit.Pivot); Keep(e.Hit.Model); }
+
+            // 腕の長さ（回転の軸）：KMX の写しの値と、motion_internal の答えの armRadiusMm
+            var armLines = new List<string>();
+            int armCmp = 0, armOff = 0; float armMax = 0;
+            var recDir = Path.GetDirectoryName(_s.CheckTimeline) ?? "";
+            foreach (var e in runner.Entries.Where(x => x.IsRotate))
+            {
+                var path = Path.Combine(recDir, $"motion_internal_{e.Unit.Def.name}.json");
+                if (!File.Exists(path)) continue;
+                using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllBytes(path));
+                if (!doc.RootElement.TryGetProperty("input", out var inp) || !inp.TryGetProperty("armRadiusMm", out var am) || am.ValueKind != System.Text.Json.JsonValueKind.Number) continue;
+                var want = am.GetSingle();
+                var got = ArmRadiusMm(e.Unit.moveObject, UnitPose.MoveDirOf(e.Unit.action.axis));
+                armCmp++;
+                var d = Math.Abs(want - got);
+                armMax = Math.Max(armMax, d);
+                if (d > 0) armOff++;
+                armLines.Add($"腕の長さ：{e.Unit.Def.name} 答え {want:R}mm・こちら {got:R}mm・差 {d:G3}mm" +
+                             (e.Unit.action.acl != 1 && e.Unit.action.acl != 2 ? "（加速度を G で入れている＝腕の長さを使う）" : "（腕の長さは使わない）"));
+            }
+
+            // 答えのユニット → 回す物
+            var byName = runner.Entries.ToDictionary(e => e.Unit.Def.name, e => e);
+            int notRun = rec.Units.Count(u => !byName.ContainsKey(u.Name));
+            var stats = new Dictionary<string, (int n, int over, double lp, double lq, double wp, double wq)>();
+            // 許す差を超えた物：物ごとに、初めの刻み・回数・最大の差
+            var overBy = new Dictionary<string, (int first, int n, double lp, double lq)>();
+            int steps = 0;
+            string timeNote = null;
+            var guard = 0;
+            do { runner.Step(); } while (runner.Time < rec.Frames[0].T && ++guard < 100000);
+            var sw = Stopwatch.StartNew();
+            for (int f = 0; f < rec.Frames.Count; f++)
+            {
+                if (f > 0) runner.Step();
+                var frame = rec.Frames[f];
+                if (runner.Time != frame.T) { timeNote = $"刻み {f}：時刻が違う（答え {frame.T}・こちら {runner.Time}）"; break; }
+                runner.Write();
+                _mechs?.Renew();
+                steps++;
+                foreach (var e in res.Entries)
+                {
+                    if (!e.Hit.Found) continue;
+                    var uf = frame.U[e.Unit];
+                    var pose = e.Kind == "move" ? uf.Move
+                        : e.Kind == "slot" ? uf.Slots[res.Entries.Where(x => x.Unit == e.Unit && x.Kind == "slot").ToList().IndexOf(e)]
+                        : uf.Chuck[res.Entries.Where(x => x.Unit == e.Unit && x.Kind == "chuck").ToList().IndexOf(e)];
+                    var ru = rec.Units[e.Unit];
+                    var parallel = e.Kind == "slot" && ru.ExType == 3;
+                    var cat = e.Kind == "move" ? (ru.IsRotate ? "動作部（回転）" : "動作部（直動）")
+                        : e.Kind == "chuck" ? "チャックの子" : parallel ? "機構の部品（並行リンク）" : "機構の部品";
+                    double posTol = e.Kind == "slot" ? (parallel ? 1e-5 : 1e-6) : 0, rotTol = parallel ? 1e-5 : 1e-6;
+                    void Cmp(IFrame fr, double[] r, string which)
+                    {
+                        if (fr == null || r == null) return;
+                        var lp = fr.localPosition; var lq = fr.localRotation; var wp = fr.position; var wq = fr.rotation;
+                        double dlp = Math.Max(Math.Abs(lp.x - (float)r[0]), Math.Max(Math.Abs(lp.y - (float)r[1]), Math.Abs(lp.z - (float)r[2])));
+                        double dlq = QuatDiff(lq, r, 3), dwq = QuatDiff(wq, r, 10);
+                        double dwp = Math.Max(Math.Abs(wp.x - r[7]), Math.Max(Math.Abs(wp.y - r[8]), Math.Abs(wp.z - r[9])));
+                        stats.TryGetValue(cat, out var s);
+                        var over = dlp > posTol || dlq > rotTol;
+                        stats[cat] = (s.n + 1, s.over + (over ? 1 : 0), Math.Max(s.lp, dlp), Math.Max(s.lq, dlq), Math.Max(s.wp, dwp), Math.Max(s.wq, dwq));
+                        if (over)
+                        {
+                            var key = $"{cat} {e.Label} {which}";
+                            overBy.TryGetValue(key, out var o);
+                            overBy[key] = (o.n == 0 ? f : o.first, o.n + 1, Math.Max(o.lp, dlp), Math.Max(o.lq, dlq));
+                        }
+                    }
+                    Cmp(e.Hit.Root, pose.R, "r");
+                    Cmp(e.Hit.Pivot, pose.P, "p");
+                    if (!e.Hit.RootIsModel) Cmp(e.Hit.Model, pose.M, "m");
+                }
+            }
+            var ms = sw.Elapsed.TotalMilliseconds;
+            // 初めの姿勢に戻し、機構を置き直す
+            foreach (var p in saved.Values) p.Restore();
+            _mechs?.Renew();
+
+            var lines = new List<string>
+            {
+                $"時刻ごとの動きの確かめ（動き・{(_s.TimelineDue ? "予定の時刻から" : "見つけたステップから")}・ComInner が先・刻み {rec.FixedDeltaTime:R}s）：" +
+                $"刻み {steps}/{rec.Frames.Count}・回したユニット {runner.Entries.Count}・答えにあって回さないユニット {notRun}" +
+                (runner.Skipped.Count > 0 ? "・外した " + string.Join("・", runner.Skipped.Select(kv => $"{kv.Key} {kv.Value}")) : "・外した 0") +
+                $"・かかった時間 {ms:0} ms" + (timeNote != null ? "・" + timeNote : "")
+            };
+            foreach (var kv in stats.OrderBy(k => k.Key, StringComparer.Ordinal))
+                lines.Add($"  {kv.Key}：比べた {kv.Value.n}・許す差を超えた {kv.Value.over}・最大 ローカルの位置 {kv.Value.lp:G3}m・向き {kv.Value.lq:G3}／ワールドの位置 {kv.Value.wp * 1000:G3}mm・向き {kv.Value.wq:G3}");
+            lines.Add($"  腕の長さ：比べた {armCmp}・違う {armOff}・一番大きい差 {armMax:G3}mm");
+            foreach (var l in armLines) sb.AppendLine(l);
+            foreach (var kv in overBy.OrderBy(k => k.Key, StringComparer.Ordinal))
+                sb.AppendLine($"許す差を超えた：{kv.Key}：初めは刻み {kv.Value.first}・{kv.Value.n} 刻み・最大 ローカルの位置 {kv.Value.lp:G3}m・向き {kv.Value.lq:G3}");
+            return string.Join("\n", lines);
+        }
+
+        /// <summary>四元数の成分の差の最大（q と −q は同じ向きなので、近いほう）</summary>
+        static double QuatDiff(Quat q, double[] r, int i)
+        {
+            double a = Math.Max(Math.Max(Math.Abs(q.x - r[i]), Math.Abs(q.y - r[i + 1])), Math.Max(Math.Abs(q.z - r[i + 2]), Math.Abs(q.w - r[i + 3])));
+            double b = Math.Max(Math.Max(Math.Abs(q.x + r[i]), Math.Abs(q.y + r[i + 1])), Math.Max(Math.Abs(q.z + r[i + 2]), Math.Abs(q.w + r[i + 3])));
+            return Math.Min(a, b);
         }
 
         // 引けなかった可動部（UnitInfo の path があるのに、どの GLB にもそのノードが無い物）と、引けなかった子のモデル。
@@ -823,6 +1014,16 @@ namespace Kmx.App
                 // 論理の刻みは引数（既定は今の KMX の約 20 ms。1 ms でも回せる）
                 _clock = _s.ClockStepMs > 0 ? new TimelineClock(_s.ClockStepMs / 1000f) : new TimelineClock();
                 if (_s.ClockStepMs > 0) _clock.LogicStep = _ => { };   // 重さを測る口（論理が来たらここで回す）
+                if (_build != null)
+                {
+                    // 内部の時計で動くユニット（KMX の ComInner → MotionInternal）。刻みは時計と同じ、順は ComInner が先、数え方は既定で形 C（予定の時刻から）
+                    _runner = MakeRunner(_clock.StepSec, _s.TimelineDue);
+                    // 仮：UnitTimeline にはまだ倍率・停止・step の口が無いので、止めている間は回さず、速さは 1 だけ、Prev/Next は時刻を動かさない
+                    _clock.LogicStep = _ => { if (_clock.Playing) _runner.Step(); };
+                    GD.Print($"[KMX] 内部の時計で動くユニット {_runner.Entries.Count}（機番 {_runner.Timelines.Count}・数え方 {(_s.TimelineDue ? "予定の時刻から" : "見つけたステップから")}）" +
+                             (_runner.Skipped.Count > 0 ? "・外した " + string.Join("・", _runner.Skipped.Select(kv => $"{kv.Key} {kv.Value}")) : "・外した 0") +
+                             "／時間のメニューの停止・速さ・Prev/Next は仮（止めている間は回さない・速さは 1 だけ・Prev/Next は動きに効かない）");
+                }
                 _timeCtl = new TimeController(_clock, cycle);
                 _timeMenu = new TimeMenu(_timeCtl);
                 _uiLayer.AddChild(_timeMenu);
@@ -904,6 +1105,8 @@ namespace Kmx.App
             if (_clock != null)
             {
                 _clock.Advance(delta);
+                // ユニットの可動部とチャックの子へ書くのは、フレームの最後に 1 回（機構の Renew はこの後）
+                _runner?.Write();
                 if (_s.ClockStepMs > 0) MeasureClock(delta);
             }
             // 選んだ部品が替わったら、手で動かすユニットを選び直す

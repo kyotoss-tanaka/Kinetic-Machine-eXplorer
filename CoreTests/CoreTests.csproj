@@ -27,6 +27,7 @@
     <Compile Include="..\Godot\Shared\TimeController.cs" Link="Shared\TimeController.cs" />
     <Compile Include="..\Godot\Shared\TimelineRecord.cs" Link="Shared\TimelineRecord.cs" />
     <Compile Include="..\Godot\Shared\UnitTimelineRunner.cs" Link="Shared\UnitTimelineRunner.cs" />
+    <Compile Include="..\Godot\Shared\PrefabPlacement.cs" Link="Shared\PrefabPlacement.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.2" />
