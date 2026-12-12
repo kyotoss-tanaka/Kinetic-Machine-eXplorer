@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text;
+using Kmx.Core.Mechanisms;
 using UnityEngine;
 
 /// <summary>
@@ -33,41 +34,81 @@ public static class ExMechTestRecord
             $"\"parent\": {(t.parent != null ? SwingTestRecord.Str(t.parent.name) : "null")}, \"parentRot\": {Q(t.parent != null ? t.parent.rotation : Quaternion.identity)} }}";
     }
 
-    private static string Slot(string name, ExMechAxisInfo ax)
+    /// <summary>スロットの名前と軸（主軸・ガイド・カムフォロア/コンロッド・スライダー・axisInfos の順）</summary>
+    private static List<(string name, ExMechAxisInfo ax)> SlotList(ExMechInfo info)
+    {
+        var list = new List<(string, ExMechAxisInfo)>
+        {
+            ("main", info.mainAxis),
+            ("guide", info.guideAxis),
+            ("pntA", info.pntAAxis),
+            ("slider", info.sliderAxis),
+        };
+        for (var i = 0; i < info.axisInfos.Count; i++)
+        {
+            list.Add(($"axis{i}", info.axisInfos[i]));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// スロット 1 つ。parentSlot＝root の親になっているスロット（モデルか回転中心。無ければ null）、
+    /// children＝モデルのすぐ下の子の名前・ローカルの位置・姿勢（スライダークランクがコンロッドの一番遠い点を探す元。2026-12-12 godot から）
+    /// </summary>
+    private static string Slot(List<(string name, ExMechAxisInfo ax)> all, string name, ExMechAxisInfo ax)
     {
         if ((ax == null) || (ax.model == null))
         {
             return $"{{ \"slot\": {SwingTestRecord.Str(name)}, \"hasModel\": false }}";
         }
         var root = ax.root;
-        return $"{{ \"slot\": {SwingTestRecord.Str(name)}, \"hasModel\": true, \"rootIsModel\": {(root == ax.model.transform ? "true" : "false")},\n" +
-            $"        \"root\": {Pose(root)},\n        \"model\": {Pose(ax.model.transform)} }}";
+        var p = root.parent;
+        string parentSlot = null;
+        foreach (var (n, a) in all)
+        {
+            if ((p != null) && (a != null) && (a.model != null) && (a != ax) && ((p == a.model.transform) || (p == a.root)))
+            {
+                parentSlot = n;
+                break;
+            }
+        }
+        var kids = new List<string>();
+        foreach (Transform c in ax.model.transform)
+        {
+            var lp = c.localPosition;
+            var lr = c.localRotation;
+            kids.Add($"{{ \"name\": {SwingTestRecord.Str(c.name)}, \"localPos\": [{SwingTestRecord.F(lp.x)}, {SwingTestRecord.F(lp.y)}, {SwingTestRecord.F(lp.z)}], " +
+                $"\"localRot\": [{SwingTestRecord.F(lr.x)}, {SwingTestRecord.F(lr.y)}, {SwingTestRecord.F(lr.z)}, {SwingTestRecord.F(lr.w)}] }}");
+        }
+        return $"{{ \"slot\": {SwingTestRecord.Str(name)}, \"hasModel\": true, \"rootIsModel\": {(root == ax.model.transform ? "true" : "false")}, " +
+            $"\"parentSlot\": {(parentSlot != null ? SwingTestRecord.Str(parentSlot) : "null")},\n" +
+            $"        \"root\": {Pose(root)},\n        \"model\": {Pose(ax.model.transform)},\n        \"children\": [{string.Join(", ", kids)}] }}";
     }
 
     /// <summary>スロット（主軸・ガイド・カムフォロア/コンロッド・スライダー・axisInfos）と workSpace の様子</summary>
     public static string Slots(ExMechInfo info)
     {
-        var list = new List<string>
-        {
-            Slot("main", info.mainAxis),
-            Slot("guide", info.guideAxis),
-            Slot("pntA", info.pntAAxis),
-            Slot("slider", info.sliderAxis),
-        };
-        for (var i = 0; i < info.axisInfos.Count; i++)
-        {
-            list.Add(Slot($"axis{i}", info.axisInfos[i]));
-        }
+        var all = SlotList(info);
+        var list = all.ConvertAll(s => Slot(all, s.name, s.ax));
         return "[\n      " + string.Join(",\n      ", list) + "\n    ]";
     }
 
-    /// <summary>機構の値（フィールドの全部。数・向き・姿勢・文字はそのまま、GameObject は位置・姿勢。スロット・ログ・ほかの型は除く）</summary>
+    /// <summary>
+    /// 機構の値（フィールドの全部。数・向き・姿勢・文字はそのまま、GameObject・IFrame は位置・姿勢。スロット・ログ・ほかの型は除く）。
+    /// Core の解き方（SliderCrankSolver など。2026-12-12 Core に移した分）の値も「SliderCrankSolver.armM」の名前で入れる
+    /// </summary>
     public static string Fields(ExMechInfo info)
     {
-        string F(float f) => SwingTestRecord.F(f);
         var parts = new List<string>();
+        AddFields(parts, info, true);
+        return "{\n      " + string.Join(",\n      ", parts) + "\n    }";
+    }
+
+    private static void AddFields(List<string> parts, object o, bool intoCore)
+    {
+        string F(float f) => SwingTestRecord.F(f);
         const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-        for (var t = info.GetType(); (t != null) && (t != typeof(object)); t = t.BaseType)
+        for (var t = o.GetType(); (t != null) && (t != typeof(object)); t = t.BaseType)
         {
             foreach (var f in t.GetFields(flags))
             {
@@ -76,7 +117,12 @@ public static class ExMechTestRecord
                     // 書き出しの入力そのもの（入れ子にしない）
                     continue;
                 }
-                var v = f.GetValue(info);
+                var v = f.GetValue(o);
+                if (intoCore && (v != null) && f.FieldType.IsClass && (f.FieldType.Namespace == "Kmx.Core.Mechanisms") && !(v is ExMechDiagResult))
+                {
+                    AddFields(parts, v, false);
+                    continue;
+                }
                 string s = v switch
                 {
                     bool b => b ? "true" : "false",
@@ -86,11 +132,14 @@ public static class ExMechTestRecord
                     Vector2 v2 => $"[{F(v2.x)}, {F(v2.y)}]",
                     Vector3 v3 => $"[{F(v3.x)}, {F(v3.y)}, {F(v3.z)}]",
                     Quaternion q => $"[{F(q.x)}, {F(q.y)}, {F(q.z)}, {F(q.w)}]",
+                    Kmx.Core.Math3D.Vec3 v3 => $"[{F(v3.x)}, {F(v3.y)}, {F(v3.z)}]",
+                    Kmx.Core.Math3D.Quat q => $"[{F(q.x)}, {F(q.y)}, {F(q.z)}, {F(q.w)}]",
                     GameObject go => go != null ? Pose(go.transform) : "null",
+                    TransformFrame tf => Pose(tf.transform),
                     List<float> lf => "[" + string.Join(", ", lf.ConvertAll(F)) + "]",
                     _ => null,
                 };
-                if ((s == null) && (v == null) && (f.FieldType == typeof(GameObject)))
+                if ((s == null) && (v == null) && ((f.FieldType == typeof(GameObject)) || (f.FieldType == typeof(IFrame))))
                 {
                     s = "null";
                 }
@@ -100,7 +149,6 @@ public static class ExMechTestRecord
                 }
             }
         }
-        return "{\n      " + string.Join(",\n      ", parts) + "\n    }";
     }
 
     /// <summary>入力を取る（書き出す所が決まっていない時は null）。Initialize の初め、何も動かす前に呼ぶ</summary>
