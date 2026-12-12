@@ -9,9 +9,9 @@ namespace Kmx.CoreTests.Mechanisms
 {
     /// <summary>
     /// 並行リンク機構の試験（手で解ける形）。
-    /// 解く物は ParallelLink（ParallelLinkUnityCopy.cs）を通して呼ぶ。Core に入るまでは Unity の ExMechParallelLinkInfo の写しを指している。
-    /// Core に入ったら、ParallelLink を Core の物に向け替え、写しは消す。
-    /// Unity が書き出す答え（parallel_*.json）と比べる試験は、書き出しの形が決まってから足す。
+    /// 解く物は Core の ParallelLinkSolver（refine-URP 73fdce7 で Unity の ExMechParallelLinkInfo から移った）。ParallelLink（ParallelLink.cs）を通して、
+    /// 試験用の親子（TestParallelLinkRig）で組んで呼ぶ。Core に入る前は Unity の写しで同じ試験を通していた。
+    /// Unity が書き出した答え（parallel_*.json）との比べは ParallelLinkRecordTests。
     /// </summary>
     public class ParallelLinkTests
     {
@@ -22,7 +22,7 @@ namespace Kmx.CoreTests.Mechanisms
         // 主軸の回転中心 M を原点、アーム1 の回転中心 P0 は M の真上 a（主軸のクランク）。アーム2 の回転中心 C2 は M から +X へ d。
         // リンク1 J1 は C2 の真上 a。M・P0・J1・C2 は平行四辺形（アーム1＝P0→J1 の長さ d、アーム2＝C2→J1 の長さ a）。
         // 主軸が φ 回ると P0(φ) = (−a sinφ, a cosφ)。平行四辺形のままなら、アーム2 も φ 回り、アーム1 は回らず平行に動く。
-        // φ = ±90° で 4 点が一直線になる（2 つの組み方が重なる所。R8120 シート吸引L が動作の途中で通る形）。
+        // φ = ±90° で 4 点が一直線になる（2 つの組み方が重なる所。動作の途中でここを通る機構がある）。
         const float A = 0.05f, D = 0.2f;
         static readonly Vec3 M = Vec3.zero, P0 = new(0, A, 0), C2 = new(D, 0, 0), J1 = new(D, A, 0), N = Vec3.forward;
         // ダブル：プレートの回転中心 Pp はアーム1 の上（P0 から +X へ u、軸の向きへ z）、アーム3 の回転中心 A3 は C2 から軸の向きへ z、
@@ -58,7 +58,7 @@ namespace Kmx.CoreTests.Mechanisms
         [InlineData(-150f)]
         public void 手の形_LinkSim_平行四辺形はアーム2が主軸と同じ角度で一直線の所も越える(float end)
         {
-            var sim = new ParallelLink.LinkSim(N, M, P0, C2, J1);
+            var sim = ParallelLink.Sim(N, M, P0, C2, J1);
             Assert.True(sim.Valid);
             sim.Reset();
             foreach (var phi in Sweep(end))
@@ -74,7 +74,7 @@ namespace Kmx.CoreTests.Mechanisms
         [InlineData(-150f)]
         public void 手の形_LinkSim_ダブルの平行四辺形はプレートが回らない(float end)
         {
-            var sim = new ParallelLink.LinkSim(N, M, P0, C2, J1, Pp, A3, J2);
+            var sim = ParallelLink.Sim(N, M, P0, C2, J1, Pp, A3, J2);
             Assert.True(sim.Valid);
             sim.Reset();
             foreach (var phi in Sweep(end))
@@ -94,11 +94,11 @@ namespace Kmx.CoreTests.Mechanisms
             Assert.True(Math.Abs(m.Arm1Angle) < AngTol, $"φ = {phi}°：アーム1 {m.Arm1Angle}°");
             Assert.True(Dist(m.ArmCenter1, R(phi, P0)) < LenTol);
             // リンク1：アーム2 に付いた点と、アーム1 に付いた点が同じ所
-            Assert.True(Dist(m.Link1OnArm2, m.ArmCenter1 + R(m.Arm1Angle, J1 - P0)) < LenTol, $"φ = {phi}°：リンク1 がずれる");
+            Assert.True(Dist(m.Link1OnArm2, m.Link1OnArm1) < LenTol, $"φ = {phi}°：リンク1 がずれる");
             Assert.True(Math.Abs(m.PlateAngle) < AngTol, $"φ = {phi}°：プレート {m.PlateAngle}°");
             Assert.True(Math.Abs(Mathf.DeltaAngle(phi, m.Arm3Angle)) < AngTol, $"φ = {phi}°：アーム3 {m.Arm3Angle}°");
             // リンク2：プレートに付いた点と、アーム3 に付いた点が同じ所
-            Assert.True(Dist(m.Link2OnPlate, m.Arm3Center + R(m.Arm3Angle, J2 - A3)) < LenTol, $"φ = {phi}°：リンク2 がずれる");
+            Assert.True(Dist(m.Link2OnPlate, m.Link2OnArm3) < LenTol, $"φ = {phi}°：リンク2 がずれる");
         }
 
         [Fact]
@@ -125,8 +125,8 @@ namespace Kmx.CoreTests.Mechanisms
                 m.Solve(phi);
                 _out.WriteLine($"φ = {phi}°：アーム2 {m.Arm2Angle:0.###}°・アーム1 {m.Arm1Angle:0.###}°・プレート {m.PlateAngle:0.###}°・アーム3 {m.Arm3Angle:0.###}°・解けた {m.solveOk}");
                 // どちらの組み方でも、リンクは外れない
-                Assert.True(Dist(m.Link1OnArm2, m.ArmCenter1 + R(m.Arm1Angle, J1 - P0)) < LenTol, $"φ = {phi}°：リンク1 がずれる");
-                Assert.True(Dist(m.Link2OnPlate, m.Arm3Center + R(m.Arm3Angle, J2 - A3)) < LenTol, $"φ = {phi}°：リンク2 がずれる");
+                Assert.True(Dist(m.Link1OnArm2, m.Link1OnArm1) < LenTol, $"φ = {phi}°：リンク1 がずれる");
+                Assert.True(Dist(m.Link2OnPlate, m.Link2OnArm3) < LenTol, $"φ = {phi}°：リンク2 がずれる");
             }
         }
 
@@ -138,7 +138,7 @@ namespace Kmx.CoreTests.Mechanisms
         [InlineData(-60f)]
         public void 手の形_平行四辺形でない四節_長さが保たれLinkSimと表が同じ(float end)
         {
-            var sim = new ParallelLink.LinkSim(N, M, GP0, GC2, GJ1);
+            var sim = ParallelLink.Sim(N, M, GP0, GC2, GJ1);
             var m = new ParallelLink.Mech(N, M, GP0, GC2, GJ1);
             double rod = Dist(GJ1, GP0), arm2 = Dist(GJ1, GC2);
             sim.Reset();
@@ -157,48 +157,45 @@ namespace Kmx.CoreTests.Mechanisms
             }
         }
 
-        // ── SolvePlate だけ：手の式（余弦定理）の答えと ──
-        [Theory]
-        [InlineData(0.0f, 80f)]     // 軸の向きのずれなし、基準は + 側の解（86.1°）の近く
-        [InlineData(0.0f, -10f)]    // 基準は − 側の解（−8.7°）の近く
-        [InlineData(0.015f, 80f)]   // リンク2 がプレートの回転中心から軸の向きにずれている（立体の長さから面内の長さを出す）
-        public void 手の形_SolvePlate_円と円の交点(float axial, float refAngle)
-        {
-            // プレートの回転中心 p を原点、リンク2 の点は +X へ r（軸の向きへ axial）。アーム3 の回転中心は (ax, ay, 0)、ロッド3 の面内の長さ L
-            const double r = 0.06, ax = 0.05, ay = 0.04, L = 0.05;
-            var p = Vec3.zero;
-            var r0 = new Vec3((float)r, 0, axial);
-            var a = new Vec3((float)ax, (float)ay, 0);
-            float rod3 = (float)Math.Sqrt(L * L + axial * axial);
-            Assert.True(ParallelLink.SolvePlate(p, N, r0, a, rod3, refAngle, out var th, out var ok));
-            Assert.True(ok);
-            double dd = Math.Sqrt(ax * ax + ay * ay);
-            double alpha = Math.Atan2(ay, ax) * 180 / Math.PI;
-            double beta = Math.Acos((r * r + dd * dd - L * L) / (2 * r * dd)) * 180 / Math.PI;
-            // 2 つの解 α ± β のうち、基準の角度に近い方
-            double expect = Math.Abs(alpha + beta - refAngle) <= Math.Abs(alpha - beta - refAngle) ? alpha + beta : alpha - beta;
-            Assert.InRange(th, (float)expect - AngTol, (float)expect + AngTol);
-            // 解いた角度でリンク2 の点とアーム3 の回転中心の面内の長さが L
-            var j = R(th, r0);
-            Assert.True(Math.Abs(Math.Sqrt((double)(j.x - a.x) * (j.x - a.x) + (double)(j.y - a.y) * (j.y - a.y)) - L) < LenTol);
-        }
+        // ── ダブルで 2 段目も平行四辺形でない形：プレートの角度（Core では SolvePlate は中の物なので、機構を通して見る） ──
+        // リンク2 はプレートの回転中心から軸の向きに 15mm ずれ、アーム3 の回転中心とも軸の向きにずれている（立体の長さから面内の長さを出す所を通る）
+        static readonly Vec3 GPp = new(0.03f, 0.05f, 0.02f), GA3 = new(0.21f, -0.01f, 0.02f), GJ2 = new(0.24f, 0.06f, 0.035f);
 
-        [Fact]
-        public void 手の形_SolvePlate_届かない時は直線状にして解けないと知らせる()
+        [Theory]
+        [InlineData(40f)]
+        [InlineData(-40f)]
+        public void 手の形_ダブルの2段目が平行四辺形でない_プレートは余弦定理の2つの解の一方でリンク2が外れない(float end)
         {
-            var r0 = new Vec3(0.06f, 0, 0);
-            var a = new Vec3(0.3f, 0, 0);   // 0.3 − 0.06 = 0.24 > 0.05
-            Assert.True(ParallelLink.SolvePlate(Vec3.zero, N, r0, a, 0.05f, 0f, out var th, out var ok));
-            Assert.False(ok);
-            Assert.InRange(th, -AngTol, AngTol);
+            var m = new ParallelLink.Mech(N, M, GP0, GC2, GJ1, GPp, GA3, GJ2);
+            Assert.True(m.linkSolverReady && m.hasTable);
+            double rod3 = Dist(GJ2, GA3);
+            var r0 = GJ2 - GPp;
+            double r = Math.Sqrt((double)r0.x * r0.x + (double)r0.y * r0.y);   // 面の中のプレートの半径
+            double axial = r0.z - (GA3.z - GPp.z);
+            double L = Math.Sqrt(rod3 * rod3 - axial * axial);                    // ロッド3 の面の中の長さ
+            foreach (var phi in Sweep(end))
+            {
+                m.Solve(phi);
+                Assert.True(m.solveOk, $"φ = {phi}° で解けない");
+                // リンク2：プレートに付いた点とアーム3 に付いた点が同じ所・ロッド3 の立体の長さが保たれる
+                Assert.True(Dist(m.Link2OnPlate, m.Link2OnArm3) < LenTol, $"φ = {phi}°：リンク2 が {Dist(m.Link2OnPlate, m.Link2OnArm3) * 1000:0.####}mm ずれる");
+                Assert.True(Math.Abs(Dist(m.Link2OnPlate, m.Arm3Center) - rod3) < LenTol, $"φ = {phi}°：ロッド3 の長さ");
+                // プレートの角度：今のプレートの回転中心 p とアーム3 の回転中心 a から、手の式（余弦定理）で 2 つの解 α ± β
+                var a = m.Arm3Center - m.PlateCenter;
+                double ax = a.x, ay = a.y, dd = Math.Sqrt(ax * ax + ay * ay);
+                double alpha = (Math.Atan2(ay, ax) - Math.Atan2(r0.y, r0.x)) * 180 / Math.PI;
+                double beta = Math.Acos((r * r + dd * dd - L * L) / (2 * r * dd)) * 180 / Math.PI;
+                double d1 = Math.Abs(Mathf.DeltaAngle((float)(alpha + beta), m.PlateAngle)), d2 = Math.Abs(Mathf.DeltaAngle((float)(alpha - beta), m.PlateAngle));
+                Assert.True(Math.Min(d1, d2) < AngTol, $"φ = {phi}°：プレート {m.PlateAngle}°・手の式 {alpha + beta:0.####}° か {alpha - beta:0.####}°");
+            }
         }
 
         [Fact]
         public void 手の形_全体を回しても角度は同じ()
         {
             var rot = Quat.Euler(20f, 35f, 50f);
-            var s0 = new ParallelLink.LinkSim(N, M, P0, C2, J1, Pp, A3, J2);
-            var s1 = new ParallelLink.LinkSim(rot * N, rot * M, rot * P0, rot * C2, rot * J1, rot * Pp, rot * A3, rot * J2);
+            var s0 = ParallelLink.Sim(N, M, P0, C2, J1, Pp, A3, J2);
+            var s1 = ParallelLink.Sim(rot * N, rot * M, rot * P0, rot * C2, rot * J1, rot * Pp, rot * A3, rot * J2);
             var m1 = new ParallelLink.Mech(rot * N, rot * M, rot * P0, rot * C2, rot * J1, rot * Pp, rot * A3, rot * J2);
             s0.Reset();
             s1.Reset();
