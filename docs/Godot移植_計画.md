@@ -43,6 +43,7 @@ Kinetic-Machine-eXplorer/
 - 機構の Core の順（unity-プランちゃんと決めた）：揺動 → ピストンクランク → スライダークランク → レバー → ゼネバ → 並行リンク。ピストンクランク（refine-URP 822349f、揺動と共通の所は AxisSearch にまとめた）は、7603 の 4 つで Unity の答えと違い 0（0337c88）。7603 に無い機構は D974 で答えを取る順に変えた（揺動 → ピストンクランク → 並行リンク → スライダークランク・レバー・ゼネバ）。12/12 夜、6 種類とも Core に入り、.NET の Core が Unity の答えと一致した（godot-port fb0900d、CoreTests 101 本）。並行リンクの一直線の先で組み方が裏返る件は「物理的にまわらないので今のまま」（田中さん）。D974 のﾎﾙﾀﾞ供給ﾘﾌﾀｰ（スライダークランク）は「おかしい」（田中さん）ので refine-URP の Core で直した（d5948c1）。
 - 12/13、Godot 版の 7603 で、機構 6 つ（ピストンクランク 4・揺動 1・並行リンク 1）が Core の Solver で主軸に付いて動き、田中さんが触って「動作 OK」（app_7603.cmd、godot-port e9f3921）。ユニットの組み方・腕に付く部品の付け替え（ExMechLooseParts）は KMX の写しで Godot/Shared に置き、付け替えは Unity と違い 0。主軸は仮に手（K・J・N）で動かしている。
 - 次：動作の Core（MotionActionTable は済み 05f6da5 → 設定の型 → MotionInternal → AxisMotionBase・MotionLinear）。来たら、仮の手の動かし方を「時刻で動かす」に置き換える。
+- 12/13、起動の読み込み画面を KMX の KmxLoadingScreen の写しにした（godot-port 8c48d65）。最初に描けるまで出し、読み込み中は 3D を描かない。機構の Initialize も KMX と同じくユニットの繰り返しの中へ。KMX.exe と並べて撮り、見え方は同じ（ロゴは出さない）。数は変わらず。最初に描けるまでが 5.5 → 6.2 秒（読み込みの途中で約 50 回 1 フレーム返すため。KMX と同じ形）で、「軽く速く」の作業で見直す。続けて動作の Core（refine-URP 53378aa、MotionPlan）を取り込み（c368b60）、時刻で動かす所へ進む。選択の色・挙動を KMX に合わせるのは最後（KMX は選んだ時に枠の色だけ変える）。
 - 12/12 に移植を始めた。unity-コーダ君：Core の下準備（package.json・asmdef・数学の型・ログ、A のファイル 1 つで確かめる）→ ExMechSwingInfo を Core へ。godot-コーダ君：CoreTests/ の土台と Godot の csproj の準備 → 取り込み → 試験。
 
 ## 4. 決まり
