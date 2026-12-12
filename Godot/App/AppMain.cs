@@ -35,6 +35,8 @@ namespace Kmx.App
         Floor _floor;
         Label _hud;
         PanelContainer _hudPanel;
+        /// <summary>KMX に無い表示（左上の説明・左下の「主軸を手で動かす（仮）」）を出すか。初めは切り、H で入・切（確かめ用）</summary>
+        bool _helpShown;
         KmxLoadingScreen _loading;
         uint _cullMask;   // 読み込み中は 3D を描かない（KMX の BeginLoadCulling）。元の値
         bool _splashMidShot;
@@ -129,6 +131,7 @@ namespace Kmx.App
             var style = new StyleBoxFlat { BgColor = new Color(0, 0, 0, 0.6f) };
             style.SetContentMarginAll(8);
             _hudPanel.AddThemeStyleboxOverride("panel", style);
+            _hudPanel.Visible = _helpShown;   // KMX には無いので初めは出さない
             layer.AddChild(_hudPanel);
 
             _hud = new Label { MouseFilter = Control.MouseFilterEnum.Ignore };
@@ -875,8 +878,10 @@ namespace Kmx.App
         {
             if (e is InputEventKey { Pressed: true, Echo: false } k && k.Keycode == Key.H && _hudPanel != null)
             {
-                // KMX の割り当てに無いキー（H）で、画面の左上の表示を入・切
-                _hudPanel.Visible = !_hudPanel.Visible;
+                // KMX の割り当てに無いキー（H）で、KMX に無い表示（左上の説明・左下の主軸の案内）を一緒に入・切
+                _helpShown = !_helpShown;
+                _hudPanel.Visible = _helpShown;
+                if (_manualPanel != null) _manualPanel.Visible = _helpShown;
                 return;
             }
             if (e is InputEventKey { Pressed: true, Echo: false } n && n.Keycode == Key.N && _manual is { CanMove: true })
@@ -1052,7 +1057,7 @@ namespace Kmx.App
                 }
             }
             _manualLabel.Text = sb.ToString().TrimEnd().Replace("\r\n", "\n");
-            _manualPanel.Visible = true;
+            _manualPanel.Visible = _helpShown;
         }
 
         /// <summary>機構の種類の名前（KMX の ExMechScript の mechType）</summary>
