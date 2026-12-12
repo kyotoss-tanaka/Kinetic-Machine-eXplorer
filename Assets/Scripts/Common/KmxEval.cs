@@ -332,6 +332,14 @@ public class KmxEval : MonoBehaviour
     void LateUpdate()
     {
         if (phase != Phase.Warmup && phase != Phase.Measuring) { return; }
+        if (S == null)
+        {
+            // 再生中にスクリプトが読み直されると static の設定が消える。続けられないので止める
+            Debug.LogWarning("[KmxEval] 再生中にスクリプトが読み直されたので、測るのを止めました。もう一度再生してください");
+            phase = Phase.Done;
+            enabled = false;
+            return;
+        }
         bool measuring = phase == Phase.Measuring;
         if (measuring) { scriptClock.Restart(); }
 
