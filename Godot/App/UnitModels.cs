@@ -34,6 +34,10 @@ namespace Kmx.App
 
         public readonly List<Unit> Units = new();
         public string Error;
+        /// <summary>ほかに引く path（拡張機構のスロット・取付先など）。Resolve の前に入れる</summary>
+        public readonly HashSet<string> ExtraPaths = new(StringComparer.Ordinal);
+        /// <summary>引けた path → ノード（動作モデル・子のモデル・ExtraPaths。最初に引けた GLB の物）</summary>
+        public readonly Dictionary<string, Node3D> Found = new(StringComparer.Ordinal);
         public int WithPath => Units.Count(u => u.Path != "");
         public int EmptyPath => Units.Count(u => u.Path == "");
 
@@ -87,14 +91,18 @@ namespace Kmx.App
                 {
                     u.Move = m;
                     moves.Add(m);
+                    Found.TryAdd(u.Path, m);
                 }
                 foreach (var cp in u.ChildPaths)
                     if (Scene(Find(cp)) is Node3D c)
                     {
                         u.Children.Add(c);
                         u.ChildrenFound++;
+                        Found.TryAdd(cp, c);
                     }
             }
+            foreach (var p in ExtraPaths)
+                if (!Found.ContainsKey(p) && Scene(Find(p)) is Node3D x) Found[p] = x;
             return moves;
         }
     }

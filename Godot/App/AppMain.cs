@@ -6,6 +6,8 @@ using System.IO;
 using System.Linq;
 using System.Text;
 using Godot;
+using Kmx.Bridge;
+using Kmx.Core.Mechanisms;
 using Kmx.Eval;
 using Kmx.Shared;
 
@@ -36,6 +38,8 @@ namespace Kmx.App
         HiddenModels _hidden;
         List<KmxSettings.ExMechSetting> _exMechs;
         List<KmxSettings.UnitActionSetting> _actions;
+        List<KmxUnitBuild.UnitDef> _unitDefs;
+        KmxUnitBuild _build;
         Merger _merger;
         SmallCuller _culler;
         readonly List<(UnitModels.Unit unit, Node3D node)> _movables = new();
@@ -144,6 +148,21 @@ namespace Kmx.App
                 if (_s.Actions != "") _actions = KmxSettings.LoadActions(_s.Actions);
             }
             catch (Exception e) { Fail("拡張機構・動作設定（ExMechInfo.json・ActionInfo.json）を読めませんでした: " + e.Message); }
+            // ユニットの入れ物・拡張機構の親子は、動作設定がある時だけ KMX と同じに組む（無いと KMX と違う組み方になるので組まない）
+            if (_units != null && _units.Error == null && _actions != null)
+            {
+                _unitDefs = KmxUnitBuild.ParseUnits(File.ReadAllBytes(_s.Units));
+                foreach (var d in _unitDefs.Where(d => d.attachPath != "")) _units.ExtraPaths.Add(d.attachPath);
+                foreach (var ex in _exMechs ?? new())
+                {
+                    foreach (var data in ex.datas)
+                    {
+                        if (data.path != "") _units.ExtraPaths.Add(data.path);
+                        foreach (var c in data.children.Where(c => c.path != "")) _units.ExtraPaths.Add(c.path);
+                    }
+                    foreach (var c in ex.main?.children.Where(c => c.path != "") ?? Enumerable.Empty<KmxSettings.ExMechChildren>()) _units.ExtraPaths.Add(c.path);
+                }
+            }
 
             var lineMat = CadScene.OpaqueLineMaterial(AppSettings.LineGray);
             foreach (var path in files)
@@ -171,6 +190,9 @@ namespace Kmx.App
                 doc.Dispose();
             }
 
+            // ユニットの入れ物・拡張機構の親子（KMX の読み込みと同じ順。くっつける前に組む）
+            var builtRoots = BuildUnits();
+
             // 可動部：引けた動作モデルのうち、場面に残っている物（親が非表示で外れた物は、KMX でも見えない）
             var childNodes = new List<Node3D>();
             if (_units != null)
@@ -185,7 +207,7 @@ namespace Kmx.App
             }
 
             // 固定部をくっつける（可動部とその子のモデルは部品のまま）。小さい部品を描かない仕組みは、くっつけた塊の大きさの段で効く
-            var roots = new HashSet<Node3D>(_movables.Select(m => m.node).Concat(childNodes));
+            var roots = new HashSet<Node3D>(_movables.Select(m => m.node).Concat(childNodes).Concat(builtRoots));
             _childParts = childNodes.Distinct().Count();
             roots = new HashSet<Node3D>(roots.Where(r => !roots.Any(o => o != r && o.IsAncestorOf(r))));
             // くっつけた部品は、頂点に部品の番号を入れ、材質を部品の状態を見るシェーダーに替える（部品ごとに隠す・選んだ色にするため）
@@ -220,6 +242,26 @@ namespace Kmx.App
             UpdateHud();
             GD.Print("[KMX] " + _hud.Text.Replace("\n", "\n[KMX] "));
             if (_s.Shot) _ = ShotAsync();
+        }
+
+        /// <summary>
+        /// KmxUnitBuild で入れ物・拡張機構の親子を組む（動作設定がある時だけ）。くっつけずに部品のまま残す根（入れ物を付けたユニットの入れ物）を返す。
+        /// 入れ物などの新しいノードは Model の直下に作る（KMX の new GameObject は場面の根。Model は原点・回転なし）
+        /// </summary>
+        List<Node3D> BuildUnits()
+        {
+            var roots = new List<Node3D>();
+            if (_unitDefs == null) return roots;
+            NodeFrame.World = _modelRoot;
+            IFrame Find(string p) => _units.Found.TryGetValue(p, out var n) && IsInstanceValid(n) && n.IsInsideTree() ? NodeFrame.Of(n) : null;
+            _build = new KmxUnitBuild(_unitDefs, _actions, _exMechs, Find, NodeFrame.Create);
+            _build.Build();
+            foreach (var u in _build.Units.Where(u => u.hasMotion && !u.destroyed))
+                roots.Add(((NodeFrame)u.unitObject).Node);
+            foreach (var n in _build.Notes.Distinct()) GD.Print("[KMX] 組み方: " + n);
+            foreach (var u in _build.Units.Where(u => u.ex != null))
+                foreach (var d in u.ex.details) GD.Print($"[KMX] 拡張機構 {u.Def.name}: {d}");
+            return roots;
         }
 
         void BuildSmallCuller()
@@ -392,7 +434,8 @@ namespace Kmx.App
             if (_exMechs != null || _actions != null)
                 sb.AppendLine($"拡張機構の設定 {_exMechs?.Count ?? 0}（" +
                               string.Join("・", (_exMechs ?? new()).GroupBy(e => e.type).OrderBy(g => g.Key).Select(g => $"{MechTypeName(g.Key)} {g.Count()}")) +
-                              $"）・動作設定 {_actions?.Count ?? 0}");
+                              $"）・動作設定 {_actions?.Count ?? 0}" +
+                              (_build != null ? $"・入れ物を組んだユニット {_build.Units.Count(u => u.hasMotion && !u.destroyed)}・機構 {_build.Units.Count(u => u.ex != null)}" : ""));
             if (_merger != null)
                 sb.AppendLine($"固定部: くっつけた部品 {_merger.SourceInstances:N0} → 塊 {_merger.MergedMeshes:N0}");
             if (_culler != null)

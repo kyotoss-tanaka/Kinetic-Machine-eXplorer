@@ -1,0 +1,544 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Kmx.Core.Math3D;
+using Kmx.Core.Mechanisms;
+using static Kmx.Shared.KmxSettings;
+
+namespace Kmx.Shared
+{
+    /// <summary>
+    /// ユニットの入れ物と、拡張機構の親子を KMX と同じに組む（KMX の写し。refine-URP を読むだけ）。Godot に頼らず IFrame の上で組むので、CoreTests でも試す。
+    /// 写した所と順（KMX の読み込みと同じ）：
+    /// 1. ParameterLoader.CreateUnitObject：ユニットごとに入れ物（unitObject）と MovableObject_機番 を作り、動作モデル（path）・子のモデル・子のユニット・
+    ///    拡張機構のスロットのモデルを引く。ユニットの順を SortUnitSettings で並べ替える（チャックの子が先、子のユニットが親より先）。
+    /// 2. 読み込みの輪（ParameterLoader の Load Units）：動作モデルがあるユニットは子のモデルを集め、動作設定の種類か「動作設定なし」の決まりで
+    ///    AxisMotionBase.SetUnitSettings に当たる時に PreModelRestruct（入れ物を動作モデルの親の下・同じ位置姿勢に置き、動作モデルと子を入れ物の下へ）、
+    ///    続けて RenewUnitSetting の拡張機構（SetExMechSetting と ExMechScript.SetParameter）。
+    ///    動作モデルが無く parent がある物は入れ物を消す（KMX の Destroy）。
+    /// 3. 取付先モデル（attachPath）の下へ入れ物を移す。
+    /// 4. 拡張機構の Start：スロットの回転中心のピボットを差し込む（ExMechScript.ApplyPivot）。機構の Initialize はエンジンの側（解く物ごと）で行う。
+    /// 写していない所（使っていれば Notes に書く）：チャックの子の親子（PreModelRestruct・SetChuckParent）、スイッチ・シグナルタワーの位置の足し、
+    /// リニア（MotionLinear の PreModelRestruct）、段ボール、ExMechLooseParts（腕に付ける部品）、動作可能な物を機番の入れ物へ移す整理（Organize Units。
+    /// 一番上の入れ物だけをワールドを保って移すので、位置は変わらない）。
+    /// </summary>
+    public sealed class KmxUnitBuild
+    {
+        /// <summary>UnitInfo.json の 1 ユニット（KMX の UnitSetting のうち、親子に使う欄）</summary>
+        public sealed class UnitDef
+        {
+            public string mechId = "", name = "", path = "", parent = "", attachPath = "";
+            public bool sync, isRoboTimeChart;
+            /// <summary>衝突検知（KMX の isCollision。UnitInfo.json の collision）</summary>
+            public bool collision;
+            public List<ChildDef> children = new();
+        }
+
+        public sealed class ChildDef
+        {
+            public string name = "", path = "";
+            public bool isUnit;
+        }
+
+        /// <summary>UnitInfo.json を読む（親子に使う欄だけ）</summary>
+        public static List<UnitDef> ParseUnits(byte[] json)
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(json);
+            static string S(System.Text.Json.JsonElement o, string k) =>
+                o.TryGetProperty(k, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.String ? v.GetString() ?? "" : "";
+            static bool B(System.Text.Json.JsonElement o, string k) =>
+                o.TryGetProperty(k, out var v) && v.ValueKind == System.Text.Json.JsonValueKind.True;
+            var list = new List<UnitDef>();
+            foreach (var e in doc.RootElement.EnumerateArray())
+            {
+                var d = new UnitDef
+                {
+                    mechId = S(e, "mechId"), name = S(e, "name"), path = S(e, "path"), parent = S(e, "parent"),
+                    attachPath = S(e, "attachPath"), sync = B(e, "sync"), isRoboTimeChart = B(e, "isRoboTimeChart"), collision = B(e, "collision"),
+                };
+                if (e.TryGetProperty("children", out var ch) && ch.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    foreach (var c in ch.EnumerateArray())
+                        d.children.Add(new ChildDef { name = S(c, "name"), path = S(c, "path"), isUnit = B(c, "isUnit") });
+                list.Add(d);
+            }
+            return list;
+        }
+
+        /// <summary>組んだユニット 1 つ</summary>
+        public sealed class Unit
+        {
+            public UnitDef Def;
+            public IFrame unitObject, moveObject, attachObject;
+            /// <summary>KMX の unitSetting.children の childObject（同じ並び。引けなければ null）</summary>
+            public readonly List<IFrame> childObjects = new();
+            /// <summary>KMX の childrenObject（動作モデルがある時だけ集める）</summary>
+            public readonly List<IFrame> childrenObject = new();
+            public UnitActionSetting action;
+            public ExMechSetting exMech;
+            /// <summary>AxisMotionBase などを付けた（PreModelRestruct を通った）</summary>
+            public bool hasMotion;
+            /// <summary>入れ物を消した（KMX の Destroy。動作モデルが無く parent がある時）</summary>
+            public bool destroyed;
+            public ExMech ex;
+        }
+
+        /// <summary>機構の軸 1 つ（KMX の ExMechAxisInfo）</summary>
+        public sealed class Axis
+        {
+            public IFrame model, pivotSource, pivot;
+            public readonly List<IFrame> children = new();
+            public IFrame root => pivot ?? model;
+        }
+
+        /// <summary>組んだ拡張機構（KMX の ExMechScript.SetParameter までと ApplyPivot の結果）</summary>
+        public sealed class ExMech
+        {
+            public int type;
+            public IFrame workSpace, exObj;
+            /// <summary>主軸の値を入れる所（MotionInternal が書く moveObject。主軸に回転中心があればピボット、揺動は指令のダミー）</summary>
+            public IFrame driveObject;
+            /// <summary>揺動・ピストンクランクの、指令を読むモデル（KMX の commandModel）</summary>
+            public IFrame commandModel;
+            public Axis mainAxis;
+            public Axis guideAxis, pntAAxis, sliderAxis;
+            public readonly List<Axis> axisInfos = new();
+            public Vec3 mainDir, initAngle;
+            public bool exModeChange, isDouble;
+            /// <summary>子のユニットを載せる所（KMX の parentModel）</summary>
+            public IFrame parentModel;
+            /// <summary>主軸の動く軸（符号なし。MotionInternal の moveDir）</summary>
+            public Vec3 mainAxisVector;
+            /// <summary>主軸が回転か（KMX の ExMechScript.IsMainRotate）</summary>
+            public bool isMainRotate;
+            public readonly List<string> details = new();
+        }
+
+        public readonly List<Unit> Units = new();
+        /// <summary>写していない所を使っていた時などの知らせ</summary>
+        public readonly List<string> Notes = new();
+
+        readonly Func<string, IFrame> find, create;
+        readonly List<UnitActionSetting> actions;
+        readonly List<ExMechSetting> exMechs;
+        readonly Extras extras;
+
+        /// <summary>
+        /// 機構と親子には効かないが、「動作設定なし」のユニットに AxisMotionBase を付けるかの決まりに要る設定の有無（KMX の Find(mechId＋name)）と、
+        /// チャックの子（ChuckUnitInfo。SortUnitSettings で先に並べる）
+        /// </summary>
+        public sealed class Extras
+        {
+            public Func<string, string, bool> hasShape = (_, _) => false, hasSwitch = (_, _) => false, hasTower = (_, _) => false,
+                hasLed = (_, _) => false, hasBacket = (_, _) => false, hasChuck = (_, _) => false;
+            /// <summary>チャックの設定（機番・名前・子のユニットの名前）</summary>
+            public List<(string mechId, string name, List<string> children)> chucks = new();
+        }
+
+        /// <param name="find">KMX の prefabObj.transform.Find(path)（引けなければ null）</param>
+        /// <param name="create">KMX の new GameObject(name)（ワールドの原点・回転なし・大きさ 1・親なし）</param>
+        public KmxUnitBuild(IEnumerable<UnitDef> units, List<UnitActionSetting> actions, List<ExMechSetting> exMechs,
+            Func<string, IFrame> find, Func<string, IFrame> create, Extras extras = null)
+        {
+            this.find = find;
+            this.create = create;
+            this.actions = actions ?? new();
+            this.exMechs = exMechs ?? new();
+            this.extras = extras ?? new Extras();
+            foreach (var d in units) Units.Add(new Unit { Def = d });
+        }
+
+        IFrame Find(string path) => string.IsNullOrEmpty(path) ? null : find(path);
+
+        /// <summary>1〜4 を KMX と同じ順で行う</summary>
+        public void Build()
+        {
+            CreateUnitObject();
+            foreach (var u in Units) LoadUnit(u);
+            foreach (var u in Units)
+                if (u.attachObject != null && u.unitObject != null && !u.destroyed)
+                    u.unitObject.parent = u.attachObject;
+            foreach (var u in Units.Where(u => u.ex != null)) StartExMech(u.ex);
+        }
+
+        // ───────── 1. ParameterLoader.CreateUnitObject ─────────
+
+        // 拡張機構のスロットのモデル（ExMechSetting の datas・children・main.children の path ごとに引いた物）
+        readonly Dictionary<ExMechChildren, IFrame> exObjects = new();
+        IFrame Obj(ExMechChildren c) => c != null && exObjects.TryGetValue(c, out var f) ? f : null;
+
+        void CreateUnitObject()
+        {
+            foreach (var u in Units)
+            {
+                u.unitObject = create(u.Def.name);
+                var movable = create("MovableObject_" + u.Def.mechId);
+                movable.parent = u.unitObject;
+                if (u.Def.isRoboTimeChart)
+                {
+                    u.moveObject = create("RoboTimeChart");
+                    u.moveObject.parent = u.unitObject;
+                    u.moveObject.position = Vec3.zero;
+                    u.Def.path = "";
+                    u.Def.parent = "";
+                    u.Def.children = new();
+                }
+                else if (u.Def.path != "")
+                {
+                    u.moveObject = Find(u.Def.path);
+                }
+                if (!string.IsNullOrEmpty(u.Def.attachPath))
+                {
+                    u.attachObject = Find(u.Def.attachPath);
+                    if (u.attachObject == null) Notes.Add($"ユニット取付: {u.Def.name} の取付先モデル\"{u.Def.attachPath}\"が見つかりません");
+                }
+            }
+            foreach (var u in Units)
+                foreach (var c in u.Def.children)
+                    u.childObjects.Add(!c.isUnit
+                        ? (c.path != "" ? Find(c.path) : null)
+                        : Units.FirstOrDefault(d => d.Def.name == c.name)?.unitObject);
+
+            // ユニットの順（チャックの子を先に）
+            var unitNames = Units.Select(d => d.Def.name).ToList();
+            var tmp = new List<Unit>();
+            foreach (var chuck in extras.chucks)
+                foreach (var child in chuck.children)
+                {
+                    var c = Units.FirstOrDefault(d => d.Def.mechId == chuck.mechId && d.Def.name == child);
+                    if (c != null && !tmp.Contains(c)) tmp.Add(c);
+                }
+            // 拡張機構のスロットのモデル
+            foreach (var ex in exMechs)
+            {
+                foreach (var data in ex.datas)
+                {
+                    if (!string.IsNullOrEmpty(data.path)) exObjects[data] = Find(data.path);
+                    foreach (var child in data.children)
+                        if (!string.IsNullOrEmpty(child.path)) exObjects[child] = Find(child.path);
+                }
+                if (ex.main != null)
+                    foreach (var child in ex.main.children)
+                        if (!string.IsNullOrEmpty(child.path)) exObjects[child] = Find(child.path);
+            }
+            SortUnitSettings(unitNames, Units.ToList(), tmp);
+            Units.Clear();
+            Units.AddRange(tmp);
+        }
+
+        void SortUnitSettings(List<string> unitNames, List<Unit> list, List<Unit> tmpUnits)
+        {
+            foreach (var u in list)
+            {
+                var kids = u.Def.children.FindAll(d => unitNames.Contains(d.name));
+                if (kids.Count == 0)
+                {
+                    if (!tmpUnits.Contains(u)) tmpUnits.Add(u);
+                }
+                else
+                {
+                    var t = new List<Unit>();
+                    foreach (var c in kids)
+                    {
+                        var x = Units.FirstOrDefault(d => d.Def.name == c.name);
+                        if (x != null) t.Add(x);
+                    }
+                    SortUnitSettings(unitNames, t, tmpUnits);
+                    if (!tmpUnits.Contains(u)) tmpUnits.Add(u);
+                }
+            }
+        }
+
+        // ───────── 2. 読み込みの輪 ─────────
+
+        void LoadUnit(Unit u)
+        {
+            var d = u.Def;
+            u.childrenObject.Clear();
+            if (u.moveObject == null)
+            {
+                if (d.parent != "")
+                {
+                    Notes.Add($"エラー：ユニット名「{d.name}」の親モデル「{d.parent}」が存在しません。");
+                    Destroy(u);
+                }
+                return;
+            }
+            for (int i = 0; i < d.children.Count; i++)
+                if (u.childObjects[i] != null && !IsDestroyed(u.childObjects[i])) u.childrenObject.Add(u.childObjects[i]);
+            u.exMech = FindExMech(exMechs, d.mechId, d.name);
+            u.action = FindAction(actions, d.mechId, d.name);
+            if (extras.hasChuck(d.mechId, d.name)) Notes.Add($"{d.name}: チャックの設定があるが、チャックの子の親子は写していない");
+            if (u.action != null)
+            {
+                var a = u.action;
+                // 内部・外部・動作テーブル・ロボット・リニア・平面リニア・コンベア・型替え（どれも SetUnitSettings を通る）
+                bool known = a.file || a.mode is >= 0 and <= 8;
+                if (a.mode == 5 && !a.file) Notes.Add($"{d.name}: リニア（MotionLinear の PreModelRestruct）は写していない");
+                if (known) SetUnitSettings(u);
+            }
+            else
+            {
+                bool isFamily = Units.Any(x => x.Def.children.Any(c => c.name == d.name));
+                bool isChuckChild = extras.chucks.Any(c => c.children.Contains(d.name));
+                bool isSyncBacket = d.sync && extras.hasBacket(d.mechId, d.name);
+                if (isFamily || (!d.sync && d.parent != "") || extras.hasShape(d.mechId, d.name) || extras.hasSwitch(d.mechId, d.name) ||
+                    extras.hasTower(d.mechId, d.name) || extras.hasLed(d.mechId, d.name) || isSyncBacket || (d.collision && !isChuckChild))
+                    SetUnitSettings(u);
+            }
+        }
+
+        readonly HashSet<IFrame> destroyedFrames = new();
+        bool IsDestroyed(IFrame f) => destroyedFrames.Contains(f);
+
+        void Destroy(Unit u)
+        {
+            u.destroyed = true;
+            destroyedFrames.Add(u.unitObject);
+        }
+
+        /// <summary>AxisMotionBase.SetUnitSettings（動作モデルが無ければ何もしない）</summary>
+        void SetUnitSettings(Unit u)
+        {
+            if (u.moveObject == null) return;
+            u.hasMotion = true;
+            PreModelRestruct(u);
+            // RenewUnitSetting の拡張機構（読み込み直しでない時）
+            if (u.exMech != null && u.exMech.datas.Count > 0)
+            {
+                if (u.action == null)
+                {
+                    Notes.Add($"{u.Def.name}: 拡張機構があるが動作設定が無い（KMX ではここで止まる）");
+                    return;
+                }
+                SetExMechSetting(u);
+            }
+        }
+
+        /// <summary>AxisMotionBase.PreModelRestruct（チャック・スイッチ・シグナルタワーの所は写していない）</summary>
+        void PreModelRestruct(Unit u)
+        {
+            var unit = u.unitObject;
+            var move = u.moveObject;
+            unit.parent = move.parent;
+            unit.localPosition = move.localPosition;
+            unit.localEulerAngles = move.localEulerAngles;
+            move.parent = unit;
+            move.localPosition = Vec3.zero;
+            move.localEulerAngles = Vec3.zero;
+            foreach (var child in u.childrenObject)
+            {
+                child.parent = move;
+                var cu = Units.FirstOrDefault(x => x.unitObject == child);
+                if (cu != null && cu.hasMotion && (extras.hasSwitch(cu.Def.mechId, cu.Def.name) || extras.hasTower(cu.Def.mechId, cu.Def.name)))
+                    Notes.Add($"{cu.Def.name}: スイッチ・シグナルタワーの位置の足しは写していない");
+            }
+        }
+
+        // ───────── 拡張機構（AxisMotionBase.SetExMechSetting・ExMechScript.SetParameter） ─────────
+
+        void SetExMechSetting(Unit u)
+        {
+            var es = u.exMech;
+            if (es.datas.Count == 0 || Obj(es.datas[0]) == null)
+            {
+                // KMX は datas[0] のモデルに ExMechScript を付けるので、無いとここで止まる
+                Notes.Add($"{u.Def.name}: 拡張機構の 1 つ目のスロットのモデルが無い（KMX ではここで止まる）");
+                return;
+            }
+            var ex = new ExMech { type = es.type };
+            u.ex = ex;
+            // 主軸の回転中心（主軸のタブの種別＝回転中心の子モデル）：動作モデルをピボットで包んで差し替える
+            var mainPivot = es.main?.children?.Find(d => d.type >= 1 && Obj(d) != null);
+            if (mainPivot != null)
+            {
+                var center = Obj(mainPivot).position;
+                var pivotGo = create(u.moveObject.name + "_Pivot");
+                SetParentLocal(pivotGo, u.moveObject.parent);
+                pivotGo.localRotation = u.moveObject.localRotation;
+                pivotGo.localScale = Vec3.one;
+                pivotGo.position = center;
+                u.moveObject.parent = pivotGo;
+                ex.details.Add($"主軸の回転中心を {Obj(mainPivot).name} の原点 {center} に設定");
+                u.moveObject = pivotGo;
+            }
+            // ユニット追加
+            var exObj = create(u.Def.name + "(ExMech)");
+            exObj.parent = u.unitObject;
+            exObj.localPosition = Vec3.zero;
+            exObj.localEulerAngles = Vec3.zero;
+            exObj.localScale = Vec3.one;
+            ex.exObj = exObj;
+            SetParameter(u, ex);
+            ex.driveObject = u.moveObject;
+            // 揺動は指令だけを受けるダミーに moveObject をすり替える
+            if (es.type == 4)
+            {
+                var rod = u.moveObject;
+                var command = create(rod.name + "_Command");
+                SetParentLocal(command, rod.parent);
+                command.localPosition = rod.localPosition;
+                command.localRotation = rod.localRotation;
+                command.localScale = Vec3.one;
+                u.moveObject = command;
+                ex.driveObject = command;
+                ex.commandModel = command;
+                ex.details.Add($"動作指令を {command.name} に分離（ロッド={rod.name}）");
+            }
+            else if (es.type == 5)
+            {
+                ex.commandModel = u.moveObject;
+            }
+            // 親子関係チェック
+            var datas = es.datas.Where(d => Obj(d) != null).ToList();
+            var isChild = datas.ToDictionary(d => d, d => datas.Any(o => o != d && IsChildOf(Obj(d), Obj(o))));
+            foreach (var data in datas)
+            {
+                if (isChild[data]) continue;
+                Obj(data).parent = exObj;
+                foreach (var child in data.children)
+                {
+                    if (Obj(child) == null || child.type == 2) continue;
+                    Obj(child).parent = Obj(data);
+                }
+            }
+            // 拡張機構なら子のユニットは機構の動作端へ
+            if (ex.parentModel != null)
+            {
+                foreach (var child in u.childrenObject)
+                    if (child.children.Any(c => c.name.StartsWith("MovableObject_", StringComparison.Ordinal)))
+                        child.parent = ex.parentModel;
+            }
+            Notes.Add($"{u.Def.name}: ExMechLooseParts（腕に付ける部品）は写していない");
+        }
+
+        /// <summary>Unity の SetParent(parent, false)：ローカルの値をそのままに親を替える</summary>
+        static void SetParentLocal(IFrame f, IFrame parent)
+        {
+            var lp = f.localPosition;
+            var lr = f.localRotation;
+            var ls = f.localScale;
+            f.parent = parent;
+            f.localPosition = lp;
+            f.localRotation = lr;
+            f.localScale = ls;
+        }
+
+        static bool IsChildOf(IFrame f, IFrame of)
+        {
+            for (var p = f; p != null; p = p.parent)
+                if (p == of) return true;
+            return false;
+        }
+
+        /// <summary>ExMechScript.SetParameter</summary>
+        void SetParameter(Unit u, ExMech ex)
+        {
+            var es = u.exMech;
+            var a = u.action;
+            float floatAngle = 0f;
+            var e = u.unitObject.localEulerAngles;
+            switch (a.axis)
+            {
+                case 0: ex.mainDir = a.dir >= 0 ? Vec3.right : Vec3.left; floatAngle = e.x; break;
+                case 1: ex.mainDir = a.dir >= 0 ? Vec3.up : Vec3.down; floatAngle = e.y; break;
+                case 2: ex.mainDir = a.dir >= 0 ? Vec3.forward : Vec3.back; floatAngle = e.z; break;
+            }
+            ex.initAngle = ex.mainDir.normalized * floatAngle;
+            ex.mainAxisVector = a.axis == 0 ? Vec3.right : (a.axis == 1 ? Vec3.up : Vec3.forward);
+            ex.isMainRotate = a.mode == 1 || a.mode == 3;
+            // ピストンクランクだけ false（ExMechScript と同じ。揺動は設定の値のまま入るが、揺動の計算は読まない）
+            ex.exModeChange = es.type == 5 ? false : a.exModeChange;
+
+            // 作業エリア（初期角度の分だけ戻す）
+            ex.workSpace = create("WorkSpace");
+            ex.workSpace.parent = u.unitObject;
+            ex.workSpace.localPosition = Vec3.zero;
+            ex.workSpace.localEulerAngles = -ex.initAngle;
+            ex.workSpace.localScale = Vec3.one;
+
+            ex.mainAxis = new Axis { model = u.moveObject };
+            if (es.main != null)
+            {
+                foreach (var child in es.main.children)
+                {
+                    var go = Obj(child);
+                    if (go == null || child.type == 2) continue;
+                    go.parent = u.moveObject;
+                    ex.mainAxis.children.Add(go);
+                }
+            }
+            Axis Slot(int i)
+            {
+                var data = i < es.datas.Count ? es.datas[i] : null;
+                var axis = new Axis { model = Obj(data) };
+                if (data != null)
+                    foreach (var child in data.children)
+                    {
+                        if (child.type == 1) axis.pivotSource = Obj(child);
+                        else if (child.type == 2)
+                        {
+                            axis.pivotSource = Obj(child);
+                            continue;
+                        }
+                        axis.children.Add(Obj(child));
+                    }
+                return axis;
+            }
+            switch (es.type)
+            {
+                case 0:
+                    ex.sliderAxis = Slot(1);
+                    ex.pntAAxis = Slot(0);
+                    ex.guideAxis = Slot(2);
+                    ex.parentModel = ex.sliderAxis.model;
+                    break;
+                case 1:
+                    ex.guideAxis = Slot(0);
+                    ex.sliderAxis = Slot(1);
+                    ex.parentModel = ex.sliderAxis.model;
+                    break;
+                case 2:
+                    ex.sliderAxis = Slot(0);
+                    ex.pntAAxis = Slot(1);
+                    ex.guideAxis = Slot(2);
+                    ex.parentModel = ex.sliderAxis.model;
+                    break;
+                case 3:
+                    ex.isDouble = es.datas.Count > 5 && Obj(es.datas[3]) != null && Obj(es.datas[4]) != null && Obj(es.datas[5]) != null;
+                    for (int i = 0; i < es.datas.Count; i++) ex.axisInfos.Add(Slot(i));
+                    ex.parentModel = ex.isDouble ? ex.axisInfos[4].model : ex.axisInfos[0].model;
+                    break;
+                case 4:
+                case 5:
+                    for (int i = 0; i < es.datas.Count; i++) ex.axisInfos.Add(Slot(i));
+                    ex.parentModel = ex.axisInfos.Count > 1 ? ex.axisInfos[1].model : null;
+                    break;
+            }
+        }
+
+        // ───────── 4. ExMechScript.Initialize の ApplyPivot ─────────
+
+        void StartExMech(ExMech ex)
+        {
+            ApplyPivot(ex, ex.mainAxis);
+            ApplyPivot(ex, ex.pntAAxis);
+            ApplyPivot(ex, ex.sliderAxis);
+            ApplyPivot(ex, ex.guideAxis);
+            foreach (var axis in ex.axisInfos) ApplyPivot(ex, axis);
+        }
+
+        void ApplyPivot(ExMech ex, Axis axis)
+        {
+            if (axis == null || axis.model == null || axis.pivotSource == null || axis.pivot != null) return;
+            var center = axis.pivotSource.position;
+            var pivotGo = create(axis.model.name + "_Pivot");
+            SetParentLocal(pivotGo, axis.model.parent);
+            pivotGo.localRotation = axis.model.localRotation;
+            pivotGo.localScale = Vec3.one;
+            pivotGo.position = center;
+            axis.model.parent = pivotGo;
+            axis.pivot = pivotGo;
+            ex.details.Add($"{axis.model.name} の回転中心を {axis.pivotSource.name} の原点 {center} に設定");
+        }
+    }
+}
